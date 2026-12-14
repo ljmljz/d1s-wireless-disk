@@ -51,6 +51,7 @@
 - [ ] STA 扫描 / 连接 / 上网
 - [x] raw backend 接口 `rtl8822cu_raw_bind()/tx_ampdu()` 骨架
 - [x] vendor raw hook 桥接：freq/width/flags → vendor 参数（宿主测试）
+- [x] `awdl_radio_ops` 桥接：信道 6/44/149、monitor、TSF、TX（宿主测试）
 - [~] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式

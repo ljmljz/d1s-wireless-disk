@@ -765,10 +765,32 @@ static void test_vendor_raw_bridge(void)
     assert(rtl8822cu_raw_tx_ampdu(frame, sizeof(frame), flags) == RTW_OK);
     assert(fv.ampdu_calls == 2);
 
+    const struct awdl_radio_ops *radio = rtl8822cu_awdl_radio_ops();
+    assert(radio != NULL);
+    assert(radio->set_monitor(true) == 0);
+    assert(fv.monitor_on);
+    assert(radio->set_channel(AWDL_CHAN_44) == 0);
+    assert(fv.channel == 44 && fv.bw == 0);
+    assert(radio->set_channel(AWDL_CHAN_149) == 0);
+    assert(fv.channel == 149);
+    assert(radio->set_channel(AWDL_CHAN_6) == 0);
+    assert(fv.channel == 6);
+    assert(radio->set_channel((awdl_channel_t)3) != 0);
+    tsf = 0;
+    assert(radio->get_tsf(&tsf) == 0 && tsf == fv.tsf);
+    fv.tx_calls = 0;
+    assert(radio->tx_frame(frame, sizeof(frame)) == 0);
+    assert(fv.tx_calls == 1 && fv.tx_len == 4);
+    assert(fv.tx_params.bw == 0 && fv.tx_params.rate == 0);
+
     rtl8822cu_vendor_raw_unbind();
     assert(raw->set_monitor(NULL, true) == RTW_ENOSYS);
     assert(raw->tx_frame(NULL, frame, sizeof(frame), 0) == RTW_ENOSYS);
     assert(rtl8822cu_raw_tx_ampdu(frame, sizeof(frame), flags) == RTW_ENOSYS);
+    assert(radio->set_monitor(true) != 0);
+    assert(radio->set_channel(AWDL_CHAN_6) != 0);
+    assert(radio->get_tsf(&tsf) != 0);
+    assert(radio->tx_frame(frame, sizeof(frame)) != 0);
 
     struct rtl8822cu_vendor_raw_ops bad;
     memset(&bad, 0, sizeof(bad));

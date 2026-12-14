@@ -97,7 +97,8 @@ drivers/rtl8822cu/bt/
 set_channel(chan); get_tsf(&us); tx_frame(buf, len); set_monitor(on);
 ```
 
-`airdrop.h` 的 `struct bt_hci_ops` 是 BLE 与控制器的解耦点。
+`airdrop.h` 的 `struct bt_hci_ops` 是 BLE 与控制器的解耦点；
+RTL8822CU 侧由 `rtl8822cu_awdl_radio_ops()` 提供 `awdl_radio_ops`。
 `airdrop_set_bt()` 启用 BT-first 流程：
 
 ```

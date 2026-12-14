@@ -35,7 +35,8 @@ Melis-side files:
 
 - `port/rtl8822cu_os.h` — bus/OS/netdev/raw-radio abstractions
 - `port/rtl8822cu_usb.c` — USB register/bulk access, power, firmware
-- `port/rtl8822cu_awdl.c` — monitor/channel/TSF/injection hooks for AWDL
+- `port/rtl8822cu_awdl.c` — monitor/channel/TSF/injection hooks for AWDL,
+  plus `rtl8822cu_awdl_radio_ops()` (6/44/149)
 - `port/rtl8822cu_vendor_awdl.c` — freq/bw/flags → vendor raw hook bridge
 - `port/rtl8822cu_vendor_libc0607.c` — libc0607 monitor/injection glue
   (guarded by `RTL8822CU_VENDOR_PORT`, built with the vendor tree)

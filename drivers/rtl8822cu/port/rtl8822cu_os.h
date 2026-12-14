@@ -141,6 +141,9 @@ rtw_err_t rtl8822cu_vendor_raw_bind(void *adapter,
 void rtl8822cu_vendor_raw_unbind(void);
 rtw_err_t rtl8822cu_vendor_libc0607_bind(void *adapter);
 
+struct awdl_radio_ops;
+const struct awdl_radio_ops *rtl8822cu_awdl_radio_ops(void);
+
 struct rtw_bus {
     struct rtw_usb_dev usb;
     const struct rtw_usb_ops *usb_ops;

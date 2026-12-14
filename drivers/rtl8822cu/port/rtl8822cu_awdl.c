@@ -1,4 +1,5 @@
 #include "rtl8822cu_os.h"
+#include "../../../components/airdrop/include/awdl.h"
 
 #include <stddef.h>
 
@@ -67,4 +68,63 @@ const struct rtw_raw_ops rtl8822cu_raw_ops = {
 const struct rtw_raw_ops *rtl8822cu_raw_ops_get(void)
 {
     return &rtl8822cu_raw_ops;
+}
+
+static const uint16_t k_awdl_freq[AWDL_CHAN_COUNT] = { 2437, 5220, 5745 };
+
+static int radio_set_channel(awdl_channel_t chan)
+{
+    if ((int)chan < 0 || chan >= AWDL_CHAN_COUNT)
+        return -1;
+    const struct rtw_raw_ops *ops = rtl8822cu_raw_ops_get();
+    if (!ops || !ops->set_channel)
+        return -1;
+    return ops->set_channel(NULL, k_awdl_freq[chan], 20) == RTW_OK ? 0 : -1;
+}
+
+static int radio_get_tsf(uint64_t *tsf_us)
+{
+    if (!tsf_us)
+        return -1;
+    const struct rtw_raw_ops *ops = rtl8822cu_raw_ops_get();
+    if (!ops || !ops->get_tsf)
+        return -1;
+    return ops->get_tsf(NULL, tsf_us) == RTW_OK ? 0 : -1;
+}
+
+static int radio_tx_frame(const void *frame, uint32_t len)
+{
+    if (!frame || !len)
+        return -1;
+    const struct rtw_raw_ops *ops = rtl8822cu_raw_ops_get();
+    if (!ops || !ops->tx_frame)
+        return -1;
+    return ops->tx_frame(NULL, frame, len, 0) == RTW_OK ? 0 : -1;
+}
+
+static int radio_set_monitor(bool enable)
+{
+    const struct rtw_raw_ops *ops = rtl8822cu_raw_ops_get();
+    if (!ops || !ops->set_monitor)
+        return -1;
+    return ops->set_monitor(NULL, enable) == RTW_OK ? 0 : -1;
+}
+
+static int radio_set_filter(const uint8_t *bssid)
+{
+    (void)bssid;
+    return 0;
+}
+
+static const struct awdl_radio_ops k_awdl_radio_ops = {
+    .set_channel = radio_set_channel,
+    .get_tsf = radio_get_tsf,
+    .tx_frame = radio_tx_frame,
+    .set_monitor = radio_set_monitor,
+    .set_filter = radio_set_filter,
+};
+
+const struct awdl_radio_ops *rtl8822cu_awdl_radio_ops(void)
+{
+    return &k_awdl_radio_ops;
 }
