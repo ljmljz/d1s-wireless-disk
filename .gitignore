@@ -42,3 +42,5 @@ build/
 /reference/**/*.pdf
 /drivers/rtl8822cu/vendor/thales/
 /drivers/rtl8822cu/vendor/libc0607/
+/drivers/rtl8822cs/vendor
+/drivers/rtl8822cu/vendor
