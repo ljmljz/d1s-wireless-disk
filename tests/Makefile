@@ -1,17 +1,23 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -g \
     -I../components/airdrop/include \
+    -I../components/bluetooth/include \
     -I../components/storage/include \
     -I../components/wifi/include \
     -I../components/ui/include \
     -I../apps/airdropd/src
 
-SRC := test_airdrop.c \
+SRC := test_airdrop.c sim_radio.c sim_hci.c \
     ../components/airdrop/src/airdrop.c \
+    ../components/airdrop/src/airdrop_ble.c \
     ../components/airdrop/src/awdl.c \
+    ../components/airdrop/src/awdl_frame.c \
+    ../components/airdrop/src/awdl_ba.c \
     ../components/airdrop/src/opendrop.c \
     ../components/airdrop/src/airdrop_mdns.c \
     ../components/airdrop/src/airdrop_crypto.c \
+    ../components/bluetooth/src/bt_hci.c \
+    ../components/bluetooth/src/bt_ble.c \
     ../components/storage/src/storage.c \
     ../components/wifi/src/wifi_mgmt.c \
     ../components/ui/src/ui.c

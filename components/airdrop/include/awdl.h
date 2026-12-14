@@ -43,6 +43,14 @@ int awdl_start(void);
 int awdl_stop(void);
 int awdl_poll(void);
 int awdl_get_peers(struct awdl_peer *out, int max);
+int awdl_on_rx_frame(const void *frame, uint32_t len, int8_t rssi);
+int awdl_set_local_addr(const uint8_t addr[AWDL_ETH_ALEN]);
+int awdl_set_peer_ops(const struct awdl_peer_ops *peers);
+int awdl_get_master(uint8_t out[AWDL_ETH_ALEN]);
+bool awdl_is_synced(void);
+awdl_channel_t awdl_current_channel(void);
+uint16_t awdl_current_channel_mask(void);
+uint64_t awdl_tsf_us(void);
 
 #ifdef __cplusplus
 }

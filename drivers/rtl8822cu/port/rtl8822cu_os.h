@@ -87,6 +87,17 @@ struct rtw_raw_ops {
                           uint32_t flags);
 };
 
+struct rtw_raw_backend {
+    void *priv;
+    rtw_err_t (*set_monitor)(void *priv, bool on);
+    rtw_err_t (*set_channel)(void *priv, uint16_t freq_mhz, uint8_t width_mhz);
+    rtw_err_t (*get_tsf)(void *priv, uint64_t *tsf_us);
+    rtw_err_t (*tx_frame)(void *priv, const void *frame, uint32_t len,
+                          uint32_t flags);
+    rtw_err_t (*tx_ampdu)(void *priv, const void *ampdu, uint32_t len,
+                          uint32_t flags);
+};
+
 struct rtw_bus {
     struct rtw_usb_dev usb;
     const struct rtw_usb_ops *usb_ops;
@@ -101,6 +112,9 @@ rtw_err_t rtl8822cu_power_on(void);
 rtw_err_t rtl8822cu_power_off(void);
 rtw_err_t rtl8822cu_fw_download(void);
 rtw_err_t rtl8822cu_fw_ready(void);
+rtw_err_t rtl8822cu_raw_bind(const struct rtw_raw_backend *backend);
+void rtl8822cu_raw_unbind(void);
+rtw_err_t rtl8822cu_raw_tx_ampdu(const void *ampdu, uint32_t len, uint32_t flags);
 
 #ifdef __cplusplus
 }

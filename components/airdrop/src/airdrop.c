@@ -1,5 +1,7 @@
 #include "airdrop.h"
+#include "airdrop_ble.h"
 #include "awdl.h"
+#include "awdl_frame.h"
 #include "opendrop.h"
 #include "airdrop_mdns.h"
 
@@ -7,10 +9,55 @@ static struct {
     struct airdrop_config cfg;
     struct airdrop_stats stats;
     airdrop_state_t state;
+    const struct awdl_radio_ops *radio;
+    const struct bt_hci_ops *bt;
     int awdl_ready;
+    int awdl_running;
+    int bt_active;
     int opendrop_ready;
     int mdns_ready;
 } g_airdrop;
+
+static void on_peer_added(const struct awdl_peer *peer)
+{
+    (void)peer;
+    g_airdrop.stats.peers_seen++;
+}
+
+static void on_peer_removed(const uint8_t addr[AWDL_ETH_ALEN])
+{
+    (void)addr;
+}
+
+static void on_frame(const void *frame, uint32_t len, int8_t rssi)
+{
+    (void)rssi;
+    struct awdl_frame_info info;
+    if (!awdl_frame_parse(frame, len, &info))
+        return;
+    if (info.has_service)
+        airdrop_mdns_note_peer(info.src, info.instance, 8770);
+    if (info.is_data)
+        opendrop_handle_awdl_data(info.src, info.payload, info.payload_len);
+}
+
+static const struct awdl_peer_ops g_peer_ops = {
+    .on_peer_added = on_peer_added,
+    .on_peer_removed = on_peer_removed,
+    .on_frame = on_frame,
+};
+
+int airdrop_set_radio(const struct awdl_radio_ops *radio)
+{
+    g_airdrop.radio = radio;
+    return 0;
+}
+
+int airdrop_set_bt(const struct bt_hci_ops *hci)
+{
+    g_airdrop.bt = hci;
+    return 0;
+}
 
 int airdrop_init(const struct airdrop_config *cfg)
 {
@@ -20,9 +67,29 @@ int airdrop_init(const struct airdrop_config *cfg)
     g_airdrop.cfg = *cfg;
     g_airdrop.state = AIRDROP_STATE_IDLE;
     g_airdrop.awdl_ready = 0;
+    g_airdrop.awdl_running = 0;
+    g_airdrop.bt_active = 0;
     g_airdrop.opendrop_ready = 0;
     g_airdrop.mdns_ready = 0;
     return 0;
+}
+
+static int start_awdl(void)
+{
+    if (g_airdrop.awdl_running)
+        return 0;
+    if (awdl_start() != 0)
+        return -1;
+    g_airdrop.awdl_running = 1;
+    return 0;
+}
+
+static void stop_awdl(void)
+{
+    if (g_airdrop.awdl_running) {
+        awdl_stop();
+        g_airdrop.awdl_running = 0;
+    }
 }
 
 int airdrop_start(void)
@@ -34,6 +101,12 @@ int airdrop_start(void)
         return 0;
 
     g_airdrop.state = AIRDROP_STATE_STARTING;
+
+    if (awdl_init(g_airdrop.radio, &g_peer_ops) != 0) {
+        g_airdrop.state = AIRDROP_STATE_ERROR;
+        return -1;
+    }
+    g_airdrop.awdl_ready = 1;
 
     ocfg.device_name = g_airdrop.cfg.device_name;
     ocfg.save_dir = g_airdrop.cfg.save_dir;
@@ -57,12 +130,32 @@ int airdrop_start(void)
         return -1;
     }
 
+    if (g_airdrop.bt) {
+        struct airdrop_ble_config bcfg = {
+            .advertise_ms = 1000,
+            .watch_ms = 10000,
+        };
+        if (airdrop_ble_init(g_airdrop.bt, &bcfg) == 0 &&
+            airdrop_ble_start() == 0) {
+            g_airdrop.bt_active = 1;
+        }
+    }
+    if (!g_airdrop.bt_active && start_awdl() != 0) {
+        g_airdrop.state = AIRDROP_STATE_ERROR;
+        return -1;
+    }
+
     g_airdrop.state = AIRDROP_STATE_ADVERTISING;
     return 0;
 }
 
 int airdrop_stop(void)
 {
+    stop_awdl();
+    if (g_airdrop.bt_active) {
+        airdrop_ble_stop();
+        g_airdrop.bt_active = 0;
+    }
     if (g_airdrop.mdns_ready) {
         airdrop_mdns_stop();
         g_airdrop.mdns_ready = 0;
@@ -83,12 +176,20 @@ int airdrop_poll(void)
 {
     int rc = 0;
 
+    if (g_airdrop.bt_active) {
+        int ev = airdrop_ble_poll();
+        if (ev == 1) {
+            (void)start_awdl();
+        } else if (ev == 2) {
+            stop_awdl();
+        }
+    }
+    if (g_airdrop.awdl_ready && g_airdrop.awdl_running)
+        rc |= awdl_poll();
     if (g_airdrop.mdns_ready)
         rc |= airdrop_mdns_poll();
     if (g_airdrop.opendrop_ready)
         rc |= opendrop_poll();
-    if (g_airdrop.awdl_ready)
-        rc |= awdl_poll();
     return rc;
 }
 

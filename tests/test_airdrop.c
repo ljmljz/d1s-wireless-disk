@@ -1,46 +1,469 @@
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "airdrop.h"
+#include "airdrop_ble.h"
+#include "bt_ble.h"
+#include "airdrop_crypto.h"
+#include "airdrop_mdns.h"
 #include "awdl.h"
+#include "awdl_ba.h"
+#include "awdl_frame.h"
+#include "awdl_window.h"
+#include "opendrop.h"
+#include "sim_radio.h"
+#include "sim_hci.h"
 #include "storage.h"
-#include "wifi_mgmt.h"
 #include "ui.h"
+#include "wifi_mgmt.h"
+
+static const uint8_t k_peer[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
+static const uint8_t k_self[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+
+static void test_storage_and_crypto(void)
+{
+    char dir[] = "/tmp/airdrop-test-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+    assert(storage_write_file("a.txt", "hello", 5) == 0);
+    assert(storage_append_file("a.txt", "world", 5) == 0);
+
+    FILE *f = fopen("/tmp/airdrop-test-file", "rb");
+    (void)f;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/a.txt", dir);
+    f = fopen(path, "rb");
+    assert(f != NULL);
+    char got[16] = {0};
+    assert(fread(got, 1, 10, f) == 10);
+    fclose(f);
+    assert(memcmp(got, "helloworld", 10) == 0);
+
+    uint8_t out[32];
+    assert(airdrop_crypto_sha256("abc", 3, out) == 0);
+    static const uint8_t want[32] = {
+        0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,
+        0x5d,0xae,0x22,0x23,0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,
+        0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
+    };
+    assert(memcmp(out, want, 32) == 0);
+    uint8_t rnd[32] = {0};
+    assert(airdrop_crypto_random(rnd, sizeof(rnd)) == 0);
+    int nonzero = 0;
+    for (size_t i = 0; i < sizeof(rnd); i++)
+        nonzero |= rnd[i] != 0;
+    assert(nonzero);
+}
+
+static void test_awdl_frame(void)
+{
+    uint8_t frame[AWDL_FRAME_MAX];
+    struct awdl_mif_params p = {
+        .src = k_self,
+        .master = k_peer,
+        .instance = "D1s-AirDrop",
+        .metric = 42,
+        .counter = 7,
+        .tsf_us = 100000,
+        .aw_seq = 9,
+        .channel = 6,
+        .have_window = true,
+        .rx_now_us = 100500,
+        .phase_us = 100000,
+    };
+    size_t len = awdl_frame_build_mif(frame, sizeof(frame), &p);
+    assert(len > 100 && len <= sizeof(frame));
+
+    struct awdl_frame_info info;
+    assert(awdl_frame_parse(frame, len, &info));
+    assert(info.subtype == AWDL_SUBTYPE_MIF);
+    assert(memcmp(info.src, k_self, 6) == 0);
+    assert(memcmp(info.master, k_peer, 6) == 0);
+    assert(info.metric == 42);
+    assert(info.counter == 7);
+    assert(info.has_aw_seq && info.aw_seq == 9);
+    assert(info.has_chanseq);
+    assert(info.ch6_mask == 0xffff);
+    assert(info.has_service);
+    assert(strcmp(info.instance, "D1s-AirDrop") == 0);
+
+    const uint8_t payload[] = "hello";
+    len = awdl_frame_build_data(frame, sizeof(frame), k_self, k_peer, NULL,
+                                payload, sizeof(payload) - 1);
+    assert(len == 32 + sizeof(payload) - 1);
+    assert(awdl_frame_parse(frame, len, &info));
+    assert(info.is_data);
+    assert(info.payload_len == sizeof(payload) - 1);
+    assert(memcmp(info.payload, payload, sizeof(payload) - 1) == 0);
+}
+
+static void test_window(void)
+{
+    struct awdl_window w;
+    awdl_window_init(&w, 0x0001);
+    assert(!awdl_window_open_at(&w, 0));
+    assert(awdl_window_open_at(&w, 2000));
+    assert(!awdl_window_open_at(&w, AWDL_SLOT_US - AWDL_WIN_GUARD_US));
+    assert(awdl_window_next_at(&w, 0) == AWDL_WIN_LEAD_US);
+    assert(awdl_window_next_at(&w, 2000) == 0);
+    assert(awdl_chanseq_mask_of((const uint8_t[16]){6,6,44,149}, 6) == 0x0003);
+}
+
+static void test_awdl_state(void)
+{
+    struct sim_radio radio;
+    sim_radio_init(&radio, 1000000);
+    assert(awdl_init(&radio.ops, NULL) == 0);
+    assert(awdl_set_local_addr(k_self) == 0);
+    assert(awdl_start() == 0);
+    assert(radio.monitor);
+    assert(awdl_poll() == 0);
+    assert(radio.tx_count == 1);
+    assert(awdl_is_synced());
+    assert(awdl_current_channel() == AWDL_CHAN_6);
+
+    uint8_t frame[AWDL_FRAME_MAX];
+    struct awdl_mif_params p = {
+        .src = k_peer,
+        .master = k_peer,
+        .instance = "Peer",
+        .metric = 40,
+        .counter = 3,
+        .tsf_us = 1010000,
+        .aw_seq = 1,
+        .channel = 6,
+        .have_window = true,
+        .rx_now_us = 1010000,
+        .phase_us = 1000000,
+    };
+    size_t len = awdl_frame_build_mif(frame, sizeof(frame), &p);
+    sim_radio_advance(&radio, 1000);
+    assert(awdl_on_rx_frame(frame, (uint32_t)len, -40) == 0);
+
+    uint8_t master[6];
+    assert(awdl_get_master(master) == 0);
+    assert(memcmp(master, k_peer, 6) == 0);
+    assert(awdl_current_channel_mask() == 0xffff);
+    struct awdl_peer peers[4];
+    int n = awdl_get_peers(peers, 4);
+    assert(n == 1);
+    assert(memcmp(peers[0].addr, k_peer, 6) == 0);
+    assert(peers[0].election_metric == 40);
+    assert(awdl_stop() == 0);
+    assert(!radio.monitor);
+}
+
+static void test_mdns(void)
+{
+    uint8_t packet[512];
+    size_t len = airdrop_mdns_build_announce(packet, sizeof(packet), "D1s", 8770);
+    assert(len > 100);
+
+    struct airdrop_mdns_info info;
+    assert(airdrop_mdns_parse(packet, len, &info) == 0);
+    assert(strcmp(info.instance, "D1s") == 0);
+    assert(info.port == 8770);
+    assert(info.has_ipv4);
+    assert(strstr(info.txt, "flags=1019") != NULL);
+
+    uint8_t query[128];
+    size_t qlen = airdrop_mdns_build_query(query, sizeof(query), "_airdrop._tcp.local");
+    assert(qlen > 12);
+    assert(airdrop_mdns_init("D1s", 8770) == 0);
+    uint8_t resp[512];
+    size_t rlen = 0;
+    assert(airdrop_mdns_handle_packet(query, qlen, resp, sizeof(resp), &rlen) == 1);
+    assert(airdrop_mdns_parse(resp, rlen, &info) == 0);
+    assert(strcmp(info.instance, "D1s") == 0);
+}
+
+static size_t put_octal(uint8_t *p, size_t width, unsigned long v)
+{
+    char tmp[32];
+    snprintf(tmp, sizeof(tmp), "%0*lo", (int)width, v);
+    memcpy(p, tmp, width);
+    return width;
+}
+
+static size_t build_cpio(uint8_t *out, size_t cap, const char *name,
+                         const void *data, size_t len)
+{
+    size_t pos = 0;
+    size_t nlen = strlen(name) + 1;
+    if (pos + 76 + nlen + len + 76 + 11 > cap)
+        return 0;
+    memset(&out[pos], '0', 76);
+    memcpy(&out[pos], "070707", 6);
+    put_octal(&out[pos + 6], 6, 0);
+    put_octal(&out[pos + 12], 6, 1);
+    put_octal(&out[pos + 18], 6, 0100644);
+    put_octal(&out[pos + 24], 6, 0);
+    put_octal(&out[pos + 30], 6, 0);
+    put_octal(&out[pos + 36], 6, 1);
+    put_octal(&out[pos + 42], 6, 0);
+    put_octal(&out[pos + 48], 11, 0);
+    put_octal(&out[pos + 59], 6, nlen);
+    put_octal(&out[pos + 65], 11, len);
+    pos += 76;
+    memcpy(&out[pos], name, nlen);
+    pos += nlen;
+    memcpy(&out[pos], data, len);
+    pos += len;
+
+    memset(&out[pos], '0', 76);
+    memcpy(&out[pos], "070707", 6);
+    put_octal(&out[pos + 18], 6, 0100644);
+    put_octal(&out[pos + 59], 6, 11);
+    put_octal(&out[pos + 65], 11, 0);
+    pos += 76;
+    memcpy(&out[pos], "TRAILER!!!", 11);
+    pos += 11;
+    return pos;
+}
+
+static void test_opendrop(void)
+{
+    char dir[] = "/tmp/airdrop-http-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+    struct opendrop_config ocfg = {
+        .device_name = "D1s",
+        .save_dir = dir,
+        .max_file_mb = 8,
+    };
+    assert(opendrop_init(&ocfg, NULL) == 0);
+    assert(opendrop_start() == 0);
+
+    uint8_t resp[4096];
+    size_t rlen = 0;
+    const char *get = "GET /Discover HTTP/1.1\r\nHost: x\r\n\r\n";
+    assert(opendrop_handle_http(get, strlen(get), resp, sizeof(resp), &rlen) == 0);
+    assert(rlen > 32);
+    assert(memcmp(resp, "HTTP/1.1 200 OK", 15) == 0);
+    assert(memmem(resp, rlen, "bplist00", 8) != NULL);
+
+    const char *ask = "POST /Ask HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+    assert(opendrop_handle_http(ask, strlen(ask), resp, sizeof(resp), &rlen) == 0);
+    assert(memcmp(resp, "HTTP/1.1 200 OK", 15) == 0);
+
+    uint8_t cpio[1024];
+    const char *content = "airdrop-data";
+    size_t clen = build_cpio(cpio, sizeof(cpio), "note.txt", content, strlen(content));
+    assert(clen > 0);
+    char req[2048];
+    int head = snprintf(req, sizeof(req),
+                        "POST /Upload HTTP/1.1\r\nContent-Length: %zu\r\n\r\n", clen);
+    assert(head > 0 && (size_t)head + clen <= sizeof(req));
+    memcpy(&req[head], cpio, clen);
+    assert(opendrop_handle_http(req, (size_t)head + clen, resp, sizeof(resp), &rlen) == 0);
+    assert(memcmp(resp, "HTTP/1.1 200 OK", 15) == 0);
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/note.txt", dir);
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    char got[32] = {0};
+    assert(fread(got, 1, strlen(content), f) == strlen(content));
+    fclose(f);
+    assert(memcmp(got, content, strlen(content)) == 0);
+
+    struct opendrop_upload up;
+    assert(opendrop_upload_begin(&up, k_peer, "stream.bin", 6) == 0);
+    assert(opendrop_upload_write(&up, "abc", 3) == 0);
+    assert(opendrop_upload_write(&up, "def", 3) == 0);
+    assert(opendrop_upload_end(&up, 0) == 0);
+    snprintf(path, sizeof(path), "%s/stream.bin", dir);
+    f = fopen(path, "rb");
+    assert(f != NULL);
+    memset(got, 0, sizeof(got));
+    assert(fread(got, 1, 6, f) == 6);
+    fclose(f);
+    assert(memcmp(got, "abcdef", 6) == 0);
+
+    const char *missing = "GET /nope HTTP/1.1\r\n\r\n";
+    assert(opendrop_handle_http(missing, strlen(missing), resp, sizeof(resp), &rlen) == 0);
+    assert(memcmp(resp, "HTTP/1.1 404", 12) == 0);
+    assert(opendrop_stop() == 0);
+}
+
+static void test_ba_ampdu(void)
+{
+    struct awdl_ba_session ba;
+    awdl_ba_init(&ba, 10);
+    assert(awdl_ba_mark(&ba, 11) == 0);
+    uint16_t seq[8];
+    assert(awdl_ba_ready(&ba, seq, 8) == 0);
+    assert(awdl_ba_mark(&ba, 10) == 0);
+    assert(awdl_ba_advance(&ba, seq, 8) == 2);
+    assert(seq[0] == 10 && seq[1] == 11);
+    assert(ba.next_seq == 12);
+    assert(awdl_ba_mark(&ba, 20) == 0);
+    assert(awdl_ba_mark(&ba, 12) == 0);
+    assert(awdl_ba_advance(&ba, seq, 8) == 1);
+    assert(ba.next_seq == 13);
+
+    const uint8_t a[] = {1, 2, 3};
+    const uint8_t b[] = {4, 5, 6, 7};
+    struct awdl_mpdu in[2] = {
+        { .data = a, .len = sizeof(a) },
+        { .data = b, .len = sizeof(b) },
+    };
+    uint8_t ampdu[64];
+    size_t n = awdl_ampdu_pack(in, 2, ampdu, sizeof(ampdu));
+    assert(n > 0);
+    struct awdl_mpdu out[4];
+    int got = awdl_ampdu_unpack(ampdu, n, out, 4);
+    assert(got == 2);
+    assert(out[0].len == sizeof(a) && memcmp(out[0].data, a, sizeof(a)) == 0);
+    assert(out[1].len == sizeof(b) && memcmp(out[1].data, b, sizeof(b)) == 0);
+}
 
 static void test_airdrop_lifecycle(void)
 {
+    char dir[] = "/tmp/airdrop-life-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+
+    struct sim_radio radio;
+    sim_radio_init(&radio, 5000000);
+    assert(airdrop_set_radio(&radio.ops) == 0);
+    assert(airdrop_set_bt(NULL) == 0);
+
     struct airdrop_config cfg = {
         .device_name = "test",
-        .save_dir = "/tmp",
+        .save_dir = dir,
         .max_file_mb = 1,
     };
-
     assert(airdrop_init(&cfg) == 0);
     assert(airdrop_state() == AIRDROP_STATE_IDLE);
     assert(airdrop_start() == 0);
     assert(airdrop_state() == AIRDROP_STATE_ADVERTISING);
     assert(airdrop_poll() == 0);
+    assert(radio.tx_count >= 1);
+
+    uint8_t frame[AWDL_FRAME_MAX];
+    struct awdl_mif_params p = {
+        .src = k_peer,
+        .master = k_peer,
+        .instance = "Phone",
+        .metric = 50,
+        .tsf_us = 5010000,
+        .have_window = true,
+        .rx_now_us = 5010000,
+        .phase_us = 5000000,
+    };
+    size_t len = awdl_frame_build_mif(frame, sizeof(frame), &p);
+    assert(awdl_on_rx_frame(frame, (uint32_t)len, -50) == 0);
+
+    struct airdrop_stats st;
+    airdrop_get_stats(&st);
+    assert(st.peers_seen == 1);
+    struct airdrop_mdns_peer peers[4];
+    assert(airdrop_mdns_get_peers(peers, 4) == 1);
+    assert(strcmp(peers[0].instance, "Phone") == 0);
+    assert(airdrop_stop() == 0);
+    assert(airdrop_state() == AIRDROP_STATE_IDLE);
+
+    assert(ui_init() == 0);
+    assert(ui_set_progress(120) == 0);
+    assert(wifi_mgmt_init() == 0);
+}
+
+
+static void test_bt_ble(void)
+{
+    struct sim_hci hci;
+    sim_hci_init(&hci, 100);
+    assert(bt_hci_init(&hci.ops) == 0);
+    assert(bt_ble_init() == 0);
+
+    uint8_t bd[6];
+    assert(bt_ble_read_bd_addr(bd) == 0);
+    assert(memcmp(bd, hci.bd_addr, 6) == 0);
+
+    uint8_t adv[AIRDROP_BLE_WAKE_LEN];
+    assert(airdrop_ble_wake_adv(adv) == AIRDROP_BLE_WAKE_LEN);
+    assert(bt_ble_advertise_start(adv, sizeof(adv), 30) == 0);
+    assert(hci.adv_enable == 1);
+    assert(hci.adv_len == (int)sizeof(adv));
+    assert(memcmp(hci.adv_data, adv, sizeof(adv)) == 0);
+    assert(bt_ble_is_advertising());
+    assert(bt_ble_advertise_stop() == 0);
+    assert(hci.adv_enable == 0);
+
+    assert(bt_ble_scan_start() == 0);
+    assert(hci.scan_enable == 1);
+    assert(bt_ble_scan_stop() == 0);
+    assert(hci.scan_enable == 0);
+
+    assert(sim_hci_inject_adv(&hci, k_peer, adv, sizeof(adv), -42) == 0);
+    assert(bt_ble_poll() == 0);
+    struct bt_ble_adv_report rep;
+    assert(bt_ble_next_report(&rep) == 0);
+    assert(rep.len == sizeof(adv));
+    assert(memcmp(rep.addr, k_peer, 6) == 0);
+    assert(rep.rssi == -42);
+    assert(bt_ble_is_airdrop_wake(rep.data, rep.len));
+    assert(bt_ble_next_report(&rep) != 0);
+}
+
+static void test_airdrop_bt_cycle(void)
+{
+    char dir[] = "/tmp/airdrop-bt-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+
+    struct sim_radio radio;
+    sim_radio_init(&radio, 1000000);
+    struct sim_hci hci;
+    sim_hci_init(&hci, 0);
+    assert(airdrop_set_radio(&radio.ops) == 0);
+    assert(airdrop_set_bt(&hci.ops) == 0);
+
+    struct airdrop_config cfg = {
+        .device_name = "bt-test",
+        .save_dir = dir,
+        .max_file_mb = 1,
+    };
+    assert(airdrop_init(&cfg) == 0);
+    assert(airdrop_start() == 0);
+    assert(airdrop_ble_phase() == AIRDROP_BLE_WAKING);
+    assert(radio.tx_count == 0);
+
+    sim_hci_advance(&hci, 1001);
+    assert(airdrop_poll() == 0);
+    assert(airdrop_ble_phase() == AIRDROP_BLE_WATCHING);
+    assert(radio.tx_count >= 1);
+    assert(hci.adv_enable == 0);
+
+    sim_hci_advance(&hci, 10001);
+    assert(airdrop_poll() == 0);
+    assert(airdrop_ble_phase() == AIRDROP_BLE_WAKING);
+    assert(hci.adv_enable == 1);
     assert(airdrop_stop() == 0);
     assert(airdrop_state() == AIRDROP_STATE_IDLE);
 }
 
-static void test_components(void)
-{
-    struct storage_config scfg = { .mount_point = "/mnt" };
-    struct wifi_config wcfg = { .ssid = "ap", .password = "pw", .channel = 6 };
-
-    assert(storage_init(&scfg) == 0);
-    assert(wifi_mgmt_init() == 0);
-    assert(wifi_mgmt_connect(&wcfg) == 0);
-    assert(wifi_mgmt_is_connected());
-    assert(ui_init() == 0);
-    assert(ui_set_progress(120) == 0);
-}
-
 int main(void)
 {
+    test_storage_and_crypto();
+    test_awdl_frame();
+    test_window();
+    test_awdl_state();
+    test_mdns();
+    test_opendrop();
+    test_ba_ampdu();
+    test_bt_ble();
+    test_airdrop_bt_cycle();
     test_airdrop_lifecycle();
-    test_components();
-    puts("airdrop skeleton: ok");
+    puts("airdrop host tests: ok");
     return 0;
 }

@@ -1,53 +1,333 @@
+/*
+ * AWDL peer/election/sync state machine.
+ * Timing and TLV layout informed by ESP32Drop (0BSD).
+ */
 #include "awdl.h"
+#include "awdl_frame.h"
+#include "awdl_window.h"
+
+#include <string.h>
+
+#define AWDL_MAX_PEERS 8
+#define AWDL_PEER_TTL_MS 120000u
+#define AWDL_MIF_INTERVAL_MS 250u
+
+struct awdl_peer_slot {
+    struct awdl_peer peer;
+    uint32_t last_ms;
+    bool used;
+    bool saw_airdrop;
+};
 
 static struct {
     const struct awdl_radio_ops *radio;
     const struct awdl_peer_ops *peers;
-    struct awdl_peer cache[16];
+    struct awdl_peer_slot slot[AWDL_MAX_PEERS];
     int count;
-    int running;
+    bool inited;
+    bool running;
+    uint8_t self[AWDL_ETH_ALEN];
+    uint8_t master[AWDL_ETH_ALEN];
+    bool have_master;
+    uint32_t metric;
+    uint32_t counter;
+    uint16_t aw_seq;
+    uint8_t chan_seq[16];
+    uint16_t ch6_mask;
     awdl_channel_t chan;
-} g_awdl;
+    uint64_t tsf_us;
+    uint32_t last_mif_ms;
+    uint32_t now_ms;
+} g;
+
+static const uint8_t k_bssid[6] = AWDL_BSSID_BYTES;
+static const uint8_t k_default_self[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+
+static int peer_find(const uint8_t addr[AWDL_ETH_ALEN])
+{
+    for (int i = 0; i < AWDL_MAX_PEERS; i++)
+        if (g.slot[i].used && memcmp(g.slot[i].peer.addr, addr, AWDL_ETH_ALEN) == 0)
+            return i;
+    return -1;
+}
+
+static int peer_slot(void)
+{
+    for (int i = 0; i < AWDL_MAX_PEERS; i++)
+        if (!g.slot[i].used)
+            return i;
+    int oldest = 0;
+    uint32_t age = 0;
+    for (int i = 0; i < AWDL_MAX_PEERS; i++) {
+        uint32_t d = g.now_ms - g.slot[i].last_ms;
+        if (d >= age) {
+            age = d;
+            oldest = i;
+        }
+    }
+    if (g.peers && g.peers->on_peer_removed)
+        g.peers->on_peer_removed(g.slot[oldest].peer.addr);
+    memset(&g.slot[oldest], 0, sizeof(g.slot[oldest]));
+    return oldest;
+}
+
+static struct awdl_peer_slot *peer_upsert(const uint8_t addr[AWDL_ETH_ALEN], int8_t rssi)
+{
+    int i = peer_find(addr);
+    bool added = false;
+    if (i < 0) {
+        i = peer_slot();
+        g.slot[i].used = true;
+        memcpy(g.slot[i].peer.addr, addr, AWDL_ETH_ALEN);
+        g.slot[i].peer.rssi = rssi;
+        added = true;
+    } else {
+        int16_t avg = ((int16_t)g.slot[i].peer.rssi * 3 + rssi) / 4;
+        g.slot[i].peer.rssi = (int8_t)avg;
+    }
+    g.slot[i].last_ms = g.now_ms;
+    if (added) {
+        g.count++;
+        if (g.peers && g.peers->on_peer_added)
+            g.peers->on_peer_added(&g.slot[i].peer);
+    }
+    return &g.slot[i];
+}
+
+static void set_master(const uint8_t addr[AWDL_ETH_ALEN], uint32_t metric,
+                       uint32_t counter)
+{
+    memcpy(g.master, addr, AWDL_ETH_ALEN);
+    g.metric = metric;
+    g.counter = counter;
+    g.have_master = true;
+}
+
+static void ensure_master(void)
+{
+    if (!g.have_master) {
+        set_master(g.self, 60, 0);
+        memset(g.chan_seq, 6, sizeof(g.chan_seq));
+        g.ch6_mask = awdl_chanseq_ch6_mask(g.chan_seq);
+    }
+}
+
+static bool better_master(const uint8_t addr[AWDL_ETH_ALEN], uint32_t metric)
+{
+    if (!g.have_master)
+        return true;
+    if (metric < g.metric)
+        return true;
+    if (metric > g.metric)
+        return false;
+    return memcmp(addr, g.master, AWDL_ETH_ALEN) < 0;
+}
+
+static void expire_peers(void)
+{
+    for (int i = 0; i < AWDL_MAX_PEERS; i++) {
+        if (!g.slot[i].used)
+            continue;
+        if ((uint32_t)(g.now_ms - g.slot[i].last_ms) <= AWDL_PEER_TTL_MS)
+            continue;
+        if (g.peers && g.peers->on_peer_removed)
+            g.peers->on_peer_removed(g.slot[i].peer.addr);
+        memset(&g.slot[i], 0, sizeof(g.slot[i]));
+        if (g.count > 0)
+            g.count--;
+    }
+}
+
+static void update_channel(void)
+{
+    awdl_channel_t next = AWDL_CHAN_6;
+    if (g.have_master) {
+        struct awdl_window w;
+        awdl_window_init(&w, g.ch6_mask);
+        int64_t phase = (int64_t)(g.tsf_us % (uint64_t)AWDL_AWC_US);
+        if (!awdl_window_open_at(&w, phase))
+            next = AWDL_CHAN_44;
+    }
+    if (next != g.chan) {
+        g.chan = next;
+        if (g.radio && g.radio->set_channel)
+            (void)g.radio->set_channel(next);
+    }
+}
+
+static void send_mif(void)
+{
+    if (!g.radio || !g.radio->tx_frame)
+        return;
+    struct awdl_mif_params p;
+    memset(&p, 0, sizeof(p));
+    p.src = g.self;
+    p.master = g.master;
+    p.instance = "D1s-AirDrop";
+    p.metric = g.metric;
+    p.counter = g.counter;
+    p.tsf_us = (uint32_t)g.tsf_us;
+    p.aw_seq = g.aw_seq;
+    p.channel = (uint8_t)(g.chan == AWDL_CHAN_6 ? 6 : (g.chan == AWDL_CHAN_44 ? 44 : 149));
+    p.have_window = g.have_master;
+    p.rx_now_us = (uint32_t)g.tsf_us;
+    p.phase_us = (uint32_t)(g.tsf_us % (uint64_t)AWDL_AWC_US);
+
+    uint8_t frame[AWDL_FRAME_MAX];
+    size_t len = awdl_frame_build_mif(frame, sizeof(frame), &p);
+    if (len)
+        (void)g.radio->tx_frame(frame, (uint32_t)len);
+    g.aw_seq++;
+}
 
 int awdl_init(const struct awdl_radio_ops *radio, const struct awdl_peer_ops *peers)
 {
-    if (!radio || !radio->set_channel || !radio->tx_frame)
+    memset(&g, 0, sizeof(g));
+    g.radio = radio;
+    g.peers = peers;
+    memcpy(g.self, k_default_self, AWDL_ETH_ALEN);
+    g.chan = AWDL_CHAN_6;
+    g.inited = true;
+    ensure_master();
+    return 0;
+}
+
+int awdl_set_local_addr(const uint8_t addr[AWDL_ETH_ALEN])
+{
+    if (!addr)
         return -1;
-    g_awdl.radio = radio;
-    g_awdl.peers = peers;
-    g_awdl.count = 0;
-    g_awdl.running = 0;
-    g_awdl.chan = AWDL_CHAN_6;
+    memcpy(g.self, addr, AWDL_ETH_ALEN);
+    if (g.have_master && memcmp(g.master, k_default_self, AWDL_ETH_ALEN) == 0)
+        memcpy(g.master, addr, AWDL_ETH_ALEN);
+    return 0;
+}
+
+int awdl_set_peer_ops(const struct awdl_peer_ops *peers)
+{
+    g.peers = peers;
     return 0;
 }
 
 int awdl_start(void)
 {
-    if (!g_awdl.radio)
+    if (!g.inited)
         return -1;
-    if (g_awdl.radio->set_monitor && g_awdl.radio->set_monitor(true) != 0)
-        return -1;
-    g_awdl.running = 1;
+    if (g.radio) {
+        if (g.radio->set_monitor && g.radio->set_monitor(true) != 0)
+            return -1;
+        if (g.radio->set_filter)
+            (void)g.radio->set_filter(k_bssid);
+        if (g.radio->set_channel)
+            (void)g.radio->set_channel(AWDL_CHAN_6);
+    }
+    g.running = true;
+    g.last_mif_ms = 0;
+    ensure_master();
     return 0;
 }
 
 int awdl_stop(void)
 {
-    if (g_awdl.running && g_awdl.radio && g_awdl.radio->set_monitor)
-        g_awdl.radio->set_monitor(false);
-    g_awdl.running = 0;
+    if (g.running && g.radio && g.radio->set_monitor)
+        (void)g.radio->set_monitor(false);
+    g.running = false;
     return 0;
 }
 
 int awdl_poll(void)
 {
-    return g_awdl.running ? 0 : -1;
+    if (!g.running)
+        return -1;
+    uint64_t tsf = 0;
+    if (g.radio && g.radio->get_tsf && g.radio->get_tsf(&tsf) == 0)
+        g.tsf_us = tsf;
+    else
+        g.tsf_us += 1000;
+    g.now_ms = (uint32_t)(g.tsf_us / 1000u);
+    ensure_master();
+    update_channel();
+    if (g.now_ms - g.last_mif_ms >= AWDL_MIF_INTERVAL_MS) {
+        send_mif();
+        g.last_mif_ms = g.now_ms;
+    }
+    expire_peers();
+    return 0;
+}
+
+int awdl_on_rx_frame(const void *frame, uint32_t len, int8_t rssi)
+{
+    if (!g.inited || !frame)
+        return -1;
+    struct awdl_frame_info info;
+    if (!awdl_frame_parse(frame, len, &info))
+        return -1;
+    if (memcmp(info.src, g.self, AWDL_ETH_ALEN) == 0)
+        return 0;
+
+    if (info.is_data) {
+        if (g.peers && g.peers->on_frame)
+            g.peers->on_frame(frame, len, rssi);
+        return 0;
+    }
+
+    struct awdl_peer_slot *slot = peer_upsert(info.src, rssi);
+    slot->peer.election_metric = (uint16_t)(info.metric > 0xffff ? 0xffff : info.metric);
+    slot->peer.election_counter = (uint16_t)(info.counter > 0xffff ? 0xffff : info.counter);
+    if (info.has_service)
+        slot->saw_airdrop = true;
+
+    if (info.has_master && better_master(info.master, info.metric)) {
+        set_master(info.master, info.metric, info.counter);
+        if (info.has_chanseq) {
+            memcpy(g.chan_seq, info.chan_seq, sizeof(g.chan_seq));
+            g.ch6_mask = info.ch6_mask;
+        }
+    } else if (info.has_master && info.has_chanseq &&
+               memcmp(info.master, g.master, AWDL_ETH_ALEN) == 0) {
+        memcpy(g.chan_seq, info.chan_seq, sizeof(g.chan_seq));
+        g.ch6_mask = info.ch6_mask;
+    }
+
+    if (g.peers && g.peers->on_frame)
+        g.peers->on_frame(frame, len, rssi);
+    return 0;
 }
 
 int awdl_get_peers(struct awdl_peer *out, int max)
 {
-    int n = g_awdl.count < max ? g_awdl.count : max;
-    for (int i = 0; i < n; i++)
-        out[i] = g_awdl.cache[i];
+    if (!out || max <= 0)
+        return 0;
+    int n = 0;
+    for (int i = 0; i < AWDL_MAX_PEERS && n < max; i++)
+        if (g.slot[i].used)
+            out[n++] = g.slot[i].peer;
     return n;
+}
+
+int awdl_get_master(uint8_t out[AWDL_ETH_ALEN])
+{
+    if (!out || !g.have_master)
+        return -1;
+    memcpy(out, g.master, AWDL_ETH_ALEN);
+    return 0;
+}
+
+bool awdl_is_synced(void)
+{
+    return g.have_master;
+}
+
+awdl_channel_t awdl_current_channel(void)
+{
+    return g.chan;
+}
+
+uint16_t awdl_current_channel_mask(void)
+{
+    return g.ch6_mask;
+}
+
+uint64_t awdl_tsf_us(void)
+{
+    return g.tsf_us;
 }

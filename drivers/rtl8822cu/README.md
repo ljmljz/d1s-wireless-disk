@@ -36,6 +36,26 @@ Melis-side files:
 - `port/rtl8822cu_os.h` — bus/OS/netdev/raw-radio abstractions
 - `port/rtl8822cu_usb.c` — USB register/bulk access, power, firmware
 - `port/rtl8822cu_awdl.c` — monitor/channel/TSF/injection hooks for AWDL
+- `bt/rtl8822cu_bt.c` — BT USB-HCI transport + `0xfc20` firmware download
+
+## Bluetooth
+
+The BT interface is enumerated separately from Wi-Fi. `rtl8822cu_bt.c`
+implements the HCI USB transport (command/event/ACL) and a firmware
+downloader. Fetch the controller patch first:
+
+```bash
+./scripts/fetch-bt-firmware.sh
+```
+
+Then call `rtl8822cu_bt_probe()` (with the BT interface endpoints),
+`rtl8822cu_bt_load_fw_file()`, and hand `rtl8822cu_bt_hci_ops()` to
+`airdrop_set_bt()`. BLE advertising/scanning then runs through
+`components/bluetooth/`.
+
+Known gap: Linux `btrtl` parses the `RTBTCore` header and downloads only
+matching sub-sections. The current downloader sends raw fragments; verify
+against real hardware before relying on it.
 
 ## Critical risks
 
@@ -59,3 +79,5 @@ Melis-side files:
 4. STA scan/connect (proves the port works).
 5. `set_monitor(1)` + channel switch.
 6. TX injection + RX capture at 6/44/149 (AWDL Go/No-Go).
+7. BT interface: HCI reset / BD_ADDR / BLE advertise + scan.
+8. `airdrop_ble` WAKING/WATCHING cycle with real wake advertisements.

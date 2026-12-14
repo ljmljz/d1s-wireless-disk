@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-14 · 阶段：**P0 完成；P2/P3 硬件 bring-up**
+> 最后更新：2026-12-14 · 阶段：**P0/P4 宿主侧完成；P2/P3 硬件 bring-up**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -37,7 +37,8 @@
 - [ ] SD 卡识别、分区、FAT32/exFAT 挂载
 - [ ] SD 卡读写与热插拔测试
 - [ ] USB1 供电与枚举（先 U 盘验证）
-- [ ] 插入 RTL8822CU，读取 VID:PID
+- [ ] 插入 RTL8822CU，读取 Wi-Fi + BT 双接口 VID:PID
+- [ ] 确认 BT interface 的 cmd/event/ACL 端点
 - [ ] 确认 USB 2.0/3.0 枚举速度
 
 ## P3 · RTL8822CU vendor driver 移植
@@ -48,6 +49,8 @@
 - [ ] 剥离 Linux 依赖（`usb_*`、`sk_buff`、workqueue、cfg80211）→ Melis
 - [ ] 固件下载、FW ready、EFUSE MAC
 - [ ] STA 扫描 / 连接 / 上网
+- [x] raw backend 接口 `rtl8822cu_raw_bind()/tx_ampdu()` 骨架
+- [ ] 把 libc0607 injection 接到 raw backend
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
   - [ ] raw 802.11 TX + TX injection
@@ -55,14 +58,32 @@
   - [ ] TSF 时间戳
 - [ ] 若 No-Go：USB MT7612U / 继续补 injection / 桥接方案
 
-## P4 · AirDrop 协议栈
+## P3b · RTL8822CU Bluetooth + BLE（宿主侧完成，待上板）
 
-- [ ] AWDL election / sync / channel / peer table 状态机
-- [ ] mDNS `_airdrop._tcp` 发布与发现
+- [x] HCI transport 抽象（`components/bluetooth/bt_hci`）
+- [x] LE advertising / scanning / adv report（`bt_ble`）
+- [x] AirDrop 24 字节 wake 广播 + WAKING/WATCHING（`airdrop_ble`）
+- [x] BT-first 流程接入 `airdrop_set_bt()`（BLE 唤醒后启 AWDL）
+- [x] USB HCI transport + `0xfc20` 固件分片下载（`rtl8822cu_bt`）
+- [x] 宿主模拟 HCI 测试（advertising/scan/report/wake 检测/周期切换）
+- [ ] 真机枚举 BT interface + 确定端点
+- [ ] BT 固件 `RTBTCore` section 解析（或验证整包下载）
+- [ ] 真机 HCI Reset / BD_ADDR / BLE advertise + scan
+- [ ] BLE wake 与 AWDL 启停真机联调
+
+## P4 · AirDrop 协议栈（宿主侧已实现）
+
+- [x] AWDL election / sync / channel / peer table 状态机（`awdl.c`）
+- [x] AWDL MIF / data frame 编解码 + window/channel sequence
+- [x] mDNS `_airdrop._tcp` 发布/查询/解析（PTR/SRV/TXT/A）
+- [x] `GET /Discover` binary plist、`POST /Ask`、`POST /Upload`
+- [x] cpio odc/newc 解析 + 流式写入 storage
+- [x] Block Ack / A-MPDU pack/unpack + CRC8
+- [x] SHA-256 / 随机数
+- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（10 组）
 - [ ] HTTPS + TLS（Apple 身份/证书策略）
-- [ ] `POST /Discover`、`/Ask`、`/Upload`
-- [ ] Apple 归档解析与流式写入 SD 卡
-- [ ] `components/storage` / `components/ui` 联动
+- [ ] Apple 归档元数据/预览解析
+- [ ] `components/storage` / `components/ui` 真机联动
 - [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
 
 ## P5 · 产品化
@@ -85,9 +106,12 @@
 | R6 | 64MB DDR / 无 MMU | TLS/归档内存紧 | 流式处理、裁剪 mbedTLS |
 | R7 | Apple 身份/证书（contacts-only） | 只能 Everyone | 文档说明 |
 | R8 | GPL 许可 | 发布义务 | 保留头文件，评估闭源策略 |
+| R9 | BT 固件 `RTBTCore` 未解析 | 真机 BT 下载失败 | 按 `btrtl` 补 section 解析 |
+| R10 | BLE 唤醒时序/Apple ID 不匹配 | 手机不触发 AirDrop | 用真机抓包校准 wake adv 与周期 |
 
 ## 备注
 
 - 每次推进后更新本文件与 README「当前状态」。
+- 宿主测试：`make -C tests && ./tests/test_airdrop`。
 - 命令入口统一 `source env.sh`。
 - 构建日志：`out/build-*.log`、`out/pack-*.log`。

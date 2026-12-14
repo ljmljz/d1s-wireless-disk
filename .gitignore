@@ -44,3 +44,8 @@ build/
 /drivers/rtl8822cu/vendor/libc0607/
 /drivers/rtl8822cs/vendor
 /drivers/rtl8822cu/vendor
+
+# ==== downloaded firmware binaries ====
+/drivers/rtl8822cu/firmware/*.bin
+/drivers/rtl8822cu/firmware/LICENCE.*
+/drivers/rtl8822cu/firmware/*.tmp

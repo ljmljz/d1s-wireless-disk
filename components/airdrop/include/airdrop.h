@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "awdl.h"
+#include "bt_hci.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +40,8 @@ int airdrop_stop(void);
 int airdrop_poll(void);
 airdrop_state_t airdrop_state(void);
 void airdrop_get_stats(struct airdrop_stats *out);
+int airdrop_set_radio(const struct awdl_radio_ops *radio);
+int airdrop_set_bt(const struct bt_hci_ops *hci);
 
 #ifdef __cplusplus
 }

@@ -6,8 +6,10 @@
 
 - 手机隔空投送（AirDrop）文件 → 设备保存到 SD 卡
 - 设备反向把文件分享给附近 Apple 设备（可选，视 AWDL 双向能力而定）
+- BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
 
-> 状态：骨架/环境/资料/板级配置/基线镜像已就绪。USB 8822CU 驱动与 AWDL 尚未打通，见 [TODO.md](TODO.md)。
+> 状态：宿主侧 AWDL/mDNS/HTTP/cpio/storage/BA/BLE 已实现并通过测试；
+> USB 8822CU 的 Wi-Fi raw TX 与 BT USB transport 仍需硬件 bring-up，见 [TODO.md](TODO.md)。
 
 ## 硬件与接法
 
@@ -28,6 +30,7 @@
 |----|------|------|
 | Wi-Fi 驱动 | Realtek **vendor driver**（非 Linux rtw88） | `drivers/rtl8822cu/`，基线 thales v5.15.8.7 |
 | 注入/monitor | libc0607 的 TX injection 补丁 | AWDL 所需 raw TX |
+| BLE | RTL8822CU BT + HCI + LE advertising/scanning | `drivers/rtl8822cu/bt/`、`components/bluetooth/` |
 | 无线链路 | AWDL（Apple Wireless Direct Link） | 参考 OWL |
 | 应用协议 | AirDrop（mDNS + HTTPS + `/Discover`/`/Ask`/`/Upload`） | 参考 OpenDrop / ESP32Drop |
 | 吞吐优化 | Block Ack / A-MPDU / 80 MHz / MTU 1500 | 参考 nekodrop，见 `docs/07-performance.md` |
@@ -86,6 +89,7 @@ d1s-wireless-disk/
 # 2) 拉取 RTL8822CU vendor driver 与 AirDrop 参考实现
 ./scripts/fetch-driver.sh
 ./scripts/fetch-airdrop-refs.sh
+./scripts/fetch-bt-firmware.sh
 
 # 3) 生成独立板级工程（只改 projects/d1s-wireless-disk）
 ./scripts/new-board.sh
@@ -112,10 +116,12 @@ make -C tests && ./tests/test_airdrop
 - [x] LCPI-PC-F133 原理图、F133/D1s 手册、AWDL/AirDrop 论文
 - [x] RTL8822CU vendor driver 候选（thales / libc0607）+ USB 适配层骨架
 - [x] 板级改为 USB1 Wi-Fi + SDC0 SD 卡 + 禁用 SDC1
-- [x] AirDrop 组件接口与宿主机冒烟测试
-- [ ] USB 枚举 RTL8822CU
+- [x] AirDrop 组件接口与宿主机冒烟测试（AWDL/mDNS/HTTP/cpio/storage/BA）
+- [x] BLE wake 广播 + WAKING/WATCHING 周期 + BT-first 流程（宿主侧）
+- [x] RTL8822CU BT USB-HCI transport + `0xfc20` 固件下载（未上板）
+- [ ] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口）
 - [ ] SD 卡挂载与文件系统
 - [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）
-- [ ] AirDrop 接收链路打通
+- [ ] AirDrop 接收链路打通（真机）
 
 进度以 [TODO.md](TODO.md) 为准。

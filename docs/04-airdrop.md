@@ -66,16 +66,29 @@ ESP32Drop 在 ESP32-S3 上直接操作 802.11 帧实现 AirDrop，代码量小�
 - 帧构造与 peer table 逻辑；
 - 用测试向量验证你的解析器。
 
-## 本仓库组件接口
+## 本仓库实现
 
 ```
 components/airdrop/
-├── include/airdrop.h       顶层状态机
-├── include/awdl.h          radio ops + peer 事件
-├── include/opendrop.h      AirDrop 服务
-├── include/airdrop_mdns.h  mDNS 发布
-├── include/airdrop_crypto.h TLS/身份/哈希
-└── src/*.c                 当前为骨架实现
+├── include/airdrop.h        顶层状态机 + radio/BT 注入点
+├── include/awdl.h           AWDL 状态机 / peer / election
+├── include/awdl_window.h    timing / channel sequence 计算
+├── include/awdl_frame.h     MIF / data frame 编解码
+├── include/awdl_ba.h        Block Ack / A-MPDU
+├── include/airdrop_mdns.h   DNS-SD 发布/发现
+├── include/airdrop_ble.h    BLE wake 广播与周期
+├── include/opendrop.h       HTTP / bplist / cpio / 流式上传
+├── include/airdrop_crypto.h SHA-256 / 随机数
+└── src/*.c                  已实现（宿主侧可测）
+
+components/bluetooth/
+├── include/bt_hci.h         HCI transport 抽象
+├── include/bt_ble.h         LE advertising/scanning
+└── src/*.c
+
+drivers/rtl8822cu/bt/
+├── rtl8822cu_bt.h           USB BT transport / firmware API
+└── rtl8822cu_bt.c           HCI USB 端点 + 0xfc20 固件下载
 ```
 
 `awdl.h` 的 `struct awdl_radio_ops` 是驱动与协议的解耦点：
@@ -84,17 +97,44 @@ components/airdrop/
 set_channel(chan); get_tsf(&us); tx_frame(buf, len); set_monitor(on);
 ```
 
-P3 的 Go/No-Go 就是验证这组 ops 能否在 RTL8822CU（USB vendor driver）上实现。
+`airdrop.h` 的 `struct bt_hci_ops` 是 BLE 与控制器的解耦点。
+`airdrop_set_bt()` 启用 BT-first 流程：
 
-## 实现顺序建议
+```
+WAKING  (advertise AirDrop wake adv)
+   │  超时 / 收到 wake
+   ▼
+start_awdl() -> AWDL MIF / mDNS / HTTP
+   │  WATCHING 超时
+   ▼
+stop_awdl() -> 回到 WAKING
+```
 
-1. AWDL 帧常量/解析（用 ESP32Drop 测试向量做单测，宿主机 `make -C tests`）；
-2. election + sync 状态机（纯逻辑，可离线测试）；
-3. 接 `awdl_radio_ops`（依赖 P3）；
-4. mDNS 发布 + `/Discover`；
-5. TLS + `/Ask` + `/Upload`；
-6. Apple 归档解析与落盘；
-7. 反向发送（可选，难度更高，需要 BLE/发现支持）。
+BLE wake advertisement 为 24 字节 Apple 广播：
+
+```
+17 FF 4C 00 05 12 40 E5 32 0D 00 00 00 00 03 A1 7C 3B 90 5E 04 D2 68 00
+```
+
+其中偏移 15..18 为 4 字节 Apple ID，其余为模板/零。
+
+## 当前实现边界
+
+- 宿主侧已验证：MIF/data frame、window/channel sequence、election/peer、
+  mDNS PTR/SRV/TXT/A、`/Discover` bplist、`/Ask`、`/Upload` cpio odc/newc、
+  流式落盘、Block Ack/A-MPDU、BLE wake 周期。
+- 未上板：真实 802.11 raw TX/RX、RTL8822CU BT USB 端点、BT 固件
+  `RTBTCore` section 解析。
+- TLS 尚未实现；当前 HTTP 处理是应用层明文接口，便于先用宿主工具验证
+  bplist/cpio 逻辑。Apple 的 TLS 身份/证书策略仍在 P4 待办。
+
+## 后续顺序
+
+1. 真机验证 RTL8822CU Wi-Fi raw TX + BLE HCI；
+2. 把 `rtw_raw_backend` 接到 libc0607 的 TX injection；
+3. 补 TLS + Apple 身份策略；
+4. Apple 归档元数据/预览解析；
+5. 反向发送（可选）。
 
 ## 性能
 

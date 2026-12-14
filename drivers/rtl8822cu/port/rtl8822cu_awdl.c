@@ -1,36 +1,60 @@
 #include "rtl8822cu_os.h"
 
-/*
- * AWDL hooks for RTL8822CU.
- *
- * These are deliberately thin: the vendor driver already knows how to switch
- * channel and enter monitor mode. Enable RTL8822CU_RAW_MONITOR after the
- * libc0607 injection patch (core/rtw_mlme_ext.c) has been validated.
- */
+#include <stddef.h>
+
+static const struct rtw_raw_backend *g_backend;
+
+rtw_err_t rtl8822cu_raw_bind(const struct rtw_raw_backend *backend)
+{
+    if (!backend || !backend->tx_frame)
+        return RTW_EINVAL;
+    g_backend = backend;
+    return RTW_OK;
+}
+
+void rtl8822cu_raw_unbind(void)
+{
+    g_backend = NULL;
+}
 
 static rtw_err_t raw_set_monitor(void *priv, bool on)
 {
-    (void)priv; (void)on;
-    return RTW_ENOSYS;
+    (void)priv;
+    if (!g_backend || !g_backend->set_monitor)
+        return RTW_ENOSYS;
+    return g_backend->set_monitor(g_backend->priv, on);
 }
 
 static rtw_err_t raw_set_channel(void *priv, uint16_t freq_mhz, uint8_t width_mhz)
 {
-    (void)priv; (void)freq_mhz; (void)width_mhz;
-    return RTW_ENOSYS;
+    (void)priv;
+    if (!g_backend || !g_backend->set_channel)
+        return RTW_ENOSYS;
+    return g_backend->set_channel(g_backend->priv, freq_mhz, width_mhz);
 }
 
 static rtw_err_t raw_get_tsf(void *priv, uint64_t *tsf_us)
 {
-    (void)priv; (void)tsf_us;
-    return RTW_ENOSYS;
+    (void)priv;
+    if (!g_backend || !g_backend->get_tsf)
+        return RTW_ENOSYS;
+    return g_backend->get_tsf(g_backend->priv, tsf_us);
 }
 
 static rtw_err_t raw_tx_frame(void *priv, const void *frame, uint32_t len,
                               uint32_t flags)
 {
-    (void)priv; (void)frame; (void)len; (void)flags;
-    return RTW_ENOSYS;
+    (void)priv;
+    if (!g_backend || !g_backend->tx_frame)
+        return RTW_ENOSYS;
+    return g_backend->tx_frame(g_backend->priv, frame, len, flags);
+}
+
+rtw_err_t rtl8822cu_raw_tx_ampdu(const void *ampdu, uint32_t len, uint32_t flags)
+{
+    if (!g_backend || !g_backend->tx_ampdu)
+        return RTW_ENOSYS;
+    return g_backend->tx_ampdu(g_backend->priv, ampdu, len, flags);
 }
 
 const struct rtw_raw_ops rtl8822cu_raw_ops = {
