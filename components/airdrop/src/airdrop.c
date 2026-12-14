@@ -264,6 +264,25 @@ int airdrop_send_file(const uint8_t peer[6], uint16_t port, const char *name,
     return -1;
 }
 
+int airdrop_send_file_path(const uint8_t peer[6], uint16_t port,
+                           const char *name, const char *path, uint64_t size)
+{
+    if (!peer || !name || !path || !g_airdrop.transport)
+        return -1;
+    enum opendrop_send_result res = OPENDROP_SEND_FAILED;
+    int rc = opendrop_client_send_path(peer, port,
+                                       g_airdrop.cfg.device_name, name, path,
+                                       size, g_airdrop.transport, &res);
+    if (rc == 0) {
+        g_airdrop.stats.transfers_sent++;
+        g_airdrop.stats.bytes_sent += size;
+        return 0;
+    }
+    if (res != OPENDROP_SEND_DECLINED)
+        g_airdrop.stats.transfers_failed++;
+    return -1;
+}
+
 airdrop_state_t airdrop_state(void)
 {
     return g_airdrop.state;

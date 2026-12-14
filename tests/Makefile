@@ -19,6 +19,8 @@ SRC := test_airdrop.c sim_radio.c sim_hci.c \
     ../components/airdrop/src/airdrop_archive.c \
     ../components/airdrop/src/opendrop.c \
     ../components/airdrop/src/opendrop_client.c \
+    ../components/airdrop/src/opendrop_tls.c \
+    ../components/airdrop/src/opendrop_server.c \
     ../components/airdrop/src/airdrop_mdns.c \
     ../components/airdrop/src/airdrop_crypto.c \
     ../components/bluetooth/src/bt_hci.c \

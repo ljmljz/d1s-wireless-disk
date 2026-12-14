@@ -52,9 +52,10 @@
 - [x] raw backend 接口 `rtl8822cu_raw_bind()/tx_ampdu()` 骨架
 - [x] vendor raw hook 桥接：freq/width/flags → vendor 参数（宿主测试）
 - [x] `awdl_radio_ops` 桥接：信道 6/44/149、monitor、TSF、TX（宿主测试）
-- [~] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
-- [ ] 按 nekodrop 经验增大 vendor USB TX 在途槽位/URB 深度（见 `docs/07-performance.md`）
-- [~] 硬件 A-MPDU：host 聚合与 `tx_ampdu` hook 已实现；vendor raw A-MPDU 仍待接 HW agg 路径
+- [x] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
+- [x] vendor 调优补丁 `scripts/patch-rtl8822cu-vendor.py`：NR_XMITBUFF 4→16、MAX_XMITBUF_SZ 20K→32K
+- [x] vendor raw A-MPDU helper `rtl8822cu_monitor_xmit_mpdus()` + AGG_EN/DMA_TXAGG_NUM；适配层已调用
+- [x] 硬件 A-MPDU：host + vendor 代码已实现（待真机验证）
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
   - [ ] raw 802.11 TX + TX injection
@@ -90,8 +91,12 @@
 - [x] Web 端：`GET /`、`/api/peers`、`POST /api/send`，PC → 设备 → iPhone 队列
 - [ ] 大文件流式：Web/发送端当前在内存组装 cpio+DVZip；后续改流式写/读
 - [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
-- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（16 组）
-- [ ] HTTPS + TLS 传输实现（SDK 已有 mbedTLS；host 用 transport hook 模拟）
+- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（18 组）
+- [x] HTTPS + TLS 传输实现（mbedTLS client/server transport；host 明文 loopback 测试）
+- [x] AirDrop HTTPS 接收服务器骨架 `opendrop_server`（8771，多请求连接、chunked）
+- [x] 大文件流式：发送端 reader/path + DVZip 分块流式；Web 大 body 落临时文件
+- [x] `scripts/new-board.sh` 自动启用 `CONFIG_NETWORK/LWIP/MBEDTLS`
+- [x] 自签证书脚本 `scripts/gen-airdrop-cert.sh`; 平台从 `/mnt/airdrop/` 读取
 - [ ] Apple 身份/证书策略（contacts-only 仍只支持 Everyone）
 - [ ] Apple 归档元数据/预览解析
 - [ ] `components/storage` / `components/ui` 真机联动
@@ -119,8 +124,8 @@
 | R8 | GPL 许可 | 发布义务 | 保留头文件，评估闭源策略 |
 | R9 | BT 固件 `RTBTCore` 未解析 | 真机 BT 下载失败 | 按 `btrtl` 补 section 解析 |
 | R10 | BLE 唤醒时序/Apple ID 不匹配 | 手机不触发 AirDrop | 用真机抓包校准 wake adv 与周期 |
-| R11 | host A-MPDU 与 vendor 驱动 TX 聚合未对齐 | 聚合不生效/速度低 | 增大 vendor USB TX 在途槽位，接 HW agg 或 raw A-MPDU 路径（nekodrop RTL8822CE 经验） |
-| R12 | AirDrop 发送端缺 TLS 平台适配 | iPhone 拒收 /Upload | 在 `platform_airdrop_transport()` 用 SDK mbedTLS 实现 TCP+TLS transport |
+| R11 | vendor TX 聚合/raw A-MPDU 未上真机 | 聚合不生效/速度低 | 已加 patch（16 槽 TX、raw A-MPDU helper），上板验证并调参 |
+| R12 | 设备端无 Apple 签名证书 | iPhone 拒收非 Everyone / TLS | 先用自签证书 + Everyone；contacts-only 需 Apple 身份 |
 
 ## 备注
 

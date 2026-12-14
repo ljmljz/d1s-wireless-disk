@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 
 #include "airdrop.h"
 #include "airdrop_archive.h"
@@ -20,6 +21,8 @@
 #include "awdl_window.h"
 #include "opendrop.h"
 #include "opendrop_client.h"
+#include "opendrop_tls.h"
+#include "opendrop_server.h"
 #include "sim_radio.h"
 #include "sim_hci.h"
 #include "rtl8822cu_bt.h"
@@ -1056,14 +1059,7 @@ static void test_archive_and_sender(void)
     free(dv);
     free(cpio);
 
-    struct fake_opendrop_tx {
-        struct opendrop_transport_ops ops;
-        uint8_t log[16384];
-        size_t len;
-        int connects;
-        int closes;
-        int recv_calls;
-    } ft;
+    struct fake_opendrop_tx ft;
     memset(&ft, 0, sizeof(ft));
     ft.ops.priv = &ft;
     ft.ops.connect = fake_tx_connect;
@@ -1129,6 +1125,134 @@ static void test_archive_and_sender(void)
     struct airdrop_stats ast;
     airdrop_get_stats(&ast);
     assert(ast.transfers_sent == 1 && ast.bytes_sent == strlen(text));
+
+    char path2[512];
+    snprintf(path2, sizeof(path2), "%s/send-me.txt", dir);
+    FILE *pf = fopen(path2, "wb");
+    assert(pf != NULL);
+    assert(fwrite("stream path", 1, 11, pf) == 11);
+    fclose(pf);
+    memset(&ft, 0, sizeof(ft));
+    ft.ops.priv = &ft;
+    ft.ops.connect = fake_tx_connect;
+    ft.ops.send = fake_tx_send;
+    ft.ops.recv = fake_tx_recv;
+    ft.ops.close = fake_tx_close;
+    assert(airdrop_set_transport(&ft.ops) == 0);
+    assert(airdrop_send_file_path(k_peer, 8771, "send-me.txt", path2, 11) == 0);
+    airdrop_get_stats(&ast);
+    assert(ast.transfers_sent == 2 && ast.bytes_sent == strlen(text) + 11);
+}
+
+static int loop_resolve(void *ctx, const uint8_t peer[6], uint16_t port,
+                        struct sockaddr_storage *addr, socklen_t *len)
+{
+    (void)peer;
+    (void)port;
+    uint16_t *p = ctx;
+    struct sockaddr_in *sa = (struct sockaddr_in *)addr;
+    memset(addr, 0, sizeof(*addr));
+    sa->sin_family = AF_INET;
+    sa->sin_port = htons(*p);
+    sa->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    *len = sizeof(*sa);
+    return 0;
+}
+
+static int srv_read_until(int fd, char *buf, size_t cap, size_t *len,
+                          const char *needle)
+{
+    size_t nl = strlen(needle);
+    while (*len < cap) {
+        ssize_t n = recv(fd, buf + *len, cap - *len, 0);
+        if (n <= 0)
+            return -1;
+        *len += (size_t)n;
+        if (memmem(buf, *len, needle, nl) != NULL)
+            return 0;
+    }
+    return -1;
+}
+
+static int srv_handle(int cfd)
+{
+    char buf[4096];
+    size_t len = 0;
+    if (srv_read_until(cfd, buf, sizeof(buf), &len, "\r\n\r\n") != 0)
+        return -1;
+    char *cl = memmem(buf, len, "Content-Length:", 15);
+    if (!cl)
+        return -1;
+    size_t body = (size_t)strtoull(cl + 15, NULL, 10);
+    char *he = memmem(buf, len, "\r\n\r\n", 4);
+    size_t hdr = (size_t)(he - buf) + 4;
+    while (len < hdr + body) {
+        ssize_t n = recv(cfd, buf + len, sizeof(buf) - len, 0);
+        if (n <= 0)
+            return -1;
+        len += (size_t)n;
+    }
+    const char *ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    if (send(cfd, ok, strlen(ok), 0) < 0)
+        return -1;
+    len = 0;
+    memset(buf, 0, sizeof(buf));
+    while (len < sizeof(buf)) {
+        ssize_t n = recv(cfd, buf + len, sizeof(buf) - len, 0);
+        if (n <= 0)
+            return -1;
+        len += (size_t)n;
+        if (memmem(buf, len, "\r\n0\r\n\r\n", 7) != NULL ||
+            (len >= 5 && memcmp(buf + len - 5, "0\r\n\r\n", 5) == 0))
+            break;
+    }
+    if (send(cfd, ok, strlen(ok), 0) < 0)
+        return -1;
+    close(cfd);
+    return 0;
+}
+
+static void test_tls_transport_plain(void)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    int yes = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    assert(bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    socklen_t sl = sizeof(sa);
+    assert(getsockname(lfd, (struct sockaddr *)&sa, &sl) == 0);
+    uint16_t port = ntohs(sa.sin_port);
+    assert(listen(lfd, 1) == 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int c = accept(lfd, NULL, NULL);
+        int rc = c >= 0 ? srv_handle(c) : -1;
+        close(lfd);
+        _exit(rc == 0 ? 0 : 1);
+    }
+    close(lfd);
+    struct opendrop_tls_transport tt;
+    struct opendrop_tls_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.enable_tls = false;
+    cfg.resolve = loop_resolve;
+    cfg.resolve_ctx = &port;
+    assert(opendrop_tls_transport_init(&tt, &cfg) == 0);
+    enum opendrop_send_result res = OPENDROP_SEND_FAILED;
+    const char *msg = "tcp transport";
+    assert(opendrop_client_send_file(k_peer, 8771, "PC", "tcp.txt", msg,
+                                     strlen(msg), &tt.ops, &res) == 0);
+    assert(res == OPENDROP_SEND_OK);
+    opendrop_tls_transport_deinit(&tt);
+    int st = 0;
+    assert(waitpid(pid, &st, 0) == pid);
+    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
 static struct webui_peer g_web_peer;
@@ -1136,6 +1260,9 @@ static uint8_t g_web_addr[6];
 static char g_web_name[64];
 static uint8_t g_web_data[64];
 static size_t g_web_len;
+static int g_web_path_calls;
+static uint64_t g_web_path_size;
+static int g_web_path_ok;
 
 static int web_get_peers(struct webui_peer *out, int max)
 {
@@ -1157,6 +1284,29 @@ static int web_on_send(const uint8_t peer[6], const char *name,
     return 0;
 }
 
+static int web_on_send_path(const uint8_t peer[6], const char *name,
+                            const char *path, uint64_t size)
+{
+    (void)peer;
+    (void)name;
+    g_web_path_calls++;
+    g_web_path_size = size;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    int ok = size == 300000;
+    for (uint64_t i = 0; i < size; i++) {
+        int c = fgetc(f);
+        if (c != (int)(i & 0xff)) {
+            ok = 0;
+            break;
+        }
+    }
+    fclose(f);
+    g_web_path_ok = ok;
+    return ok ? 0 : -1;
+}
+
 static void test_webui(void)
 {
     memset(&g_web_peer, 0, sizeof(g_web_peer));
@@ -1167,6 +1317,7 @@ static void test_webui(void)
     struct webui_callbacks cb = {
         .get_peers = web_get_peers,
         .on_send = web_on_send,
+        .on_send_path = web_on_send_path,
     };
     assert(webui_init(&cb) == 0);
     uint8_t resp[8192];
@@ -1219,6 +1370,120 @@ static void test_webui(void)
     assert(got > 0 && strstr(buf, "02:00:00:00:00:02") != NULL);
     close(fd);
     webui_server_stop(&srv);
+
+    /* Large body streams through a temp file to on_send_path. */
+    struct webui_server srv2;
+    assert(webui_server_start(&srv2, 0) == 0);
+    uint16_t port2 = webui_server_port(&srv2);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        if (c < 0)
+            _exit(1);
+        struct sockaddr_in x;
+        memset(&x, 0, sizeof(x));
+        x.sin_family = AF_INET;
+        x.sin_port = htons(port2);
+        x.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(c, (struct sockaddr *)&x, sizeof(x)) != 0)
+            _exit(1);
+        const char *h = "POST /api/send?peer=02:00:00:00:00:02&name=big.bin HTTP/1.1\r\nHost: x\r\nContent-Length: 300000\r\n\r\n";
+        if (send(c, h, strlen(h), 0) != (ssize_t)strlen(h))
+            _exit(1);
+        uint8_t *chunk = malloc(300000);
+        if (!chunk)
+            _exit(1);
+        for (int i = 0; i < 300000; i++)
+            chunk[i] = (uint8_t)(i & 0xff);
+        size_t off = 0;
+        while (off < 300000) {
+            ssize_t n = send(c, chunk + off, 300000 - off, 0);
+            if (n <= 0)
+                _exit(1);
+            off += (size_t)n;
+        }
+        free(chunk);
+        char rb[512];
+        ssize_t n = recv(c, rb, sizeof(rb) - 1, 0);
+        int ok = n > 0 && memmem(rb, (size_t)n, "200 OK", 6) != NULL;
+        close(c);
+        _exit(ok ? 0 : 1);
+    }
+    g_web_path_calls = 0;
+    g_web_path_size = 0;
+    g_web_path_ok = 0;
+    for (int i = 0; i < 2000 && g_web_path_calls == 0; i++) {
+        (void)webui_server_poll(&srv2);
+        usleep(1000);
+    }
+    int st2 = 0;
+    assert(waitpid(pid, &st2, 0) == pid);
+    assert(WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+    assert(g_web_path_calls == 1 && g_web_path_size == 300000);
+    assert(g_web_path_ok);
+    webui_server_stop(&srv2);
+}
+
+
+static void test_airdrop_server_loopback(void)
+{
+    char dir[] = "/tmp/airdrop-srv-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+    struct opendrop_config ocfg = {
+        .device_name = "D1s",
+        .save_dir = dir,
+        .max_file_mb = 1,
+    };
+    assert(opendrop_init(&ocfg, NULL) == 0);
+    struct opendrop_server srv;
+    struct opendrop_server_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.port = 0;
+    cfg.enable_tls = false;
+    assert(opendrop_server_start(&srv, &cfg) == 0);
+    uint16_t port = opendrop_server_port(&srv);
+    assert(port != 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        struct opendrop_tls_transport tt;
+        struct opendrop_tls_config tcfg;
+        memset(&tcfg, 0, sizeof(tcfg));
+        tcfg.enable_tls = false;
+        tcfg.resolve = loop_resolve;
+        tcfg.resolve_ctx = &port;
+        if (opendrop_tls_transport_init(&tt, &tcfg) != 0)
+            _exit(1);
+        enum opendrop_send_result res = OPENDROP_SEND_FAILED;
+        const char *payload = "bidirectional loopback";
+        int rc = opendrop_client_send_file(k_peer, 8771, "PC", "from-pc.txt",
+                                           payload, strlen(payload), &tt.ops,
+                                           &res);
+        opendrop_tls_transport_deinit(&tt);
+        _exit(rc == 0 && res == OPENDROP_SEND_OK ? 0 : 1);
+    }
+    int st = 0;
+    for (int i = 0; i < 2000; i++) {
+        (void)opendrop_server_poll(&srv);
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid)
+            break;
+        usleep(1000);
+    }
+    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/from-pc.txt", dir);
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    char got[64] = { 0 };
+    size_t n = fread(got, 1, sizeof(got) - 1, f);
+    fclose(f);
+    assert(n == strlen("bidirectional loopback") &&
+           memcmp(got, "bidirectional loopback", n) == 0);
+    opendrop_server_stop(&srv);
 }
 
 int main(void)
@@ -1234,6 +1499,8 @@ int main(void)
     test_ba_protocol();
     test_awdl_aggregation();
     test_archive_and_sender();
+    test_tls_transport_plain();
+    test_airdrop_server_loopback();
     test_webui();
     test_rtl8822cu_bt();
     test_vendor_raw_bridge();

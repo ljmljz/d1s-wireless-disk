@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "webui.h"
 
 #ifndef _WIN32
@@ -5,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -72,10 +76,70 @@ static int handle_client(int cfd)
         }
         if (hdr_end && (!have_len || len >= hdr_end + body_len))
             break;
+        if (hdr_end && have_len && body_len > 256u * 1024u) {
+            char method[8] = { 0 }, target[512] = { 0 };
+            if (sscanf((const char *)req, "%7s %511s", method, target) == 2 &&
+                strcmp(method, "POST") == 0 &&
+                strncmp(target, "/api/send", 9) == 0 &&
+                webui_has_send_path())
+                break;
+        }
     }
     uint8_t resp[16384];
     size_t rlen = 0;
     int rc = -1;
+    if (hdr_end && have_len && body_len > 256u * 1024u) {
+        char method[8] = { 0 }, target[512] = { 0 };
+        if (sscanf((const char *)req, "%7s %511s", method, target) == 2 &&
+            strcmp(method, "POST") == 0 &&
+            strncmp(target, "/api/send", 9) == 0 &&
+            webui_has_send_path()) {
+            char tmpl[] = "/tmp/airdrop-web-XXXXXX";
+            int tfd = mkstemp(tmpl);
+            size_t have = len - hdr_end;
+            if (have > body_len)
+                have = body_len;
+            size_t got = 0;
+            if (tfd >= 0 &&
+                write(tfd, req + hdr_end, have) == (ssize_t)have) {
+                got = have;
+                while (got < body_len) {
+                    uint8_t buf[16384];
+                    size_t want = body_len - got;
+                    if (want > sizeof(buf))
+                        want = sizeof(buf);
+                    ssize_t n = recv(cfd, buf, want, 0);
+                    if (n <= 0)
+                        break;
+                    if (write(tfd, buf, (size_t)n) != n)
+                        break;
+                    got += (size_t)n;
+                }
+            }
+            if (tfd >= 0)
+                close(tfd);
+            if (got == body_len &&
+                webui_dispatch_send_path(target, tmpl, body_len) == 0)
+                rc = 0;
+            unlink(tmpl);
+            if (rc == 0)
+                rlen = snprintf((char *)resp, sizeof(resp),
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                "Content-Length: 11\r\nConnection: close\r\n\r\n"
+                                "{\"ok\":true}");
+            else
+                rlen = snprintf((char *)resp, sizeof(resp),
+                                "HTTP/1.1 500 Internal Server Error\r\n"
+                                "Content-Type: application/json\r\n"
+                                "Content-Length: 12\r\nConnection: close\r\n\r\n"
+                                "{\"ok\":false}");
+            if ((int)rlen < 0)
+                rlen = 0;
+            (void)send_all_fd(cfd, resp, rlen);
+            free(req);
+            return rc == 0 ? 0 : -1;
+        }
+    }
     if (len > 0)
         rc = webui_handle_http(req, len, resp, sizeof(resp), &rlen);
     if (rc != 0) {

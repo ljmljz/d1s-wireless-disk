@@ -90,6 +90,7 @@ d1s-wireless-disk/
 ./scripts/fetch-driver.sh
 ./scripts/fetch-airdrop-refs.sh
 ./scripts/fetch-bt-firmware.sh
+./scripts/gen-airdrop-cert.sh        # optional self-signed TLS identity (out/airdrop_identity)
 
 # 3) 生成独立板级工程（只改 projects/d1s-wireless-disk）
 ./scripts/new-board.sh
@@ -116,12 +117,13 @@ make -C tests && ./tests/test_airdrop
 - [x] LCPI-PC-F133 原理图、F133/D1s 手册、AWDL/AirDrop 论文
 - [x] RTL8822CU vendor driver 候选（thales / libc0607）+ USB 适配层骨架
 - [x] 板级改为 USB1 Wi-Fi + SDC0 SD 卡 + 禁用 SDC1
-- [x] AirDrop 组件接口与宿主机测试（AWDL/mDNS/HTTP/cpio/storage/BA/WebUI）
+- [x] AirDrop 组件接口与宿主机测试（AWDL/mDNS/HTTP/cpio/storage/BA/WebUI/TLS）
 - [x] BLE wake 广播 + WAKING/WATCHING + 早启动 AWDL + BT-first 流程（宿主侧）
 - [x] RTL8822CU BT USB-HCI transport + `RTBTCore` 解析 + `0xfc20` 固件下载（未上板）
-- [x] 双向文件传输：入站 `/Upload` DVZip/cpio + 出站 `/Ask`/`/Upload` 发送端（宿主侧）
-- [x] PC Web 端 `:8080`（设备列表 + 上传发送到 iPhone，宿主测试通过）
-- [x] Host AWDL Block Ack/A-MPDU 聚合（vendor 硬件聚合待接）
+- [x] 双向文件传输：入站 `/Upload` + HTTPS 服务器 8771 + 出站流式发送端（宿主侧）
+- [x] mbedTLS TCP+TLS transport（客户端/服务端，Melis 需 `CONFIG_NETWORK/LWIP/MBEDTLS`）
+- [x] PC Web 端 `:8080`（设备列表 + 大文件流式落盘转发，宿主测试通过）
+- [x] Host AWDL Block Ack/A-MPDU 聚合 + vendor patch（16 槽 TX、raw A-MPDU helper，待上板）
 - [ ] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口）
 - [ ] SD 卡挂载与文件系统
 - [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）

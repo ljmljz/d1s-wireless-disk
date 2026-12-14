@@ -140,6 +140,45 @@ static int query_param(const char *query, const char *key, char *out,
     return -1;
 }
 
+int webui_parse_send_target(const char *target, uint8_t peer[6], char *name,
+                            size_t name_cap)
+{
+    if (!target || !peer || !name || name_cap == 0)
+        return -1;
+    const char *q = strchr(target, '?');
+    if (!q)
+        return -1;
+    q++;
+    char peer_s[32] = { 0 };
+    char name_s[256] = { 0 };
+    if (query_param(q, "peer", peer_s, sizeof(peer_s)) ||
+        query_param(q, "name", name_s, sizeof(name_s)) ||
+        parse_mac(peer_s, peer) || !name_s[0])
+        return -1;
+    size_t n = strlen(name_s);
+    if (n >= name_cap)
+        n = name_cap - 1;
+    memcpy(name, name_s, n);
+    name[n] = 0;
+    return 0;
+}
+
+int webui_has_send_path(void)
+{
+    return g_cb.on_send_path != NULL;
+}
+
+int webui_dispatch_send_path(const char *target, const char *path,
+                             uint64_t size)
+{
+    uint8_t peer[6];
+    char name[256];
+    if (!g_cb.on_send_path || !path || !target ||
+        webui_parse_send_target(target, peer, name, sizeof(name)) != 0)
+        return -1;
+    return g_cb.on_send_path(peer, name, path, size);
+}
+
 static size_t build_peers_json(uint8_t *body, size_t cap)
 {
     struct webui_peer peers[WEBUI_MAX_PEERS];
@@ -209,6 +248,8 @@ int webui_handle_http(const void *req, size_t len, void *resp, size_t cap,
     char target[512] = { 0 };
     if (sscanf(r, "%7s %511s", method, target) != 2)
         return -1;
+    char original_target[512];
+    memcpy(original_target, target, sizeof(original_target));
     char *query = strchr(target, '?');
     if (query)
         *query++ = 0;
@@ -231,12 +272,11 @@ int webui_handle_http(const void *req, size_t len, void *resp, size_t cap,
         return *resp_len ? 0 : -1;
     }
     if (strcmp(method, "POST") == 0 && strcmp(target, "/api/send") == 0) {
-        char peer_s[32] = { 0 };
-        char name[256] = { 0 };
         uint8_t peer[6];
-        if (!query || query_param(query, "peer", peer_s, sizeof(peer_s)) ||
-            query_param(query, "name", name, sizeof(name)) ||
-            parse_mac(peer_s, peer) || !name[0]) {
+        char name[256];
+        if (!query ||
+            webui_parse_send_target(original_target, peer, name,
+                                    sizeof(name)) != 0) {
             *resp_len = http_resp(resp, cap, 400, "application/json",
                                   "{\"ok\":false}", 11);
             return *resp_len ? 0 : -1;

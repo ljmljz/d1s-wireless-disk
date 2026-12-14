@@ -107,6 +107,25 @@ for path in files:
 print("patched:", ", ".join(patched) if patched else "(none)")
 PY
 
+
+# Enable lwIP + mbedTLS in the new board's defconfig for AirDrop TCP/TLS.
+python3 - "${DST}/configs/defconfig" <<'PY2'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if not p.exists():
+    raise SystemExit(0)
+text = p.read_text(errors="ignore")
+if "CONFIG_NETWORK is not set" in text:
+    text = text.replace("# CONFIG_NETWORK is not set", "CONFIG_NETWORK=y")
+elif not re.search(r"(?m)^CONFIG_NETWORK=", text):
+    text += "\nCONFIG_NETWORK=y\n"
+for key in ("CONFIG_LWIP", "CONFIG_MBEDTLS"):
+    if not re.search(r"(?m)^" + key + "=", text):
+        text = re.sub(r"(?m)^# " + key + " is not set\n?", "", text)
+        text += key + "=y\n"
+p.write_text(text)
+PY2
+
 echo ">>> Project: ${DST}"
 echo ">>> Base ${BASE_BOARD} was not modified."
 echo ">>> SDC0/TF = removable SD card (PF6 detect); SDC1/on-board Wi-Fi disabled; USB1 host on."

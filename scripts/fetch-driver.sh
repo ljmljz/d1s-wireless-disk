@@ -32,6 +32,9 @@ fetch() {
 fetch "${CU_VENDOR}/thales"   "https://github.com/thales-dis-dr/rtl8822CU.git"
 fetch "${CU_VENDOR}/libc0607" "https://github.com/libc0607/rtl88x2cu-20230728.git"
 
+# Apply our AWDL/throughput tuning patch (idempotent) to the libc0607 tree.
+python3 "${ROOT_DIR}/scripts/patch-rtl8822cu-vendor.py"
+
 if [[ "${FETCH_SDIO_LEGACY:-0}" == "1" ]]; then
     CS_VENDOR="${ROOT_DIR}/drivers/rtl8822cs/vendor"
     fetch "${CS_VENDOR}" "https://github.com/openedev/linux-rtl8822cs-wifi.git"

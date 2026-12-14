@@ -52,6 +52,11 @@ downloader. Fetch the controller patch first:
 ./scripts/fetch-bt-firmware.sh
 ```
 
+`scripts/fetch-driver.sh` also runs `scripts/patch-rtl8822cu-vendor.py`
+(idempotent) on the libc0607 tree: deeper USB TX ring (16 buffers), 32 KiB
+aggregate buffer, and `rtl8822cu_monitor_xmit_mpdus()` for HW A-MPDU injection.
+The port glue calls it from `monitor_tx_ampdu`.
+
 Then call `rtl8822cu_bt_probe()` (with the BT interface endpoints),
 `rtl8822cu_bt_load_fw_file()`, and hand `rtl8822cu_bt_hci_ops()` to
 `airdrop_set_bt()`. BLE advertising/scanning then runs through

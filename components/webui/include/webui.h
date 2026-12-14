@@ -22,11 +22,18 @@ struct webui_callbacks {
     int (*get_peers)(struct webui_peer *out, int max);
     int (*on_send)(const uint8_t peer[6], const char *name,
                    const void *data, size_t len);
+    int (*on_send_path)(const uint8_t peer[6], const char *name,
+                        const char *path, uint64_t size);
 };
 
 int webui_init(const struct webui_callbacks *cb);
 int webui_handle_http(const void *req, size_t len, void *resp, size_t cap,
                       size_t *resp_len);
+int webui_parse_send_target(const char *target, uint8_t peer[6], char *name,
+                            size_t name_cap);
+int webui_has_send_path(void);
+int webui_dispatch_send_path(const char *target, const char *path,
+                             uint64_t size);
 
 struct webui_server {
     int fd;

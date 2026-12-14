@@ -48,6 +48,9 @@ int airdrop_set_bt(const struct bt_hci_ops *hci);
 int airdrop_set_transport(const struct opendrop_transport_ops *transport);
 int airdrop_send_file(const uint8_t peer[6], uint16_t port, const char *name,
                       const void *data, size_t len);
+int airdrop_send_file_path(const uint8_t peer[6], uint16_t port,
+                           const char *name, const char *path,
+                           uint64_t size);
 
 #ifdef __cplusplus
 }

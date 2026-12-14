@@ -24,9 +24,25 @@ struct opendrop_transport_ops {
 
 int opendrop_client_discover(const uint8_t peer[6], uint16_t port,
                              const struct opendrop_transport_ops *transport);
+struct opendrop_reader {
+    void *ctx;
+    int (*read)(void *ctx, void *buf, size_t cap, size_t *out_len);
+};
+
 int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
                               const char *sender_name, const char *filename,
                               const void *data, size_t len,
+                              const struct opendrop_transport_ops *transport,
+                              enum opendrop_send_result *result);
+int opendrop_client_send_reader(const uint8_t peer[6], uint16_t port,
+                                const char *sender_name, const char *filename,
+                                uint64_t file_size,
+                                const struct opendrop_reader *reader,
+                                const struct opendrop_transport_ops *transport,
+                                enum opendrop_send_result *result);
+int opendrop_client_send_path(const uint8_t peer[6], uint16_t port,
+                              const char *sender_name, const char *filename,
+                              const char *path, uint64_t file_size,
                               const struct opendrop_transport_ops *transport,
                               enum opendrop_send_result *result);
 int opendrop_build_ask(uint8_t *out, size_t cap, size_t *out_len,

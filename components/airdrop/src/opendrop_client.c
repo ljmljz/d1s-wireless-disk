@@ -490,61 +490,91 @@ int opendrop_client_discover(const uint8_t peer[6], uint16_t port,
     return status == 200 ? 0 : -1;
 }
 
-static int send_upload(const struct opendrop_transport_ops *t,
-                       const char *transfer_id, const uint8_t *body,
-                       size_t body_len, uint64_t total_bytes)
+struct chunk_sink {
+    const struct opendrop_transport_ops *t;
+    uint8_t buf[65536];
+    size_t used;
+    bool failed;
+};
+
+static int chunk_flush(struct chunk_sink *c)
 {
-    char head[384];
-    int n = snprintf(head, sizeof(head),
-                     "POST /Upload HTTP/1.1\r\nHost: airdrop.local\r\n"
-                     "User-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\n"
-                     "TotalBytes: %llu\r\nContent-Type: application/x-dvzip\r\n"
-                     "TransferID: %s\r\nTransfer-Encoding: chunked\r\n\r\n",
-                     (unsigned long long)total_bytes, transfer_id);
-    if (n < 0 || send_all(t, head, (size_t)n) != 0)
+    if (c->failed)
         return -1;
-    size_t pos = 0;
-    while (pos < body_len) {
-        size_t chunk = body_len - pos;
-        if (chunk > 65536)
-            chunk = 65536;
-        char line[32];
-        int l = snprintf(line, sizeof(line), "%zx\r\n", chunk);
-        if (send_all(t, line, (size_t)l) != 0 ||
-            send_all(t, body + pos, chunk) != 0 ||
-            send_all(t, "\r\n", 2) != 0)
-            return -1;
-        pos += chunk;
+    if (c->used == 0)
+        return 0;
+    char line[32];
+    int l = snprintf(line, sizeof(line), "%zx\r\n", c->used);
+    if (send_all(c->t, line, (size_t)l) != 0 ||
+        send_all(c->t, c->buf, c->used) != 0 ||
+        send_all(c->t, "\r\n", 2) != 0) {
+        c->failed = true;
+        return -1;
     }
-    if (send_all(t, "0\r\n\r\n", 5) != 0)
-        return -1;
+    c->used = 0;
     return 0;
 }
 
-int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
-                              const char *sender_name, const char *filename,
-                              const void *data, size_t len,
-                              const struct opendrop_transport_ops *t,
-                              enum opendrop_send_result *result)
+static int chunk_write(void *ctx, const void *data, size_t len)
+{
+    struct chunk_sink *c = ctx;
+    const uint8_t *p = data;
+    if (c->failed)
+        return -1;
+    while (len) {
+        size_t room = sizeof(c->buf) - c->used;
+        size_t take = len < room ? len : room;
+        memcpy(c->buf + c->used, p, take);
+        c->used += take;
+        p += take;
+        len -= take;
+        if (c->used == sizeof(c->buf) && chunk_flush(c) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int chunk_finish(struct chunk_sink *c)
+{
+    if (chunk_flush(c) != 0)
+        return -1;
+    if (send_all(c->t, "0\r\n\r\n", 5) != 0) {
+        c->failed = true;
+        return -1;
+    }
+    return 0;
+}
+
+static int dvzip_sink_write(void *ctx, const void *data, size_t len)
+{
+    return airdrop_dvzip_writer_write((struct airdrop_dvzip_writer *)ctx,
+                                      data, len);
+}
+
+static int send_file_stream(const uint8_t peer[6], uint16_t port,
+                            const char *sender_name, const char *filename,
+                            uint64_t file_size,
+                            const struct opendrop_reader *reader,
+                            const struct opendrop_transport_ops *t,
+                            enum opendrop_send_result *result)
 {
     if (result)
         *result = OPENDROP_SEND_FAILED;
-    if (!peer || !filename || (!data && len) || !t || !t->connect ||
-        !t->close)
+    if (!peer || !filename || !reader || !reader->read || !t ||
+        !t->connect || !t->close)
         return -1;
     uint8_t ask[2048];
     size_t ask_len = 0;
     char ask_tid[37];
     make_transfer_id(ask_tid);
     if (build_ask_tid(ask, sizeof(ask), &ask_len, sender_name, filename,
-                      (uint64_t)len, ask_tid) != 0)
+                      file_size, ask_tid) != 0)
         return -1;
-
     if (t->connect(t->priv, peer, port) != 0)
         return -1;
 
     enum opendrop_send_result res = OPENDROP_SEND_FAILED;
-    char head[320];
+    char head[384];
     int n = snprintf(head, sizeof(head),
                      "POST /Ask HTTP/1.1\r\nHost: airdrop.local\r\n"
                      "User-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\n"
@@ -557,16 +587,64 @@ int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
         if (status != 200) {
             res = OPENDROP_SEND_DECLINED;
         } else {
-            uint8_t *cpio = NULL, *dv = NULL;
-            size_t cpio_len = 0, dv_len = 0;
-            if (airdrop_archive_build_cpio(filename, data, len, &cpio,
-                                           &cpio_len) == 0 &&
-                airdrop_archive_dvzip_encode(cpio, cpio_len, &dv,
-                                             &dv_len) == 0 &&
-                send_upload(t, ask_tid, dv, dv_len, len) == 0 &&
-                http_read_response(t, &status) == 0 && status == 200)
-                res = OPENDROP_SEND_OK;
-            free(cpio);
+            n = snprintf(head, sizeof(head),
+                         "POST /Upload HTTP/1.1\r\nHost: airdrop.local\r\n"
+                         "User-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\n"
+                         "TotalBytes: %llu\r\n"
+                         "Content-Type: application/x-dvzip\r\n"
+                         "TransferID: %s\r\n"
+                         "Transfer-Encoding: chunked\r\n\r\n",
+                         (unsigned long long)file_size, ask_tid);
+            struct chunk_sink *chunks = NULL;
+            struct airdrop_dvzip_writer *dv = NULL;
+            if (n >= 0 && send_all(t, head, (size_t)n) == 0) {
+                chunks = calloc(1, sizeof(*chunks));
+                dv = calloc(1, sizeof(*dv));
+                if (chunks && dv) {
+                    chunks->t = t;
+                    struct airdrop_byte_sink dv_sink = {
+                        .write = chunk_write,
+                        .ctx = chunks,
+                    };
+                    struct airdrop_byte_sink cpio_sink = {
+                        .write = dvzip_sink_write,
+                        .ctx = dv,
+                    };
+                    uint64_t written = 0;
+                    uint64_t remaining = file_size;
+                    int ok = airdrop_dvzip_writer_init(dv, &dv_sink) == 0 &&
+                             airdrop_cpio_begin(&cpio_sink, filename,
+                                                file_size, &written) == 0;
+                    uint8_t buf[65536];
+                    while (ok && remaining) {
+                        size_t want = remaining > sizeof(buf)
+                                          ? sizeof(buf)
+                                          : (size_t)remaining;
+                        size_t got = 0;
+                        if (reader->read(reader->ctx, buf, want, &got) != 0 ||
+                            got == 0 || got > want) {
+                            ok = 0;
+                            break;
+                        }
+                        if (airdrop_cpio_write(&cpio_sink, &written, buf,
+                                               got) != 0) {
+                            ok = 0;
+                            break;
+                        }
+                        remaining -= got;
+                    }
+                    if (ok && airdrop_cpio_end(&cpio_sink, &written) != 0)
+                        ok = 0;
+                    if (ok && airdrop_dvzip_writer_finish(dv) != 0)
+                        ok = 0;
+                    if (ok && chunk_finish(chunks) != 0)
+                        ok = 0;
+                    if (ok && http_read_response(t, &status) == 0 &&
+                        status == 200)
+                        res = OPENDROP_SEND_OK;
+                }
+            }
+            free(chunks);
             free(dv);
         }
     }
@@ -574,4 +652,78 @@ int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
     if (result)
         *result = res;
     return res == OPENDROP_SEND_OK ? 0 : -1;
+}
+
+struct mem_reader_ctx {
+    const uint8_t *data;
+    size_t len;
+    size_t off;
+};
+
+static int mem_reader_read(void *ctx, void *buf, size_t cap, size_t *out_len)
+{
+    struct mem_reader_ctx *m = ctx;
+    size_t n = m->len - m->off;
+    if (n > cap)
+        n = cap;
+    if (n)
+        memcpy(buf, m->data + m->off, n);
+    m->off += n;
+    *out_len = n;
+    return 0;
+}
+
+int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
+                              const char *sender_name, const char *filename,
+                              const void *data, size_t len,
+                              const struct opendrop_transport_ops *t,
+                              enum opendrop_send_result *result)
+{
+    if (!peer || !filename || (!data && len) || !t)
+        return -1;
+    struct mem_reader_ctx m = {
+        .data = data,
+        .len = len,
+        .off = 0,
+    };
+    struct opendrop_reader r = {
+        .ctx = &m,
+        .read = mem_reader_read,
+    };
+    return send_file_stream(peer, port, sender_name, filename, (uint64_t)len,
+                            &r, t, result);
+}
+
+struct file_reader_ctx {
+    FILE *f;
+};
+
+static int file_reader_read(void *ctx, void *buf, size_t cap, size_t *out_len)
+{
+    struct file_reader_ctx *f = ctx;
+    size_t n = fread(buf, 1, cap, f->f);
+    *out_len = n;
+    return ferror(f->f) ? -1 : 0;
+}
+
+int opendrop_client_send_path(const uint8_t peer[6], uint16_t port,
+                              const char *sender_name, const char *filename,
+                              const char *path, uint64_t file_size,
+                              const struct opendrop_transport_ops *t,
+                              enum opendrop_send_result *result)
+{
+    if (!peer || !filename || !path || !t)
+        return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    struct file_reader_ctx fc = { .f = f };
+    struct opendrop_reader r = {
+        .ctx = &fc,
+        .read = file_reader_read,
+    };
+    int rc = send_file_stream(peer, port, sender_name, filename, file_size,
+                              &r, t, result);
+    fclose(f);
+    return rc;
 }

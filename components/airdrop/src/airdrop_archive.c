@@ -257,3 +257,151 @@ fail:
     free(b.p);
     return -1;
 }
+
+static int sink_write(const struct airdrop_byte_sink *sink, const void *data,
+                      size_t len)
+{
+    if (!sink || !sink->write || (len && !data))
+        return -1;
+    if (len == 0)
+        return 0;
+    return sink->write(sink->ctx, data, len);
+}
+
+static int cpio_emit_header(const struct airdrop_byte_sink *sink,
+                            uint64_t *written, const char *name, uint32_t mode,
+                            uint64_t size, uint64_t mtime)
+{
+    size_t name_len = strlen(name);
+    uint8_t hdr[76];
+    memset(hdr, 0, sizeof(hdr));
+    memcpy(hdr, "070707", 6);
+    octal_field(&hdr[18], 6, mode);
+    octal_field(&hdr[36], 6, 1);
+    octal_field(&hdr[48], 11, mtime);
+    octal_field(&hdr[59], 6, name_len + 1);
+    octal_field(&hdr[65], 11, size);
+    if (sink_write(sink, hdr, sizeof(hdr)) != 0 ||
+        sink_write(sink, name, name_len + 1) != 0)
+        return -1;
+    *written += sizeof(hdr) + name_len + 1;
+    return 0;
+}
+
+int airdrop_cpio_begin(const struct airdrop_byte_sink *sink,
+                       const char *filename, uint64_t size, uint64_t *written)
+{
+    if (!sink || !filename || !written)
+        return -1;
+    if (size > (8u * 1024u * 1024u * 1024u - 1u))
+        return -1;
+    *written = 0;
+    if (cpio_emit_header(sink, written, ".", 0040755, 0, 0) != 0)
+        return -1;
+    const char *base = filename;
+    const char *slash = strrchr(filename, '/');
+    if (slash && slash[1])
+        base = slash + 1;
+    char path[600];
+    if (strlen(base) + 3 > sizeof(path))
+        return -1;
+    snprintf(path, sizeof(path), "./%s", base);
+    return cpio_emit_header(sink, written, path, 0100644, size, 0);
+}
+
+int airdrop_cpio_write(const struct airdrop_byte_sink *sink, uint64_t *written,
+                       const void *data, size_t len)
+{
+    if (!sink || !written || (!data && len))
+        return -1;
+    if (sink_write(sink, data, len) != 0)
+        return -1;
+    *written += len;
+    return 0;
+}
+
+int airdrop_cpio_end(const struct airdrop_byte_sink *sink, uint64_t *written)
+{
+    if (!sink || !written)
+        return -1;
+    if (cpio_emit_header(sink, written, "TRAILER!!!", 0, 0, 0) != 0)
+        return -1;
+    size_t pad = (512 - (*written % 512)) % 512;
+    if (pad) {
+        static const uint8_t zero[512];
+        if (sink_write(sink, zero, pad) != 0)
+            return -1;
+        *written += pad;
+    }
+    return 0;
+}
+
+static int dvzip_flush_block(struct airdrop_dvzip_writer *w)
+{
+    if (w->failed)
+        return -1;
+    if (w->used == 0)
+        return 0;
+    uLongf bound = compressBound((uLong)w->used);
+    uint8_t *z = malloc(bound);
+    if (!z) {
+        w->failed = true;
+        return -1;
+    }
+    uLongf zlen = bound;
+    int rc = compress2(z, &zlen, w->block, (uLong)w->used, 1);
+    uint8_t hdr[4];
+    int ok;
+    if (rc == Z_OK && zlen < w->used) {
+        put_be32(hdr, (uint32_t)zlen);
+        ok = sink_write(&w->sink, hdr, 4) == 0 &&
+             sink_write(&w->sink, z, (size_t)zlen) == 0;
+    } else {
+        put_be32(hdr, 0x80000000u | (uint32_t)w->used);
+        ok = sink_write(&w->sink, hdr, 4) == 0 &&
+             sink_write(&w->sink, w->block, w->used) == 0;
+    }
+    free(z);
+    w->used = 0;
+    if (!ok) {
+        w->failed = true;
+        return -1;
+    }
+    return 0;
+}
+
+int airdrop_dvzip_writer_init(struct airdrop_dvzip_writer *w,
+                              const struct airdrop_byte_sink *sink)
+{
+    if (!w || !sink || !sink->write)
+        return -1;
+    memset(w, 0, sizeof(*w));
+    w->sink = *sink;
+    return 0;
+}
+
+int airdrop_dvzip_writer_write(struct airdrop_dvzip_writer *w,
+                               const void *data, size_t len)
+{
+    if (!w || (!data && len) || w->failed)
+        return -1;
+    const uint8_t *p = data;
+    while (len) {
+        size_t room = sizeof(w->block) - w->used;
+        size_t take = len < room ? len : room;
+        memcpy(w->block + w->used, p, take);
+        w->used += take;
+        p += take;
+        len -= take;
+        if (w->used == sizeof(w->block) && dvzip_flush_block(w) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+int airdrop_dvzip_writer_finish(struct airdrop_dvzip_writer *w)
+{
+    if (!w || w->failed)
+        return -1;
+    return dvzip_flush_block(w);
+}

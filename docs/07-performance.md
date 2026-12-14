@@ -86,13 +86,15 @@
   A-MSDU 两帧打包、RX 64 帧乱序重排、`awdl_send_data()` 队列（16 帧）与
   `awdl_radio_ops.tx_ampdu()` 回退；见 `components/airdrop/src/awdl_ba.c`、
   `awdl.c`。
-- 未完成（硬件关键）：RTL8822CU libc0607 的 `monitor_tx_ampdu` 仍返回
-  `RTW_ENOSYS`；vendor USB TX 在途槽位/URB 深度尚未调大。需要：
-  1. 在 vendor USB TX 层增加多帧在途队列（类似 `TX_SLOTS` / 更大 TX buffer/URB
-     深度，默认 `NR_XMIT_EXTBUFF`、`CONFIG_USB_TX_AGGREGATION` 等按板级调）；
-  2. 给 AWDL peer 建 sta/BA 或实现 raw A-MPDU 注入描述符，确认硬件接受
-     A-MPDU payload；
-  3. 真机验证先 RX（手机→设备）再 TX，记录 BA 是否生效/重传/丢包。
+- 已实现（host + vendor patch）：
+  - `scripts/patch-rtl8822cu-vendor.py`（`fetch-driver.sh` 自动应用，幂等）：
+    `NR_XMITBUFF` 4→16、`MAX_XMITBUF_SZ` 20K→32K，新增
+    `rtl8822cu_monitor_xmit_mpdus()` 将多个 MPDU 各带 TXDESC 打进一个 USB
+    aggregate，首帧 `AGG_EN/MAX_AGG_NUM/DMA_TXAGG_NUM`；
+  - `rtl8822cu_vendor_libc0607.c` 的 `monitor_tx_ampdu` 解 A-MPDU 后调用该
+    helper；host `awdl_send_data()` 队列 16 帧 + `tx_ampdu`。
+- 仍需真机验证：patch 的 vendor 编译（需 fake/真实 Linux compat 头）、
+  BA 是否被 iPhone 接受、重传/丢包/速率、USB 2.0 vs 3.0；先 RX 再 TX。
 - 传输层（TLS/TCP、lwIP 缓冲、MTU 1500）也会影响最终速度；当前 host sender
   仅验证协议与归档封装，板上需接 mbedTLS + 增大 socket 缓冲。
 

@@ -17,6 +17,8 @@
 
 #include "rtl8822cu_os.h"
 #include "../vendor/libc0607/include/drv_types.h"
+#include "../vendor/libc0607/hal/rtl8822c/usb/rtl8822cu.h"
+#include "../../../components/airdrop/include/awdl_ba.h"
 
 static rtw_err_t libc0607_set_monitor(void *adapter, bool on)
 {
@@ -101,13 +103,30 @@ static rtw_err_t libc0607_monitor_tx_ampdu(
     void *adapter, const void *ampdu, uint32_t len,
     const struct rtl8822cu_vendor_tx_params *params)
 {
-    (void)adapter;
-    (void)ampdu;
-    (void)len;
-    (void)params;
-    /* The vendor driver does not expose raw A-MPDU injection; send MPDUs
-     * through libc0607_monitor_tx until a vendor aggregate path is validated. */
-    return RTW_ENOSYS;
+    _adapter *padapter = (_adapter *)adapter;
+    if (!padapter || !ampdu || !params)
+        return RTW_EINVAL;
+    struct awdl_mpdu mp[32];
+    int n = awdl_ampdu_unpack(ampdu, len, mp, 32);
+    if (n <= 0)
+        return RTW_EINVAL;
+    const u8 *ptrs[32];
+    u16 lens[32];
+    for (int i = 0; i < n; i++) {
+        if (mp[i].len == 0 || mp[i].len > 0xffff)
+            return RTW_EINVAL;
+        ptrs[i] = (const u8 *)mp[i].data;
+        lens[i] = (u16)mp[i].len;
+    }
+#ifdef CONFIG_80211AC_VHT
+    u8 rate = params->rate ? params->rate : MGN_VHT1SS_MCS9;
+#else
+    u8 rate = params->rate ? params->rate : MGN_MCS7;
+#endif
+    s32 rc = rtl8822cu_monitor_xmit_mpdus(
+        padapter, (const u8 *const *)ptrs, lens, (u8)n, rate, params->bw,
+        params->sgi, params->ldpc, params->stbc, params->retry);
+    return rc == _SUCCESS ? RTW_OK : RTW_EIO;
 }
 
 static const struct rtl8822cu_vendor_raw_ops k_libc0607_ops = {

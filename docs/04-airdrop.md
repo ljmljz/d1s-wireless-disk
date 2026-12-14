@@ -138,10 +138,11 @@ BLE wake advertisement 为 24 字节 Apple 广播：
 - `awdl_send_data()` 队列 + `awdl_radio_ops.tx_ampdu()` 聚合发送；
 - `rtl8822cu_awdl_radio_ops()` 把 `tx_ampdu` 接到 `rtl8822cu_raw_tx_ampdu()`。
 
-硬件缺口：libc0607 的 `monitor_tx_ampdu` 目前返回 `RTW_ENOSYS`（vendor raw
-injection 路径没有现成 A-MPDU 描述符路径），`awdl_tx_flush()` 会自动回退到
-单帧发送；真机需要把 vendor USB TX 槽位/URB 在途深度加大并接 HW 聚合或 raw
-A-MPDU，详见 `docs/07-performance.md`。
+硬件路径：`scripts/patch-rtl8822cu-vendor.py` 为 libc0607 增加
+`rtl8822cu_monitor_xmit_mpdus()`（多 MPDU 各带 TXDESC 的 USB 聚合，首帧
+`AGG_EN/MAX_AGG_NUM/DMA_TXAGG_NUM`）并把 `NR_XMITBUFF` 从 4 提到 16；
+`monitor_tx_ampdu` 解析 A-MPDU 后调用该 helper，失败时 `awdl_tx_flush()`
+仍回退单帧。详见 `docs/07-performance.md`，待真机验证。
 
 ## 完整流程（BLE → 连接 → 传输）
 
@@ -170,9 +171,16 @@ BT HCI。AirDrop 的“连接”是 BLE 唤醒后 AWDL 链路 + mDNS/HTTP(S) 连
 - Web：`components/webui` 提供 `GET /`、`GET /api/peers`、
   `POST /api/send`；`apps/airdropd` 默认监听 `:8080`，PC 浏览器上传文件后
   调用 `airdrop_send_file()` 转给选中的 iPhone。
-- 平台传输：`platform_airdrop_transport()` 目前返回 NULL；板上需用 Melis
-  SDK 自带的 mbedTLS 实现 TCP+TLS（AirDrop 默认 8771），并配置证书/身份。
-  没有 TLS 时仅能用于宿主 loopback/明文模拟，不能直接和 iPhone 通信。
+- 传输：`opendrop_tls.c` 提供 TCP + mbedTLS（`-DAIRDROP_USE_MBEDTLS`）客户端；
+  `opendrop_server.c` 提供 HTTP(S) 接收服务器（默认 8771，支持 keep-alive 与
+  chunked）。`platform_airdrop_transport()` / `platform_airdrop_server_config()`
+  从 `/mnt/airdrop/airdrop_cert.pem` 与 `airdrop_key.pem` 加载自签身份；
+  `scripts/gen-airdrop-cert.sh` 可生成测试证书。宿主测试使用明文 loopback；
+  真机 iPhone 需要启用 TLS 并部署证书。
+- 流式：发送端 `opendrop_client_send_reader/path` 按 64 KiB 分块读文件、
+  流式 cpio + DVZip，不再整文件驻留内存；Web 服务对 >256 KiB 请求落临时文件
+  后调用 `airdrop_send_file_path()`。接收服务器目前按请求缓存（默认上限
+  32 MiB，`max_request` 可调）。
 
 ## 当前实现边界
 
@@ -180,7 +188,7 @@ BT HCI。AirDrop 的“连接”是 BLE 唤醒后 AWDL 链路 + mDNS/HTTP(S) 连
   BLE wake 早启动、Block Ack/A-MPDU/A-MSDU 逻辑、Web 页面/API/服务端、
   RTL8822CU BT HCI 与 `RTBTCore` 固件解析。
 - 未上板：真实 802.11 raw TX/RX、vendor USB TX 聚合/ring 深度、
-  RTL8822CU BT USB 端点、mbedTLS transport、Apple 身份/证书。
+  RTL8822CU BT USB 端点、mbedTLS 真机握手、Apple 身份/证书。
 - 当前 HTTP 宿主测试是明文模拟；TLS 传输由平台 `transport` 接口补齐。
 
 ## 后续顺序
