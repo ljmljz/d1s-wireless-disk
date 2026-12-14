@@ -27,10 +27,12 @@ This places `rtl8822cu_fw.bin` (37,327 bytes, sha256
 `bb8b1221b62749baebfa3e60271d6d90b1db5e3a480e3255be82c9fb58fe9577`) and the
 Realtek licence next to this file. Both are ignored by git.
 
-`drivers/rtl8822cu/bt/rtl8822cu_bt.c` sends the file to HCI opcode `0xfc20`
-in 252-byte fragments. The Linux `btrtl` driver parses the `RTBTCore` header
-and only downloads the matching `snippets`/`dummy`/`security` sub-sections;
-this parser is **not implemented yet**. Until it is, treat the raw download
-path as unverified on real hardware.
+`drivers/rtl8822cu/bt/rtl8822cu_bt.c` parses the `RTBTCore` header and only
+downloads matching `snippets`/`dummy`/`security` sub-sections (`eco ==
+rom_version + 1`, sorted by `prio`, filtered by `key_id`), then sends the
+result to HCI opcode `0xfc20` in 252-byte fragments. RTL8822CU defaults to
+`rom_version=3`; read `0xfc6d` on real hardware to confirm. The raw-payload
+path remains available for non-`RTBTCore` files. Real-hardware download is
+still unverified.
 
 USB 8822CU does not require a separate `rtl8822cu_config.bin`.

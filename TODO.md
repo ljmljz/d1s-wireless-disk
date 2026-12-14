@@ -67,7 +67,7 @@
 - [x] USB HCI transport + `0xfc20` 固件分片下载（`rtl8822cu_bt`）
 - [x] 宿主模拟 HCI 测试（advertising/scan/report/wake 检测/周期切换）
 - [ ] 真机枚举 BT interface + 确定端点
-- [ ] BT 固件 `RTBTCore` section 解析（或验证整包下载）
+- [x] BT 固件 `RTBTCore` section/subsection 解析（eco/prio/key_id）
 - [ ] 真机 HCI Reset / BD_ADDR / BLE advertise + scan
 - [ ] BLE wake 与 AWDL 启停真机联调
 
@@ -80,7 +80,7 @@
 - [x] cpio odc/newc 解析 + 流式写入 storage
 - [x] Block Ack / A-MPDU pack/unpack + CRC8
 - [x] SHA-256 / 随机数
-- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（10 组）
+- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（11 组）
 - [ ] HTTPS + TLS（Apple 身份/证书策略）
 - [ ] Apple 归档元数据/预览解析
 - [ ] `components/storage` / `components/ui` 真机联动

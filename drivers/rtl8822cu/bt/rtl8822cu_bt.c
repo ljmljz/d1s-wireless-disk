@@ -21,15 +21,20 @@ static int bt_bulk_out(struct rtl8822cu_bt *bt, const void *buf, uint32_t len)
     return bt->usb_ops->bulk_out(&bt->usb, buf, len, 1000);
 }
 
-static int bt_bulk_in(struct rtl8822cu_bt *bt, void *buf, uint32_t len,
-                      uint32_t *actual)
+static int bt_event_in(struct rtl8822cu_bt *bt, void *buf, uint32_t len,
+                       uint32_t *actual)
 {
     if (!bt->ready || !bt->usb_ops)
         return RTW_ENOSYS;
+    struct rtw_usb_dev dev = bt->usb;
+    if (bt->usb_ops->intr_in && dev.ep_intr)
+        return bt->usb_ops->intr_in(&dev, buf, len, 1000, actual);
+    if (bt->usb_ops->bulk_in && dev.ep_intr) {
+        dev.ep_in = dev.ep_intr;
+        return bt->usb_ops->bulk_in(&dev, buf, len, 1000, actual);
+    }
     if (bt->usb_ops->bulk_in)
-        return bt->usb_ops->bulk_in(&bt->usb, buf, len, 1000, actual);
-    if (bt->usb_ops->intr_in)
-        return bt->usb_ops->intr_in(&bt->usb, buf, len, 1000, actual);
+        return bt->usb_ops->bulk_in(&dev, buf, len, 1000, actual);
     return RTW_ENOSYS;
 }
 
@@ -40,7 +45,7 @@ static int bt_wait_cmd_complete(struct rtl8822cu_bt *bt, uint16_t opcode,
     for (int tries = 0; tries < 8; tries++) {
         uint32_t actual = 0;
         memset(ev, 0, sizeof(ev));
-        int rc = bt_bulk_in(bt, ev, sizeof(ev), &actual);
+        int rc = bt_event_in(bt, ev, sizeof(ev), &actual);
         if (rc != 0)
             return rc;
         if (actual < 7 || ev[0] != 0x04 || ev[1] != 0x0e)
@@ -98,7 +103,7 @@ static int rtl_send_acl(void *priv, uint16_t handle, const void *data,
     pkt[3] = (uint8_t)len;
     pkt[4] = (uint8_t)(len >> 8);
     memcpy(&pkt[5], data, len);
-    int rc = bt_bulk_out(bt, pkt, (uint32_t)len + 4);
+    int rc = bt_bulk_out(bt, pkt, (uint32_t)len + 5);
     free(pkt);
     return rc == 0 ? 0 : -1;
 }
@@ -111,7 +116,7 @@ static int rtl_recv_event(void *priv, void *buf, size_t cap, size_t *len,
     if (!bt || !bt->ready || !buf || !len)
         return -1;
     uint32_t actual = 0;
-    int rc = bt_bulk_in(bt, buf, (uint32_t)cap, &actual);
+    int rc = bt_event_in(bt, buf, (uint32_t)cap, &actual);
     if (rc != 0)
         return -1;
     *len = actual;
@@ -125,13 +130,6 @@ static uint32_t rtl_now_ms(void *priv)
         return 0;
     return (uint32_t)(bt->os->now_us() / 1000u);
 }
-
-static const struct bt_hci_ops k_hci_ops = {
-    .send_cmd = rtl_send_cmd,
-    .send_acl = rtl_send_acl,
-    .recv_event = rtl_recv_event,
-    .now_ms = rtl_now_ms,
-};
 
 int rtl8822cu_bt_probe(struct rtl8822cu_bt *bt, const struct rtw_usb_dev *usb,
                        const struct rtw_usb_ops *usb_ops,
@@ -148,6 +146,13 @@ int rtl8822cu_bt_probe(struct rtl8822cu_bt *bt, const struct rtw_usb_dev *usb,
     bt->usb_ops = usb_ops;
     bt->os = os;
     bt->cfg = *cfg;
+    if (!bt->cfg.rom_version)
+        bt->cfg.rom_version = 3;
+    bt->hci_ops.send_cmd = rtl_send_cmd;
+    bt->hci_ops.send_acl = rtl_send_acl;
+    bt->hci_ops.recv_event = rtl_recv_event;
+    bt->hci_ops.now_ms = rtl_now_ms;
+    bt->hci_ops.priv = bt;
     bt->ready = true;
     return RTW_OK;
 }
@@ -158,12 +163,116 @@ void rtl8822cu_bt_remove(struct rtl8822cu_bt *bt)
         bt->ready = false;
 }
 
-int rtl8822cu_bt_download_fw(struct rtl8822cu_bt *bt, const void *fw, size_t len)
+static uint16_t rd_le16(const uint8_t *p)
 {
-    if (!bt || !bt->ready || !fw || !len)
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static uint32_t rd_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+struct fw_subsec {
+    uint8_t prio;
+    const uint8_t *data;
+    uint32_t len;
+};
+
+#define RTLBT_MAX_SUBSECS 64
+
+int rtl8822cu_bt_prepare_fw(const void *fw, size_t len, uint8_t rom_version,
+                            uint8_t key_id, uint8_t **out, size_t *out_len)
+{
+    if (!fw || !out || !out_len)
         return RTW_EINVAL;
+    *out = NULL;
+    *out_len = 0;
     const uint8_t *p = fw;
-    size_t left = len;
+    if (len < 20 || memcmp(p, "RTBTCore", 8) != 0)
+        return RTW_EINVAL;
+    uint32_t nsec = rd_le32(p + 16);
+    if (nsec > 64)
+        return RTW_EINVAL;
+
+    struct fw_subsec subs[RTLBT_MAX_SUBSECS];
+    size_t nsub = 0;
+    size_t total = 0;
+    size_t off = 20;
+
+    for (uint32_t i = 0; i < nsec; i++) {
+        if (off + 8 > len)
+            return RTW_EIO;
+        uint32_t opcode = rd_le32(p + off);
+        uint32_t slen = rd_le32(p + off + 4);
+        off += 8;
+        if (slen > len - off)
+            return RTW_EIO;
+        const uint8_t *sec = p + off;
+        off += slen;
+
+        if (opcode != 0x01 && opcode != 0x02 && opcode != 0x03)
+            continue;
+        if (slen < 4)
+            return RTW_EIO;
+        uint16_t count = rd_le16(sec);
+        size_t q = 4;
+        for (uint16_t j = 0; j < count; j++) {
+            if (q + 8 > slen)
+                return RTW_EIO;
+            uint8_t eco = sec[q];
+            uint8_t prio = sec[q + 1];
+            uint8_t sub_key = sec[q + 2];
+            uint32_t sublen = rd_le32(sec + q + 4);
+            q += 8;
+            if (sublen > slen - q)
+                return RTW_EIO;
+            if (eco == (uint8_t)(rom_version + 1) &&
+                (opcode != 0x03 || (key_id != 0 && sub_key == key_id))) {
+                if (nsub >= RTLBT_MAX_SUBSECS)
+                    return RTW_ENOMEM;
+                if (total > SIZE_MAX - sublen)
+                    return RTW_ENOMEM;
+                subs[nsub].prio = prio;
+                subs[nsub].data = sec + q;
+                subs[nsub].len = sublen;
+                nsub++;
+                total += sublen;
+            }
+            q += sublen;
+        }
+    }
+
+    if (!total || !nsub)
+        return RTW_EIO;
+    uint8_t *buf = malloc(total);
+    if (!buf)
+        return RTW_ENOMEM;
+
+    for (size_t i = 1; i < nsub; i++) {
+        struct fw_subsec key = subs[i];
+        size_t j = i;
+        while (j > 0 && subs[j - 1].prio > key.prio) {
+            subs[j] = subs[j - 1];
+            j--;
+        }
+        subs[j] = key;
+    }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < nsub; i++) {
+        memcpy(buf + pos, subs[i].data, subs[i].len);
+        pos += subs[i].len;
+    }
+    *out = buf;
+    *out_len = total;
+    return RTW_OK;
+}
+
+static int bt_download_raw(struct rtl8822cu_bt *bt, const uint8_t *p,
+                           size_t left)
+{
     int index = 1;
     while (left) {
         size_t frag = left > RTL_FRAG_LEN ? RTL_FRAG_LEN : left;
@@ -185,6 +294,25 @@ int rtl8822cu_bt_download_fw(struct rtl8822cu_bt *bt, const void *fw, size_t len
         left -= frag;
     }
     return RTW_OK;
+}
+
+int rtl8822cu_bt_download_fw(struct rtl8822cu_bt *bt, const void *fw, size_t len)
+{
+    if (!bt || !bt->ready || !fw || !len)
+        return RTW_EINVAL;
+    const uint8_t *p = fw;
+    if (len >= 8 && memcmp(p, "RTBTCore", 8) == 0) {
+        uint8_t *patch = NULL;
+        size_t plen = 0;
+        int rc = rtl8822cu_bt_prepare_fw(fw, len, bt->cfg.rom_version,
+                                         bt->cfg.key_id, &patch, &plen);
+        if (rc != RTW_OK)
+            return rc;
+        rc = bt_download_raw(bt, patch, plen);
+        free(patch);
+        return rc;
+    }
+    return bt_download_raw(bt, p, len);
 }
 
 int rtl8822cu_bt_load_fw_file(struct rtl8822cu_bt *bt, const char *path)
@@ -220,5 +348,5 @@ const struct bt_hci_ops *rtl8822cu_bt_hci_ops(struct rtl8822cu_bt *bt)
 {
     if (!bt || !bt->ready)
         return NULL;
-    return &k_hci_ops;
+    return &bt->hci_ops;
 }

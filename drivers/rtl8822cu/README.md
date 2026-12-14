@@ -53,9 +53,9 @@ Then call `rtl8822cu_bt_probe()` (with the BT interface endpoints),
 `airdrop_set_bt()`. BLE advertising/scanning then runs through
 `components/bluetooth/`.
 
-Known gap: Linux `btrtl` parses the `RTBTCore` header and downloads only
-matching sub-sections. The current downloader sends raw fragments; verify
-against real hardware before relying on it.
+The downloader parses the `RTBTCore` header, selects matching sub-sections
+by `eco`/`prio`/`key_id`, and sends them in 252-byte fragments. RTL8822CU
+defaults to `rom_version=3`; confirm with HCI `0xfc6d` on real hardware.
 
 ## Critical risks
 

@@ -118,7 +118,7 @@ make -C tests && ./tests/test_airdrop
 - [x] 板级改为 USB1 Wi-Fi + SDC0 SD 卡 + 禁用 SDC1
 - [x] AirDrop 组件接口与宿主机冒烟测试（AWDL/mDNS/HTTP/cpio/storage/BA）
 - [x] BLE wake 广播 + WAKING/WATCHING 周期 + BT-first 流程（宿主侧）
-- [x] RTL8822CU BT USB-HCI transport + `0xfc20` 固件下载（未上板）
+- [x] RTL8822CU BT USB-HCI transport + `RTBTCore` 解析 + `0xfc20` 固件下载（未上板）
 - [ ] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口）
 - [ ] SD 卡挂载与文件系统
 - [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）

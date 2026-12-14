@@ -5,6 +5,8 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Werror -g \
     -I../components/storage/include \
     -I../components/wifi/include \
     -I../components/ui/include \
+    -I../drivers/rtl8822cu/port \
+    -I../drivers/rtl8822cu/bt \
     -I../apps/airdropd/src
 
 SRC := test_airdrop.c sim_radio.c sim_hci.c \
@@ -18,6 +20,7 @@ SRC := test_airdrop.c sim_radio.c sim_hci.c \
     ../components/airdrop/src/airdrop_crypto.c \
     ../components/bluetooth/src/bt_hci.c \
     ../components/bluetooth/src/bt_ble.c \
+    ../drivers/rtl8822cu/bt/rtl8822cu_bt.c \
     ../components/storage/src/storage.c \
     ../components/wifi/src/wifi_mgmt.c \
     ../components/ui/src/ui.c

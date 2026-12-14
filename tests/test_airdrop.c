@@ -17,6 +17,7 @@
 #include "opendrop.h"
 #include "sim_radio.h"
 #include "sim_hci.h"
+#include "rtl8822cu_bt.h"
 #include "storage.h"
 #include "ui.h"
 #include "wifi_mgmt.h"
@@ -452,6 +453,201 @@ static void test_airdrop_bt_cycle(void)
     assert(airdrop_state() == AIRDROP_STATE_IDLE);
 }
 
+
+struct fake_bt_usb {
+    struct rtw_usb_ops ops;
+    uint8_t ev[16];
+    size_t ev_len;
+    uint8_t frags[8][260];
+    uint32_t frag_len[8];
+    int frag_count;
+    int cmd_count;
+    uint8_t acl[300];
+    uint32_t acl_len;
+    int acl_count;
+};
+
+static void fake_bt_event(struct fake_bt_usb *f, uint16_t opcode,
+                          uint8_t status, uint8_t extra)
+{
+    uint8_t has_extra = opcode == 0xfc20;
+    f->ev[0] = 0x04;
+    f->ev[1] = 0x0e;
+    f->ev[2] = (uint8_t)(has_extra ? 5 : 4);
+    f->ev[3] = 1;
+    f->ev[4] = (uint8_t)opcode;
+    f->ev[5] = (uint8_t)(opcode >> 8);
+    f->ev[6] = status;
+    f->ev[7] = extra;
+    f->ev_len = has_extra ? 8 : 7;
+}
+
+static rtw_err_t fake_bt_out(struct rtw_usb_dev *dev, const void *buf,
+                             uint32_t len, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    struct fake_bt_usb *f = dev->hcd_priv;
+    const uint8_t *p = buf;
+    if (len < 1)
+        return RTW_EINVAL;
+    if (p[0] == 0x02) {
+        if (len > sizeof(f->acl))
+            return RTW_EINVAL;
+        memcpy(f->acl, p, len);
+        f->acl_len = len;
+        f->acl_count++;
+        return RTW_OK;
+    }
+    if (p[0] != 0x01 || len < 4)
+        return RTW_EINVAL;
+    f->cmd_count++;
+    uint16_t opcode = (uint16_t)(p[1] | (p[2] << 8));
+    if (opcode == 0xfc20) {
+        if (f->frag_count >= 8)
+            return RTW_ENOMEM;
+        memcpy(f->frags[f->frag_count], p, len);
+        f->frag_len[f->frag_count] = len;
+        f->frag_count++;
+        fake_bt_event(f, opcode, 0, p[4]);
+    } else {
+        fake_bt_event(f, opcode, 0, 0);
+    }
+    return RTW_OK;
+}
+
+static rtw_err_t fake_bt_intr(struct rtw_usb_dev *dev, void *buf,
+                              uint32_t len, uint32_t timeout_ms,
+                              uint32_t *actual)
+{
+    (void)timeout_ms;
+    struct fake_bt_usb *f = dev->hcd_priv;
+    if (f->ev_len == 0 || f->ev_len > len)
+        return RTW_ETIMEDOUT;
+    memcpy(buf, f->ev, f->ev_len);
+    *actual = (uint32_t)f->ev_len;
+    f->ev_len = 0;
+    return RTW_OK;
+}
+
+static uint64_t fake_now_us(void)
+{
+    return 1234567;
+}
+
+static void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void test_rtl8822cu_bt(void)
+{
+    uint8_t fw[128];
+    memset(fw, 0, sizeof(fw));
+    memcpy(fw, "RTBTCore", 8);
+    put_le32(&fw[16], 1);
+    put_le32(&fw[20], 1);
+    put_le32(&fw[24], 4 + 3 * 8 + 3 + 2 + 1);
+    size_t sec = 28;
+    put_le16(&fw[sec], 3);
+    size_t q = sec + 4;
+    fw[q + 0] = 4;
+    fw[q + 1] = 2;
+    put_le32(&fw[q + 4], 3);
+    memcpy(&fw[q + 8], "BBB", 3);
+    q += 8 + 3;
+    fw[q + 0] = 4;
+    fw[q + 1] = 1;
+    put_le32(&fw[q + 4], 2);
+    memcpy(&fw[q + 8], "AA", 2);
+    q += 8 + 2;
+    fw[q + 0] = 9;
+    fw[q + 1] = 0;
+    put_le32(&fw[q + 4], 1);
+    memcpy(&fw[q + 8], "X", 1);
+    q += 8 + 1;
+    size_t fwlen = q;
+
+    uint8_t *patch = NULL;
+    size_t plen = 0;
+    assert(rtl8822cu_bt_prepare_fw(fw, fwlen, 3, 0, &patch, &plen) == 0);
+    assert(plen == 5);
+    assert(memcmp(patch, "AABBB", 5) == 0);
+    free(patch);
+    assert(rtl8822cu_bt_prepare_fw(fw, fwlen, 0, 0, &patch, &plen) != 0);
+
+    struct fake_bt_usb fake;
+    memset(&fake, 0, sizeof(fake));
+    fake.ops.bulk_out = fake_bt_out;
+    fake.ops.intr_in = fake_bt_intr;
+    struct rtw_usb_dev dev;
+    memset(&dev, 0, sizeof(dev));
+    dev.ep_in = 0x82;
+    dev.ep_out = 0x02;
+    dev.ep_intr = 0x81;
+    dev.hcd_priv = &fake;
+    struct rtw_os_ops os;
+    memset(&os, 0, sizeof(os));
+    os.now_us = fake_now_us;
+    struct rtl8822cu_bt_config cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.ep_evt = 0x81;
+    cfg.ep_acl_in = 0x82;
+    cfg.ep_acl_out = 0x02;
+    cfg.rom_version = 3;
+
+    struct rtl8822cu_bt bt;
+    assert(rtl8822cu_bt_probe(&bt, &dev, &fake.ops, &os, &cfg) == 0);
+    assert(rtl8822cu_bt_hci_ops(&bt) == &bt.hci_ops);
+    assert(bt.hci_ops.priv == &bt);
+
+    uint8_t acl[3] = { 1, 2, 3 };
+    assert(bt.hci_ops.send_acl(bt.hci_ops.priv, 0x0040, acl, 3) == 0);
+    assert(fake.acl_count == 1 && fake.acl_len == 8);
+    assert(fake.acl[0] == 0x02 && fake.acl[1] == 0x40 && fake.acl[2] == 0);
+    assert(fake.acl[3] == 3 && fake.acl[4] == 0);
+    assert(memcmp(&fake.acl[5], acl, 3) == 0);
+
+    uint8_t resp[8];
+    size_t rlen = sizeof(resp);
+    assert(bt.hci_ops.send_cmd(bt.hci_ops.priv, 0x1009, NULL, 0, resp, &rlen,
+                               1000) == 0);
+    assert(rlen == 1 && resp[0] == 0);
+    assert(fake.cmd_count == 1);
+
+    uint8_t big[512];
+    memset(big, 0, sizeof(big));
+    memcpy(big, "RTBTCore", 8);
+    put_le32(&big[16], 1);
+    put_le32(&big[20], 1);
+    put_le32(&big[24], 4 + 8 + 300);
+    put_le16(&big[28], 1);
+    big[32] = 4;
+    big[33] = 1;
+    put_le32(&big[36], 300);
+    for (size_t i = 0; i < 300; i++)
+        big[40 + i] = (uint8_t)i;
+    size_t biglen = 40 + 300;
+    fake.cmd_count = 0;
+    fake.frag_count = 0;
+    assert(rtl8822cu_bt_download_fw(&bt, big, biglen) == 0);
+    assert(fake.cmd_count == 2 && fake.frag_count == 2);
+    assert(fake.frag_len[0] == 1 + 252 + 4);
+    assert(fake.frag_len[1] == 1 + 48 + 4);
+    assert(fake.frags[0][4] == 1);
+    assert(fake.frags[1][4] == 0x82);
+    assert(memcmp(&fake.frags[0][5], big + 40, 252) == 0);
+    assert(memcmp(&fake.frags[1][5], big + 40 + 252, 48) == 0);
+}
+
 int main(void)
 {
     test_storage_and_crypto();
@@ -462,6 +658,7 @@ int main(void)
     test_opendrop();
     test_ba_ampdu();
     test_bt_ble();
+    test_rtl8822cu_bt();
     test_airdrop_bt_cycle();
     test_airdrop_lifecycle();
     puts("airdrop host tests: ok");
