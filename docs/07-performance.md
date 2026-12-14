@@ -53,6 +53,49 @@
 
 - 大文件传完后重新发 BLE 广播，让 iPhone 重新出现/保持可发现。
 
+## nekodrop Realtek 提速提交分析（2026-12）
+
+本地快照的 git 历史被压成单 commit，以下通过上游仓库历史核对：
+
+| 提交 / PR | 日期 | 内容 | 实测 |
+|-----------|------|------|------|
+| `13ec38f` (#256) | 2026-12-02 | **RTL8922AE Block Ack 提速**：TX BA（ADDBA/QoS/A-MPDU）、bulk 速率控制、RX BA CAM v1 + 64 帧重排；`TxReleaseTracker` 使用 64 槽 TX release ring | Win→iPhone 0.4→**22–26.8 MB/s**；iPhone→Win 4.5→**33.1 MB/s** |
+| `33e5810` (#278) | 2026-12-03 | **TX A-MSDU**：对端在 ADDBA 回应 A-MSDU 位后，把队列里两个 MSDU 打进一个 MPDU（3835 B 上限，不等第二帧） | 发送继续提速 |
+| `eb91b3a` (#462) | 2026-12-12 | **RTL8822CE 88xx ring plane**：32 KiB bounce 分成 `TX_SLOTS=16`（2 KiB/槽），延迟 doorbell；RX 每 32 槽归还一次索引；`rx_ring_len` 512→128 以塞进单个 2 MiB 锁定块 | 提交说明：从“每帧一次 doorbell + 读指针轮询”变为“每 16 帧一次”，约 **2 MB/s → 链路实际速率** |
+
+要点：
+
+1. **“速度爆增”主因不是单纯改 ring 大小，而是 BA/A-MPDU 真的生效**（#256）：
+   之前 Realtek 对端答应了聚合但硬件没收到 Block Ack，实际仍逐帧等 ACK。
+   Ring/TX 槽位只是让硬件有机会攒出 A-MPDU，且 #256 的 64 槽是 BA 窗口/释放
+   跟踪环，不是把 64 改成更大的数。
+2. **用户记忆中的“环形缓存深度”最接近 RTL8822CE 的 `TX_SLOTS=16`**（#462）：
+   原 88xx plane 每个队列 32 KiB bounce 只放 1 帧，`tx_submit_sync` 每帧同步等
+   doorbell/硬件读指针；改为 16 个 2 KiB 槽位 + 延迟 kick，多个帧可在途
+   （pipelined），才让 TX 聚合有意义。注意这是 devourer 的 RTL8822CE 路径，
+   不是我们要移植的 RTL8822CU vendor driver；但 USB/vendor TX 必须保持足够多
+   在途帧的结论完全适用。
+3. **#278 的 A-MSDU 是第二步**：先有 A-MPDU + BA，再把两个 MSDU 合成一个
+   MPDU；A-MSDU 只在 ADDBA 明确同意时启用，且不等第二个帧，避免延迟。
+4. 其他配套：RX BA 需要关掉 promiscuous（否则固件不发 Block Ack）、64 帧
+   重排窗口；发送速率用 ACK 驱动阶梯；批量聚合触发阈值（约 6 帧/100 ms）。
+
+### 与本项目的落点
+
+- 已实现 host 侧：ADDBA/DELBA、TX BA 状态机、QoS 封装、A-MPDU delimiter/CRC8、
+  A-MSDU 两帧打包、RX 64 帧乱序重排、`awdl_send_data()` 队列（16 帧）与
+  `awdl_radio_ops.tx_ampdu()` 回退；见 `components/airdrop/src/awdl_ba.c`、
+  `awdl.c`。
+- 未完成（硬件关键）：RTL8822CU libc0607 的 `monitor_tx_ampdu` 仍返回
+  `RTW_ENOSYS`；vendor USB TX 在途槽位/URB 深度尚未调大。需要：
+  1. 在 vendor USB TX 层增加多帧在途队列（类似 `TX_SLOTS` / 更大 TX buffer/URB
+     深度，默认 `NR_XMIT_EXTBUFF`、`CONFIG_USB_TX_AGGREGATION` 等按板级调）；
+  2. 给 AWDL peer 建 sta/BA 或实现 raw A-MPDU 注入描述符，确认硬件接受
+     A-MPDU payload；
+  3. 真机验证先 RX（手机→设备）再 TX，记录 BA 是否生效/重传/丢包。
+- 传输层（TLS/TCP、lwIP 缓冲、MTU 1500）也会影响最终速度；当前 host sender
+  仅验证协议与归档封装，板上需接 mbedTLS + 增大 socket 缓冲。
+
 ## 对本项目（LCPI-PC-F133 + RTL8822CU USB + Melis）的映射
 
 | nekodrop 手段 | 本项目落点 | 难度 |

@@ -11,6 +11,7 @@ static struct {
     airdrop_state_t state;
     const struct awdl_radio_ops *radio;
     const struct bt_hci_ops *bt;
+    const struct opendrop_transport_ops *transport;
     int awdl_ready;
     int awdl_running;
     int bt_active;
@@ -41,6 +42,51 @@ static void on_frame(const void *frame, uint32_t len, int8_t rssi)
         opendrop_handle_awdl_data(info.src, info.payload, info.payload_len);
 }
 
+static int on_discover(const uint8_t *peer, const char *name)
+{
+    (void)peer;
+    (void)name;
+    return 0;
+}
+
+static int on_ask(const uint8_t *peer, const char *filename, uint64_t size)
+{
+    (void)peer;
+    (void)filename;
+    (void)size;
+    g_airdrop.state = AIRDROP_STATE_RECEIVING;
+    return 0;
+}
+
+static int on_upload(const uint8_t *peer, const char *filename,
+                     const void *data, uint32_t len)
+{
+    (void)peer;
+    (void)filename;
+    (void)data;
+    g_airdrop.stats.bytes_received += len;
+    return 0;
+}
+
+static void on_done(const uint8_t *peer, const char *filename, int status)
+{
+    (void)peer;
+    (void)filename;
+    if (status == 0)
+        g_airdrop.stats.transfers_ok++;
+    else
+        g_airdrop.stats.transfers_failed++;
+    if (g_airdrop.state == AIRDROP_STATE_RECEIVING)
+        g_airdrop.state = AIRDROP_STATE_ADVERTISING;
+}
+
+static const struct opendrop_callbacks g_opendrop_cb = {
+    .on_discover = on_discover,
+    .on_ask = on_ask,
+    .on_upload = on_upload,
+    .on_done = on_done,
+};
+
 static const struct awdl_peer_ops g_peer_ops = {
     .on_peer_added = on_peer_added,
     .on_peer_removed = on_peer_removed,
@@ -56,6 +102,12 @@ int airdrop_set_radio(const struct awdl_radio_ops *radio)
 int airdrop_set_bt(const struct bt_hci_ops *hci)
 {
     g_airdrop.bt = hci;
+    return 0;
+}
+
+int airdrop_set_transport(const struct opendrop_transport_ops *transport)
+{
+    g_airdrop.transport = transport;
     return 0;
 }
 
@@ -95,7 +147,6 @@ static void stop_awdl(void)
 int airdrop_start(void)
 {
     struct opendrop_config ocfg;
-    struct opendrop_callbacks cb = { 0 };
 
     if (g_airdrop.state == AIRDROP_STATE_ADVERTISING)
         return 0;
@@ -112,7 +163,7 @@ int airdrop_start(void)
     ocfg.save_dir = g_airdrop.cfg.save_dir;
     ocfg.max_file_mb = g_airdrop.cfg.max_file_mb;
 
-    if (opendrop_init(&ocfg, &cb) != 0) {
+    if (opendrop_init(&ocfg, &g_opendrop_cb) != 0) {
         g_airdrop.state = AIRDROP_STATE_ERROR;
         return -1;
     }
@@ -134,6 +185,7 @@ int airdrop_start(void)
         struct airdrop_ble_config bcfg = {
             .advertise_ms = 1000,
             .watch_ms = 10000,
+            .scan = true,
         };
         if (airdrop_ble_init(g_airdrop.bt, &bcfg) == 0 &&
             airdrop_ble_start() == 0) {
@@ -191,6 +243,25 @@ int airdrop_poll(void)
     if (g_airdrop.opendrop_ready)
         rc |= opendrop_poll();
     return rc;
+}
+
+int airdrop_send_file(const uint8_t peer[6], uint16_t port, const char *name,
+                      const void *data, size_t len)
+{
+    if (!peer || !name || (!data && len) || !g_airdrop.transport)
+        return -1;
+    enum opendrop_send_result res = OPENDROP_SEND_FAILED;
+    int rc = opendrop_client_send_file(peer, port,
+                                       g_airdrop.cfg.device_name, name,
+                                       data, len, g_airdrop.transport, &res);
+    if (rc == 0) {
+        g_airdrop.stats.transfers_sent++;
+        g_airdrop.stats.bytes_sent += len;
+        return 0;
+    }
+    if (res != OPENDROP_SEND_DECLINED)
+        g_airdrop.stats.transfers_failed++;
+    return -1;
 }
 
 airdrop_state_t airdrop_state(void)

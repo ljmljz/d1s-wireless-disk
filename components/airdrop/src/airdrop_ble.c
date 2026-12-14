@@ -23,6 +23,9 @@ static struct {
     uint32_t t0;
     bool ready;
     bool running;
+    bool saw_wake;
+    bool have_wake_peer;
+    uint8_t wake_peer[6];
 } g_ble;
 
 int airdrop_ble_init(const struct bt_hci_ops *hci,
@@ -93,12 +96,21 @@ int airdrop_ble_poll(void)
     if (!g_ble.ready || !g_ble.running)
         return 0;
     (void)bt_ble_poll();
+    struct bt_ble_adv_report rep;
+    while (bt_ble_next_report(&rep) == 0) {
+        if (bt_ble_is_airdrop_wake(rep.data, rep.len)) {
+            g_ble.saw_wake = true;
+            g_ble.have_wake_peer = true;
+            memcpy(g_ble.wake_peer, rep.addr, 6);
+        }
+    }
     uint32_t now = bt_hci_now_ms();
     uint32_t elapsed = now - g_ble.t0;
 
     if (g_ble.phase == AIRDROP_BLE_WAKING) {
-        if (elapsed < g_ble.cfg.advertise_ms)
+        if (!g_ble.saw_wake && elapsed < g_ble.cfg.advertise_ms)
             return 0;
+        g_ble.saw_wake = false;
         (void)bt_ble_advertise_stop();
         g_ble.phase = AIRDROP_BLE_WATCHING;
         g_ble.t0 = now;
@@ -110,6 +122,7 @@ int airdrop_ble_poll(void)
             airdrop_ble_wake_adv(adv);
             (void)bt_ble_advertise_start(adv, sizeof(adv), 30);
             g_ble.phase = AIRDROP_BLE_WAKING;
+            g_ble.saw_wake = false;
             g_ble.t0 = now;
             return 2;
         }
@@ -125,4 +138,13 @@ enum airdrop_ble_phase airdrop_ble_phase(void)
 bool airdrop_ble_is_ready(void)
 {
     return g_ble.ready;
+}
+
+bool airdrop_ble_last_wake(uint8_t peer[6])
+{
+    if (!g_ble.have_wake_peer)
+        return false;
+    if (peer)
+        memcpy(peer, g_ble.wake_peer, 6);
+    return true;
 }

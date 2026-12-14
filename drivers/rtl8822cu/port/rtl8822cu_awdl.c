@@ -110,6 +110,13 @@ static int radio_set_monitor(bool enable)
     return ops->set_monitor(NULL, enable) == RTW_OK ? 0 : -1;
 }
 
+static int radio_tx_ampdu(const void *ampdu, uint32_t len)
+{
+    if (!ampdu || !len)
+        return -1;
+    return rtl8822cu_raw_tx_ampdu(ampdu, len, 0) == RTW_OK ? 0 : -1;
+}
+
 static int radio_set_filter(const uint8_t *bssid)
 {
     (void)bssid;
@@ -122,6 +129,7 @@ static const struct awdl_radio_ops k_awdl_radio_ops = {
     .tx_frame = radio_tx_frame,
     .set_monitor = radio_set_monitor,
     .set_filter = radio_set_filter,
+    .tx_ampdu = radio_tx_ampdu,
 };
 
 const struct awdl_radio_ops *rtl8822cu_awdl_radio_ops(void)

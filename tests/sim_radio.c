@@ -32,6 +32,16 @@ static int sim_tx_frame(const void *frame, uint32_t len)
     return 0;
 }
 
+static int sim_tx_ampdu(const void *ampdu, uint32_t len)
+{
+    if (!g_sim || !ampdu || len > sizeof(g_sim->last_ampdu))
+        return -1;
+    memcpy(g_sim->last_ampdu, ampdu, len);
+    g_sim->last_ampdu_len = len;
+    g_sim->ampdu_count++;
+    return 0;
+}
+
 static int sim_set_monitor(bool enable)
 {
     if (!g_sim)
@@ -59,6 +69,7 @@ void sim_radio_init(struct sim_radio *r, uint64_t tsf_us)
     r->ops.tx_frame = sim_tx_frame;
     r->ops.set_monitor = sim_set_monitor;
     r->ops.set_filter = sim_set_filter;
+    r->ops.tx_ampdu = sim_tx_ampdu;
     g_sim = r;
 }
 

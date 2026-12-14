@@ -6,6 +6,7 @@
 
 #include "awdl.h"
 #include "bt_hci.h"
+#include "opendrop_client.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,8 @@ struct airdrop_stats {
     uint32_t transfers_ok;
     uint32_t transfers_failed;
     uint64_t bytes_received;
+    uint32_t transfers_sent;
+    uint64_t bytes_sent;
 };
 
 int airdrop_init(const struct airdrop_config *cfg);
@@ -42,6 +45,9 @@ airdrop_state_t airdrop_state(void);
 void airdrop_get_stats(struct airdrop_stats *out);
 int airdrop_set_radio(const struct awdl_radio_ops *radio);
 int airdrop_set_bt(const struct bt_hci_ops *hci);
+int airdrop_set_transport(const struct opendrop_transport_ops *transport);
+int airdrop_send_file(const uint8_t peer[6], uint16_t port, const char *name,
+                      const void *data, size_t len);
 
 #ifdef __cplusplus
 }

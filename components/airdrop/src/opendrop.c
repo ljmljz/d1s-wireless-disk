@@ -1,5 +1,6 @@
 #include "opendrop.h"
 #include "storage.h"
+#include "airdrop_archive.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -327,6 +328,68 @@ int opendrop_handle_awdl_data(const uint8_t peer[6], const void *payload,
     return -1;
 }
 
+static int dechunk_body(const uint8_t *in, size_t len, uint8_t **out,
+                         size_t *out_len)
+{
+    *out = NULL;
+    *out_len = 0;
+    size_t cap = len + 1;
+    uint8_t *buf = malloc(cap);
+    if (!buf)
+        return -1;
+    size_t pos = 0, used = 0;
+    while (pos < len) {
+        size_t line_end = pos;
+        while (line_end + 1 < len &&
+               !(in[line_end] == '\r' && in[line_end + 1] == '\n'))
+            line_end++;
+        if (line_end + 1 >= len)
+            goto fail;
+        size_t chunk = 0;
+        int digits = 0;
+        for (size_t i = pos; i < line_end; i++) {
+            uint8_t c = in[i];
+            if (c == ';')
+                break;
+            unsigned v;
+            if (c >= '0' && c <= '9') v = (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') v = (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v = (unsigned)(c - 'A' + 10);
+            else goto fail;
+            if (chunk > (SIZE_MAX >> 4))
+                goto fail;
+            chunk = (chunk << 4) | v;
+            digits++;
+        }
+        if (!digits)
+            goto fail;
+        pos = line_end + 2;
+        if (chunk == 0) {
+            *out = buf;
+            *out_len = used;
+            return 0;
+        }
+        if (chunk > len - pos || pos + chunk + 2 > len)
+            goto fail;
+        if (used + chunk + 1 > cap) {
+            cap = (used + chunk + 1) * 2;
+            uint8_t *nb = realloc(buf, cap);
+            if (!nb)
+                goto fail;
+            buf = nb;
+        }
+        memcpy(buf + used, in + pos, chunk);
+        used += chunk;
+        pos += chunk;
+        if (in[pos] != '\r' || in[pos + 1] != '\n')
+            goto fail;
+        pos += 2;
+    }
+fail:
+    free(buf);
+    return -1;
+}
+
 int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
                          size_t *resp_len)
 {
@@ -352,19 +415,29 @@ int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
     const void *body = end;
     size_t body_len = len - hdr_len;
     uint64_t clen = find_content_length(r, hdr_len);
-    if (clen > body_len)
-        return -1;
-    if (find_header(r, hdr_len, "Transfer-Encoding") && !clen) {
-        *resp_len = http_response(resp, cap, 411, "text/plain", NULL, 0);
-        return *resp_len ? 0 : -1;
+    uint8_t *chunked = NULL;
+    bool is_chunked = find_header(r, hdr_len, "Transfer-Encoding") != NULL;
+    if (is_chunked) {
+        if (dechunk_body((const uint8_t *)body, body_len, &chunked,
+                         &body_len) != 0) {
+            *resp_len = http_response(resp, cap, 400, "text/plain", NULL, 0);
+            return *resp_len ? 0 : -1;
+        }
+        body = chunked;
+    } else {
+        if (clen > body_len) {
+            free(chunked);
+            return -1;
+        }
+        if (clen)
+            body_len = (size_t)clen;
     }
-    if (clen)
-        body_len = (size_t)clen;
 
     uint8_t plist[OPENDROP_BODY_MAX];
     size_t plen = 0;
 
     if (strcmp(method, "GET") == 0 && strcmp(path, "/Discover") == 0) {
+        free(chunked);
         if (opendrop_build_discover(plist, sizeof(plist), &plen) != 0)
             return -1;
         if (g_opendrop.cb.on_discover)
@@ -374,6 +447,7 @@ int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
         return *resp_len ? 0 : -1;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Ask") == 0) {
+        free(chunked);
         if (g_opendrop.cb.on_ask)
             g_opendrop.cb.on_ask(NULL, "", body_len);
         *resp_len = http_response(resp, cap, 200, "text/plain", NULL, 0);
@@ -381,13 +455,21 @@ int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Upload") == 0) {
         uint8_t empty_peer[6] = {0};
-        if (opendrop_upload_cpio(empty_peer, body, body_len) != 0) {
+        uint8_t *decoded = NULL;
+        size_t dlen = 0;
+        int rc = airdrop_archive_dvzip_decode(body, body_len, &decoded, &dlen);
+        if (rc == 0)
+            rc = opendrop_upload_cpio(empty_peer, decoded, dlen);
+        free(decoded);
+        free(chunked);
+        if (rc != 0) {
             *resp_len = http_response(resp, cap, 400, "text/plain", NULL, 0);
             return *resp_len ? 0 : -1;
         }
         *resp_len = http_response(resp, cap, 200, "text/plain", NULL, 0);
         return *resp_len ? 0 : -1;
     }
+    free(chunked);
     *resp_len = http_response(resp, cap, 404, "text/plain", NULL, 0);
     return *resp_len ? 0 : -1;
 }

@@ -64,6 +64,8 @@ struct awdl_frame_info {
     bool has_service;
     char instance[AWDL_INSTANCE_MAX];
     bool is_data;
+    bool is_qos;
+    uint16_t seq;
     const uint8_t *payload;
     uint32_t payload_len;
 };

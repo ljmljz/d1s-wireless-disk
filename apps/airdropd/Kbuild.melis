@@ -1,9 +1,18 @@
 ccflags-y += -I$(srctree)/emodules/airdrop/components/airdrop/include
+ccflags-y += -I$(srctree)/emodules/airdrop/components/bluetooth/include
+ccflags-y += -I$(srctree)/emodules/airdrop/components/storage/include
+ccflags-y += -I$(srctree)/emodules/airdrop/components/webui/include
 ccflags-y += -I$(srctree)/emodules/airdrop/apps/airdropd/src
 
 objy += airdrop.o
 objy += awdl.o
+objy += awdl_ba.o
+objy += airdrop_archive.o
 objy += opendrop.o
+objy += opendrop_client.o
+objy += airdrop_ble.o
+objy += webui.o
+objy += webui_server.o
 objy += airdrop_mdns.o
 objy += airdrop_crypto.o
 objy += storage.o

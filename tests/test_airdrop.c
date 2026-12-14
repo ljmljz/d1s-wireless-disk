@@ -4,8 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include "airdrop.h"
+#include "airdrop_archive.h"
 #include "airdrop_ble.h"
 #include "bt_ble.h"
 #include "airdrop_crypto.h"
@@ -15,12 +19,14 @@
 #include "awdl_frame.h"
 #include "awdl_window.h"
 #include "opendrop.h"
+#include "opendrop_client.h"
 #include "sim_radio.h"
 #include "sim_hci.h"
 #include "rtl8822cu_bt.h"
 #include "storage.h"
 #include "ui.h"
 #include "wifi_mgmt.h"
+#include "webui.h"
 
 static const uint8_t k_peer[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
 static const uint8_t k_self[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
@@ -438,12 +444,18 @@ static void test_airdrop_bt_cycle(void)
     assert(airdrop_start() == 0);
     assert(airdrop_ble_phase() == AIRDROP_BLE_WAKING);
     assert(radio.tx_count == 0);
+    assert(hci.scan_enable == 1);
 
-    sim_hci_advance(&hci, 1001);
+    uint8_t wake[AIRDROP_BLE_WAKE_LEN];
+    airdrop_ble_wake_adv(wake);
+    assert(sim_hci_inject_adv(&hci, k_peer, wake, sizeof(wake), -40) == 0);
     assert(airdrop_poll() == 0);
     assert(airdrop_ble_phase() == AIRDROP_BLE_WATCHING);
     assert(radio.tx_count >= 1);
     assert(hci.adv_enable == 0);
+    uint8_t wake_peer[6];
+    assert(airdrop_ble_last_wake(wake_peer));
+    assert(memcmp(wake_peer, k_peer, 6) == 0);
 
     sim_hci_advance(&hci, 10001);
     assert(airdrop_poll() == 0);
@@ -782,6 +794,11 @@ static void test_vendor_raw_bridge(void)
     assert(radio->tx_frame(frame, sizeof(frame)) == 0);
     assert(fv.tx_calls == 1 && fv.tx_len == 4);
     assert(fv.tx_params.bw == 0 && fv.tx_params.rate == 0);
+    fv.ampdu_rc = RTW_OK;
+    fv.ampdu_calls = 0;
+    assert(radio->tx_ampdu != NULL);
+    assert(radio->tx_ampdu(frame, sizeof(frame)) == 0);
+    assert(fv.ampdu_calls == 1);
 
     rtl8822cu_vendor_raw_unbind();
     assert(raw->set_monitor(NULL, true) == RTW_ENOSYS);
@@ -791,11 +808,417 @@ static void test_vendor_raw_bridge(void)
     assert(radio->set_channel(AWDL_CHAN_6) != 0);
     assert(radio->get_tsf(&tsf) != 0);
     assert(radio->tx_frame(frame, sizeof(frame)) != 0);
+    assert(radio->tx_ampdu(frame, sizeof(frame)) != 0);
 
     struct rtl8822cu_vendor_raw_ops bad;
     memset(&bad, 0, sizeof(bad));
     assert(rtl8822cu_vendor_raw_bind(&fv, &bad) == RTW_EINVAL);
     assert(rtl8822cu_vendor_raw_bind(NULL, &fv.ops) == RTW_EINVAL);
+}
+
+
+static void test_ba_protocol(void)
+{
+    uint8_t bssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+    uint8_t req[AWDL_BA_FRAME_LEN], resp[AWDL_BA_FRAME_LEN];
+    uint8_t delba[AWDL_BA_DELBA_LEN];
+    size_t n = awdl_ba_build_addba_request(
+        req, sizeof(req), k_peer, k_self, bssid, 7, 0, 64, 10, 1, true);
+    assert(n == AWDL_BA_FRAME_LEN);
+    assert(req[0] == 0xd0 && req[24] == 3 && req[25] == 0 && req[26] == 7);
+    struct awdl_ba_request pr;
+    assert(awdl_ba_parse_addba_request(req, n, k_peer, &pr));
+    assert(memcmp(pr.peer, k_self, 6) == 0);
+    assert(pr.token == 7 && pr.tid == 0 && pr.window == 64);
+    assert(pr.ssn == 10 && pr.immediate && pr.amsdu);
+
+    n = awdl_ba_build_addba_response(resp, sizeof(resp), &pr, k_peer, 2,
+                                     false, 0);
+    assert(n == AWDL_BA_FRAME_LEN);
+    struct awdl_ba_answer ans;
+    assert(awdl_ba_parse_addba_answer(resp, n, k_self, &ans));
+    assert(ans.token == 7 && ans.status == 0 && ans.tid == 0);
+    assert(ans.window == 64 && ans.immediate && !ans.amsdu);
+
+    n = awdl_ba_build_delba(delba, sizeof(delba), k_peer, k_self, bssid, 0,
+                            true, 9);
+    assert(n == AWDL_BA_DELBA_LEN);
+    bool peer_was_sender = true;
+    uint8_t tid = 9;
+    assert(awdl_ba_parse_delba(delba, n, k_peer, &peer_was_sender, &tid));
+    assert(peer_was_sender && tid == 0);
+
+    uint8_t plain[64];
+    memcpy(plain, "\x08\x00\x00\x00", 4);
+    memcpy(&plain[4], k_peer, 6);
+    memcpy(&plain[10], k_self, 6);
+    memcpy(&plain[16], bssid, 6);
+    for (int i = 24; i < 64; i++)
+        plain[i] = (uint8_t)i;
+    uint8_t qos[80];
+    n = awdl_ba_build_qos_data(plain, 64, 0, 0x123, qos, sizeof(qos));
+    assert(n == 66 && qos[0] == 0x88);
+    assert((uint16_t)(qos[22] | (qos[23] << 8)) == (0x123 << 4));
+    assert(qos[24] == 0 && qos[25] == 0);
+    assert(memcmp(&qos[26], &plain[24], 40) == 0);
+
+    uint8_t amsdu[256];
+    n = awdl_ba_build_amsdu(plain, 64, plain, 64, 0, 0x123, amsdu,
+                            sizeof(amsdu));
+    assert(n > 26 && amsdu[0] == 0x88 && amsdu[24] == 0x80);
+
+    struct awdl_ba_tx tx;
+    awdl_ba_tx_init(&tx, k_self, k_peer, bssid);
+    awdl_ba_tx_start(&tx, 1000);
+    assert(tx.state == AWDL_BA_ASKING);
+    n = awdl_ba_tx_build_request(&tx, req, sizeof(req), 1000);
+    assert(n == AWDL_BA_FRAME_LEN && tx.asks == 1 && tx.token != 0);
+    assert(awdl_ba_tx_build_request(&tx, req, sizeof(req), 2000) == 0);
+    assert(awdl_ba_tx_build_request(&tx, req, sizeof(req), 101000) ==
+           AWDL_BA_FRAME_LEN);
+    /* Build an answer matching the current token. */
+    struct awdl_ba_request pr2;
+    assert(awdl_ba_parse_addba_request(req, AWDL_BA_FRAME_LEN, k_peer, &pr2));
+    assert(pr2.token == tx.token);
+    n = awdl_ba_build_addba_response(resp, sizeof(resp), &pr2, k_peer, 2,
+                                     false, 0);
+    assert(awdl_ba_tx_on_answer(&tx, resp, n, 102000));
+    assert(tx.state == AWDL_BA_SETUP_PENDING);
+    assert(awdl_ba_tx_confirm_setup(&tx, 103000));
+    assert(awdl_ba_tx_active(&tx) && tx.next_seq == tx.start_seq);
+    uint16_t seq0 = tx.next_seq;
+    assert(awdl_ba_tx_prepare_qos(&tx, plain, 64, qos, sizeof(qos)));
+    assert(!awdl_ba_tx_prepare_qos(&tx, plain, 64, qos, sizeof(qos)));
+    assert(awdl_ba_tx_confirm_submission(&tx, true, 104000));
+    assert(tx.next_seq == (uint16_t)((seq0 + 1) & 0x0fff));
+
+    assert(awdl_ba_tx_request_delba(&tx, 105000));
+    n = awdl_ba_tx_build_delba(&tx, delba, sizeof(delba));
+    assert(n == AWDL_BA_DELBA_LEN);
+    assert(awdl_ba_tx_confirm_delba(&tx, true));
+    assert(!tx.delba_pending);
+}
+
+static int g_rx_count;
+static char g_rx_payloads[4][32];
+
+static void test_rx_cb(const void *frame, uint32_t len, int8_t rssi)
+{
+    (void)rssi;
+    struct awdl_frame_info info;
+    if (awdl_frame_parse(frame, len, &info) && info.is_data &&
+        g_rx_count < 4) {
+        size_t n = info.payload_len < 31 ? info.payload_len : 31;
+        memcpy(g_rx_payloads[g_rx_count], info.payload, n);
+        g_rx_payloads[g_rx_count][n] = 0;
+        g_rx_count++;
+    }
+}
+
+static void test_awdl_aggregation(void)
+{
+    struct sim_radio radio;
+    sim_radio_init(&radio, 10000);
+    assert(awdl_init(&radio.ops, NULL) == 0);
+    assert(awdl_set_local_addr(k_self) == 0);
+    assert(awdl_start() == 0);
+    assert(awdl_poll() == 0);
+    assert(radio.tx_count == 0);
+
+    const char *msg = "data";
+    for (int i = 0; i < 6; i++)
+        assert(awdl_send_data(k_peer, msg, 4) == 0);
+    assert(radio.tx_count == 6);
+    assert(awdl_poll() == 0);
+    assert(radio.tx_count == 7);
+    uint32_t flen = 0;
+    const uint8_t *f = sim_radio_last_tx(&radio, &flen);
+    assert(flen == AWDL_BA_FRAME_LEN && f[24] == 3 && f[25] == 0);
+
+    uint8_t bssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+    struct awdl_ba_request addba;
+    assert(awdl_ba_parse_addba_request(f, flen, k_peer, &addba));
+    uint8_t resp[AWDL_BA_FRAME_LEN];
+    size_t rn = awdl_ba_build_addba_response(resp, sizeof(resp), &addba,
+                                             k_peer, 2, false, 0);
+    assert(rn == AWDL_BA_FRAME_LEN);
+    assert(awdl_on_rx_frame(resp, (uint32_t)rn, -40) == 0);
+    struct awdl_tx_stats st;
+    awdl_get_tx_stats(&st);
+    assert(st.addba_active == 1);
+
+    for (int i = 0; i < 2; i++)
+        assert(awdl_send_data(k_peer, msg, 4) == 0);
+    assert(radio.ampdu_count == 0);
+    assert(awdl_poll() == 0);
+    assert(radio.ampdu_count == 1);
+    struct awdl_mpdu mp[8];
+    int mn = awdl_ampdu_unpack(radio.last_ampdu, radio.last_ampdu_len, mp, 8);
+    assert(mn == 2);
+    for (int i = 0; i < mn; i++) {
+        assert(mp[i].len > 34 && mp[i].data[0] == 0x88);
+        uint16_t seq = (uint16_t)((mp[i].data[22] | (mp[i].data[23] << 8)) >> 4);
+        assert(seq == (uint16_t)(i));
+    }
+    awdl_get_tx_stats(&st);
+    assert(st.ampdu_submitted == 1 && st.ampdu_frames == 2);
+
+    /* RX Block Ack request + out-of-order A-MPDU/QoS reorder. */
+    struct awdl_peer_ops pops = { .on_frame = test_rx_cb };
+    assert(awdl_set_peer_ops(&pops) == 0);
+    uint8_t rxreq[AWDL_BA_FRAME_LEN];
+    rn = awdl_ba_build_addba_request(rxreq, sizeof(rxreq), k_self, k_peer,
+                                     bssid, 9, 0, 64, 100, 3, false);
+    assert(awdl_on_rx_frame(rxreq, (uint32_t)rn, -40) == 0);
+    uint8_t plain[128], qos0[140], qos1[140];
+    const char *p0 = "first", *p1 = "second";
+    size_t pl0 = awdl_frame_build_data(plain, sizeof(plain), k_peer, k_self,
+                                       bssid, p0, 5);
+    size_t q0 = awdl_ba_build_qos_data(plain, pl0, 0, 101, qos0, sizeof(qos0));
+    size_t pl1 = awdl_frame_build_data(plain, sizeof(plain), k_peer, k_self,
+                                       bssid, p1, 6);
+    size_t q1 = awdl_ba_build_qos_data(plain, pl1, 0, 100, qos1, sizeof(qos1));
+    g_rx_count = 0;
+    memset(g_rx_payloads, 0, sizeof(g_rx_payloads));
+    assert(awdl_on_rx_frame(qos0, (uint32_t)q0, -40) == 0);
+    assert(g_rx_count == 0);
+    assert(awdl_on_rx_frame(qos1, (uint32_t)q1, -40) == 0);
+    assert(g_rx_count == 2);
+    assert(strcmp(g_rx_payloads[0], p1) == 0);
+    assert(strcmp(g_rx_payloads[1], p0) == 0);
+    assert(awdl_stop() == 0);
+}
+
+
+struct fake_opendrop_tx {
+    struct opendrop_transport_ops ops;
+    uint8_t log[16384];
+    size_t len;
+    int connects;
+    int closes;
+    int recv_calls;
+};
+
+static int fake_tx_connect(void *priv, const uint8_t peer[6], uint16_t port)
+{
+    (void)peer;
+    (void)port;
+    struct fake_opendrop_tx *f = priv;
+    f->connects++;
+    return 0;
+}
+
+static int fake_tx_send(void *priv, const void *data, size_t len)
+{
+    struct fake_opendrop_tx *f = priv;
+    if (f->len + len > sizeof(f->log))
+        return -1;
+    memcpy(f->log + f->len, data, len);
+    f->len += len;
+    return 0;
+}
+
+static int fake_tx_recv(void *priv, void *buf, size_t cap, size_t *out_len)
+{
+    struct fake_opendrop_tx *f = priv;
+    (void)cap;
+    f->recv_calls++;
+    const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    size_t n = strlen(r);
+    memcpy(buf, r, n);
+    *out_len = n;
+    return 0;
+}
+
+static void fake_tx_close(void *priv)
+{
+    struct fake_opendrop_tx *f = priv;
+    f->closes++;
+}
+
+static void test_archive_and_sender(void)
+{
+    uint8_t *cpio = NULL, *dv = NULL, *back = NULL;
+    size_t clen = 0, dlen = 0, blen = 0;
+    const char *text = "hello air drop";
+    assert(airdrop_archive_build_cpio("note.txt", text, strlen(text), &cpio,
+                                      &clen) == 0);
+    assert(clen % 512 == 0 && memcmp(cpio, "070707", 6) == 0);
+    assert(airdrop_archive_dvzip_encode(cpio, clen, &dv, &dlen) == 0);
+    assert(dlen > 4);
+    assert(airdrop_archive_dvzip_decode(dv, dlen, &back, &blen) == 0);
+    assert(blen == clen && memcmp(back, cpio, clen) == 0);
+    free(back);
+    back = NULL;
+    assert(airdrop_archive_dvzip_decode(cpio, clen, &back, &blen) == 0);
+    assert(blen == clen && memcmp(back, cpio, clen) == 0);
+    free(back);
+    free(dv);
+    free(cpio);
+
+    struct fake_opendrop_tx {
+        struct opendrop_transport_ops ops;
+        uint8_t log[16384];
+        size_t len;
+        int connects;
+        int closes;
+        int recv_calls;
+    } ft;
+    memset(&ft, 0, sizeof(ft));
+    ft.ops.priv = &ft;
+    ft.ops.connect = fake_tx_connect;
+    ft.ops.send = fake_tx_send;
+    ft.ops.recv = fake_tx_recv;
+    ft.ops.close = fake_tx_close;
+
+    char dir[] = "/tmp/airdrop-send-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    struct storage_config scfg = { .mount_point = dir };
+    assert(storage_init(&scfg) == 0);
+    struct opendrop_config ocfg = {
+        .device_name = "D1s",
+        .save_dir = dir,
+        .max_file_mb = 1,
+    };
+    assert(opendrop_init(&ocfg, NULL) == 0);
+    enum opendrop_send_result res = OPENDROP_SEND_FAILED;
+    assert(opendrop_client_send_file(k_peer, 8771, "PC", "note.txt", text,
+                                     strlen(text), &ft.ops, &res) == 0);
+    assert(res == OPENDROP_SEND_OK);
+    assert(ft.connects == 1 && ft.closes == 1 && ft.recv_calls == 2);
+    assert(ft.len > 200);
+
+    const char *ask = memmem(ft.log, ft.len, "POST /Ask HTTP/1.1", 18);
+    assert(ask != NULL);
+    const char *upload = memmem(ft.log, ft.len, "POST /Upload HTTP/1.1", 21);
+    assert(upload != NULL && upload > ask);
+    assert(memmem(ft.log, ft.len, "bplist00", 8) != NULL);
+    assert(memmem(ft.log, ft.len, "application/x-dvzip", 19) != NULL);
+    assert(memmem(ft.log, ft.len, "Transfer-Encoding: chunked", 26) != NULL);
+
+    size_t upload_off = (size_t)(upload - (char *)ft.log);
+    uint8_t resp[4096];
+    size_t rlen = 0;
+    assert(opendrop_handle_http(ft.log + upload_off, ft.len - upload_off,
+                                resp, sizeof(resp), &rlen) == 0);
+    assert(strncmp((char *)resp, "HTTP/1.1 200", 12) == 0);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/note.txt", dir);
+    FILE *fp = fopen(path, "rb");
+    assert(fp != NULL);
+    char got[64] = { 0 };
+    size_t gn = fread(got, 1, sizeof(got) - 1, fp);
+    fclose(fp);
+    assert(gn == strlen(text) && memcmp(got, text, gn) == 0);
+
+    memset(&ft, 0, sizeof(ft));
+    ft.log[0] = 0;
+    ft.ops.priv = &ft;
+    ft.ops.connect = fake_tx_connect;
+    ft.ops.send = fake_tx_send;
+    ft.ops.recv = fake_tx_recv;
+    ft.ops.close = fake_tx_close;
+    struct airdrop_config acfg = {
+        .device_name = "D1s",
+        .save_dir = dir,
+        .max_file_mb = 1,
+    };
+    assert(airdrop_set_transport(&ft.ops) == 0);
+    assert(airdrop_init(&acfg) == 0);
+    assert(airdrop_send_file(k_peer, 8771, "note.txt", text, strlen(text)) == 0);
+    struct airdrop_stats ast;
+    airdrop_get_stats(&ast);
+    assert(ast.transfers_sent == 1 && ast.bytes_sent == strlen(text));
+}
+
+static struct webui_peer g_web_peer;
+static uint8_t g_web_addr[6];
+static char g_web_name[64];
+static uint8_t g_web_data[64];
+static size_t g_web_len;
+
+static int web_get_peers(struct webui_peer *out, int max)
+{
+    if (max < 1)
+        return 0;
+    out[0] = g_web_peer;
+    return 1;
+}
+
+static int web_on_send(const uint8_t peer[6], const char *name,
+                       const void *data, size_t len)
+{
+    memcpy(g_web_addr, peer, 6);
+    snprintf(g_web_name, sizeof(g_web_name), "%s", name);
+    if (len > sizeof(g_web_data))
+        return -1;
+    memcpy(g_web_data, data, len);
+    g_web_len = len;
+    return 0;
+}
+
+static void test_webui(void)
+{
+    memset(&g_web_peer, 0, sizeof(g_web_peer));
+    memcpy(g_web_peer.addr, k_peer, 6);
+    snprintf(g_web_peer.name, sizeof(g_web_peer.name), "Phone");
+    g_web_peer.port = 8771;
+    g_web_peer.rssi = -40;
+    struct webui_callbacks cb = {
+        .get_peers = web_get_peers,
+        .on_send = web_on_send,
+    };
+    assert(webui_init(&cb) == 0);
+    uint8_t resp[8192];
+    size_t rlen = 0;
+    const char *req1 = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+    assert(webui_handle_http(req1, strlen(req1), resp, sizeof(resp),
+                             &rlen) == 0);
+    assert(strncmp((char *)resp, "HTTP/1.1 200", 12) == 0);
+    assert(memmem(resp, rlen, "D1s AirDrop", 11) != NULL);
+    const char *req2 = "GET /api/peers HTTP/1.1\r\nHost: x\r\n\r\n";
+    assert(webui_handle_http(req2, strlen(req2), resp, sizeof(resp),
+                             &rlen) == 0);
+    assert(strncmp((char *)resp, "HTTP/1.1 200", 12) == 0);
+    assert(memmem(resp, rlen, "02:00:00:00:00:02", 17) != NULL);
+    assert(memmem(resp, rlen, "Phone", 5) != NULL);
+
+    const char *head = "POST /api/send?peer=02:00:00:00:00:02&name=my%20file.txt HTTP/1.1\r\nHost: x\r\n\r\n";
+    char req3[512];
+    memcpy(req3, head, strlen(head));
+    memcpy(req3 + strlen(head), "abc", 3);
+    g_web_len = 0;
+    assert(webui_handle_http(req3, strlen(head) + 3, resp, sizeof(resp),
+                             &rlen) == 0);
+    assert(strncmp((char *)resp, "HTTP/1.1 200", 12) == 0);
+    assert(memcmp(g_web_addr, k_peer, 6) == 0);
+    assert(strcmp(g_web_name, "my file.txt") == 0);
+    assert(g_web_len == 3 && memcmp(g_web_data, "abc", 3) == 0);
+
+    const char *bad = "POST /api/send?peer=zz&name=x HTTP/1.1\r\nHost: x\r\n\r\nabc";
+    assert(webui_handle_http(bad, strlen(bad), resp, sizeof(resp), &rlen) == 0);
+    assert(strncmp((char *)resp, "HTTP/1.1 400", 12) == 0);
+
+    struct webui_server srv;
+    assert(webui_server_start(&srv, 0) == 0);
+    uint16_t port = webui_server_port(&srv);
+    assert(port != 0);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(fd >= 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+    const char *get = "GET /api/peers HTTP/1.1\r\nHost: x\r\n\r\n";
+    assert(send(fd, get, strlen(get), 0) == (ssize_t)strlen(get));
+    assert(webui_server_poll(&srv) == 0);
+    char buf[1024] = { 0 };
+    ssize_t got = recv(fd, buf, sizeof(buf) - 1, 0);
+    assert(got > 0 && strstr(buf, "02:00:00:00:00:02") != NULL);
+    close(fd);
+    webui_server_stop(&srv);
 }
 
 int main(void)
@@ -808,6 +1231,10 @@ int main(void)
     test_opendrop();
     test_ba_ampdu();
     test_bt_ble();
+    test_ba_protocol();
+    test_awdl_aggregation();
+    test_archive_and_sender();
+    test_webui();
     test_rtl8822cu_bt();
     test_vendor_raw_bridge();
     test_airdrop_bt_cycle();

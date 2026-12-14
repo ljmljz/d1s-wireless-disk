@@ -53,6 +53,8 @@
 - [x] vendor raw hook 桥接：freq/width/flags → vendor 参数（宿主测试）
 - [x] `awdl_radio_ops` 桥接：信道 6/44/149、monitor、TSF、TX（宿主测试）
 - [~] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
+- [ ] 按 nekodrop 经验增大 vendor USB TX 在途槽位/URB 深度（见 `docs/07-performance.md`）
+- [~] 硬件 A-MPDU：host 聚合与 `tx_ampdu` hook 已实现；vendor raw A-MPDU 仍待接 HW agg 路径
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
   - [ ] raw 802.11 TX + TX injection
@@ -82,8 +84,15 @@
 - [x] cpio odc/newc 解析 + 流式写入 storage
 - [x] Block Ack / A-MPDU pack/unpack + CRC8
 - [x] SHA-256 / 随机数
-- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（12 组）
-- [ ] HTTPS + TLS（Apple 身份/证书策略）
+- [x] AWDL TX/RX Block Ack：ADDBA/DELBA、QoS 封包、A-MPDU 聚合、乱序重排
+- [x] cpio odc 打包 + DVZip(zlib) 编解码（接收 `/Upload` 自动解 DVZip）
+- [x] AirDrop 发送端：`/Discover`、`/Ask` bplist、chunked `/Upload`、双向传输
+- [x] Web 端：`GET /`、`/api/peers`、`POST /api/send`，PC → 设备 → iPhone 队列
+- [ ] 大文件流式：Web/发送端当前在内存组装 cpio+DVZip；后续改流式写/读
+- [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
+- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（16 组）
+- [ ] HTTPS + TLS 传输实现（SDK 已有 mbedTLS；host 用 transport hook 模拟）
+- [ ] Apple 身份/证书策略（contacts-only 仍只支持 Everyone）
 - [ ] Apple 归档元数据/预览解析
 - [ ] `components/storage` / `components/ui` 真机联动
 - [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
@@ -110,6 +119,8 @@
 | R8 | GPL 许可 | 发布义务 | 保留头文件，评估闭源策略 |
 | R9 | BT 固件 `RTBTCore` 未解析 | 真机 BT 下载失败 | 按 `btrtl` 补 section 解析 |
 | R10 | BLE 唤醒时序/Apple ID 不匹配 | 手机不触发 AirDrop | 用真机抓包校准 wake adv 与周期 |
+| R11 | host A-MPDU 与 vendor 驱动 TX 聚合未对齐 | 聚合不生效/速度低 | 增大 vendor USB TX 在途槽位，接 HW agg 或 raw A-MPDU 路径（nekodrop RTL8822CE 经验） |
+| R12 | AirDrop 发送端缺 TLS 平台适配 | iPhone 拒收 /Upload | 在 `platform_airdrop_transport()` 用 SDK mbedTLS 实现 TCP+TLS transport |
 
 ## 备注
 

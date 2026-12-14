@@ -78,12 +78,18 @@ components/airdrop/
 ├── include/airdrop_mdns.h   DNS-SD 发布/发现
 ├── include/airdrop_ble.h    BLE wake 广播与周期
 ├── include/opendrop.h       HTTP / bplist / cpio / 流式上传
+├── include/opendrop_client.h AirDrop 发送端 + transport hook
+├── include/airdrop_archive.h cpio odc + DVZip 编解码
 ├── include/airdrop_crypto.h SHA-256 / 随机数
 └── src/*.c                  已实现（宿主侧可测）
 
 components/bluetooth/
 ├── include/bt_hci.h         HCI transport 抽象
 ├── include/bt_ble.h         LE advertising/scanning
+└── src/*.c
+
+components/webui/
+├── include/webui.h          Web 页面 / API / POSIX 服务端
 └── src/*.c
 
 drivers/rtl8822cu/bt/
@@ -119,20 +125,69 @@ BLE wake advertisement 为 24 字节 Apple 广播：
 
 其中偏移 15..18 为 4 字节 Apple ID，其余为模板/零。
 
+## 聚合（Block Ack / A-MPDU）
+
+`awdl_ba.c` 已实现：
+
+- 802.11 Block Ack ADDBA Request/Response、DELBA 编解码（TID 0）；
+- TX BA 状态机：bulk 触发、ADDBA 重试/超时/cooldown、QoS 数据封装、
+  序列号提交、空闲 DELBA；
+- A-MPDU delimiter + CRC8 打包/解包；
+- A-MSDU 两帧打包（`awdl_ba_build_amsdu`）；
+- RX 64 帧窗口与乱序重排（`awdl_on_rx_frame` / `awdl_on_rx_ampdu`）；
+- `awdl_send_data()` 队列 + `awdl_radio_ops.tx_ampdu()` 聚合发送；
+- `rtl8822cu_awdl_radio_ops()` 把 `tx_ampdu` 接到 `rtl8822cu_raw_tx_ampdu()`。
+
+硬件缺口：libc0607 的 `monitor_tx_ampdu` 目前返回 `RTW_ENOSYS`（vendor raw
+injection 路径没有现成 A-MPDU 描述符路径），`awdl_tx_flush()` 会自动回退到
+单帧发送；真机需要把 vendor USB TX 槽位/URB 在途深度加大并接 HW 聚合或 raw
+A-MPDU，详见 `docs/07-performance.md`。
+
+## 完整流程（BLE → 连接 → 传输）
+
+```
+airdrop_start()
+  └─ BLE advertise AirDrop wake（可同时 scan）
+       └─ 收到对端 wake adv 或 advertise 超时
+            └─ start_awdl()：monitor + ch6/44/149 + MIF + mDNS
+                 └─ 对端出现在 AWDL/mDNS 邻居表（连接阶段）
+                      ├─ 入站：iPhone /Ask + /Upload -> DVZip 解码 -> cpio -> SD
+                      └─ 出站：Web/API -> airdrop_send_file -> /Ask + chunked /Upload
+                           └─ WATCHING 超时 -> stop_awdl -> 重新 BLE advertise
+```
+
+BLE 唤醒在宿主测试中由 `sim_hci_inject_adv()` 注入；真实设备走 RTL8822CU
+BT HCI。AirDrop 的“连接”是 BLE 唤醒后 AWDL 链路 + mDNS/HTTP(S) 连接，
+不是 BLE GATT 数据传输。
+
+## 双向传输与 Web 端
+
+- 入站：`opendrop_handle_http()` 支持 `/Discover`、`/Ask`、`/Upload`，
+  `/Upload` 自动识别 chunked、gzip、DVZip blocks 与原始 cpio。
+- 出站：`opendrop_client_send_file()` 构造 Ask binary plist、cpio odc、
+  DVZip(zlib) 并发送 chunked `/Upload`；传输层由
+  `struct opendrop_transport_ops` 注入。
+- Web：`components/webui` 提供 `GET /`、`GET /api/peers`、
+  `POST /api/send`；`apps/airdropd` 默认监听 `:8080`，PC 浏览器上传文件后
+  调用 `airdrop_send_file()` 转给选中的 iPhone。
+- 平台传输：`platform_airdrop_transport()` 目前返回 NULL；板上需用 Melis
+  SDK 自带的 mbedTLS 实现 TCP+TLS（AirDrop 默认 8771），并配置证书/身份。
+  没有 TLS 时仅能用于宿主 loopback/明文模拟，不能直接和 iPhone 通信。
+
 ## 当前实现边界
 
-- 宿主侧已验证：MIF/data frame、window/channel sequence、election/peer、
-  mDNS PTR/SRV/TXT/A、`/Discover` bplist、`/Ask`、`/Upload` cpio odc/newc、
-  流式落盘、Block Ack/A-MPDU、BLE wake 周期。
-- 未上板：真实 802.11 raw TX/RX、RTL8822CU BT USB 端点、BT 固件
-  `RTBTCore` section 解析。
-- TLS 尚未实现；当前 HTTP 处理是应用层明文接口，便于先用宿主工具验证
-  bplist/cpio 逻辑。Apple 的 TLS 身份/证书策略仍在 P4 待办。
+- 宿主侧已验证：AWDL/MIF/window/election、mDNS、HTTP 入站/出站、cpio/DVZip、
+  BLE wake 早启动、Block Ack/A-MPDU/A-MSDU 逻辑、Web 页面/API/服务端、
+  RTL8822CU BT HCI 与 `RTBTCore` 固件解析。
+- 未上板：真实 802.11 raw TX/RX、vendor USB TX 聚合/ring 深度、
+  RTL8822CU BT USB 端点、mbedTLS transport、Apple 身份/证书。
+- 当前 HTTP 宿主测试是明文模拟；TLS 传输由平台 `transport` 接口补齐。
 
 ## 后续顺序
 
 1. 真机验证 RTL8822CU Wi-Fi raw TX + BLE HCI；
-2. 验证 `rtl8822cu_vendor_libc0607_bind()` 的 monitor/channel/TSF/TX 注入；
+2. 验证 `rtl8822cu_vendor_libc0607_bind()` 的 monitor/channel/TSF/TX 注入与
+   TX 环深度/聚合；
 3. 补 TLS + Apple 身份策略；
 4. Apple 归档元数据/预览解析；
 5. 反向发送（可选）。

@@ -15,6 +15,9 @@ struct sim_radio {
     uint8_t last_tx[512];
     uint32_t last_len;
     int tx_count;
+    uint8_t last_ampdu[8192];
+    uint32_t last_ampdu_len;
+    int ampdu_count;
     int channel_switches;
 };
 

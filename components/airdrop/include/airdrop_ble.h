@@ -33,6 +33,7 @@ int airdrop_ble_poll(void);
 enum airdrop_ble_phase airdrop_ble_phase(void);
 bool airdrop_ble_is_ready(void);
 size_t airdrop_ble_wake_adv(uint8_t out[AIRDROP_BLE_WAKE_LEN]);
+bool airdrop_ble_last_wake(uint8_t peer[6]);
 
 #ifdef __cplusplus
 }

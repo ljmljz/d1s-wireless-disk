@@ -343,14 +343,18 @@ bool awdl_frame_parse(const uint8_t *frame, size_t len,
     memset(info, 0, sizeof(*info));
 
     if ((frame[0] & 0x0c) == 0x08) {
-        if (len < 32)
+        bool qos = (frame[0] & 0x80) != 0;
+        size_t hdr = qos ? 26 : 24;
+        if (len < hdr + 8)
             return false;
         memcpy(info->dst, &frame[4], 6);
         memcpy(info->src, &frame[10], 6);
         memcpy(info->bssid, &frame[16], 6);
         info->is_data = true;
-        info->payload = &frame[32];
-        info->payload_len = (uint32_t)(len - 32);
+        info->is_qos = qos;
+        info->seq = (uint16_t)((get16le(&frame[22]) >> 4) & 0x0fff);
+        info->payload = &frame[hdr + 8];
+        info->payload_len = (uint32_t)(len - hdr - 8);
         return true;
     }
 

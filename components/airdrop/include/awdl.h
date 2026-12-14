@@ -30,6 +30,18 @@ struct awdl_radio_ops {
     int (*tx_frame)(const void *frame, uint32_t len);
     int (*set_monitor)(bool enable);
     int (*set_filter)(const uint8_t *bssid);
+    int (*tx_ampdu)(const void *ampdu, uint32_t len);
+};
+
+struct awdl_tx_stats {
+    uint32_t data_frames;
+    uint32_t ampdu_frames;
+    uint32_t ampdu_submitted;
+    uint32_t addba_requests;
+    uint32_t addba_active;
+    uint32_t fallback_frames;
+    uint32_t rx_ampdu;
+    uint32_t rx_reordered;
 };
 
 struct awdl_peer_ops {
@@ -51,6 +63,9 @@ bool awdl_is_synced(void);
 awdl_channel_t awdl_current_channel(void);
 uint16_t awdl_current_channel_mask(void);
 uint64_t awdl_tsf_us(void);
+int awdl_send_data(const uint8_t dst[6], const void *payload, uint32_t len);
+int awdl_on_rx_ampdu(const void *ampdu, uint32_t len, int8_t rssi);
+void awdl_get_tx_stats(struct awdl_tx_stats *out);
 
 #ifdef __cplusplus
 }

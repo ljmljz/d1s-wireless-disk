@@ -36,7 +36,7 @@ Melis-side files:
 - `port/rtl8822cu_os.h` — bus/OS/netdev/raw-radio abstractions
 - `port/rtl8822cu_usb.c` — USB register/bulk access, power, firmware
 - `port/rtl8822cu_awdl.c` — monitor/channel/TSF/injection hooks for AWDL,
-  plus `rtl8822cu_awdl_radio_ops()` (6/44/149)
+  plus `rtl8822cu_awdl_radio_ops()` (6/44/149), including `tx_ampdu`
 - `port/rtl8822cu_vendor_awdl.c` — freq/bw/flags → vendor raw hook bridge
 - `port/rtl8822cu_vendor_libc0607.c` — libc0607 monitor/injection glue
   (guarded by `RTL8822CU_VENDOR_PORT`, built with the vendor tree)
@@ -86,3 +86,6 @@ defaults to `rom_version=3`; confirm with HCI `0xfc6d` on real hardware.
 6. TX injection + RX capture at 6/44/149 (AWDL Go/No-Go).
 7. BT interface: HCI reset / BD_ADDR / BLE advertise + scan.
 8. `airdrop_ble` WAKING/WATCHING cycle with real wake advertisements.
+9. TX throughput: enlarge vendor USB TX in-flight slots/URB depth and connect
+   HW aggregation or raw A-MPDU (see `docs/07-performance.md`); host BA/A-MPDU
+   logic is already in `components/airdrop/src/awdl_ba.c`.

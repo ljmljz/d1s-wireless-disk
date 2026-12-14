@@ -116,9 +116,12 @@ make -C tests && ./tests/test_airdrop
 - [x] LCPI-PC-F133 原理图、F133/D1s 手册、AWDL/AirDrop 论文
 - [x] RTL8822CU vendor driver 候选（thales / libc0607）+ USB 适配层骨架
 - [x] 板级改为 USB1 Wi-Fi + SDC0 SD 卡 + 禁用 SDC1
-- [x] AirDrop 组件接口与宿主机冒烟测试（AWDL/mDNS/HTTP/cpio/storage/BA）
-- [x] BLE wake 广播 + WAKING/WATCHING 周期 + BT-first 流程（宿主侧）
+- [x] AirDrop 组件接口与宿主机测试（AWDL/mDNS/HTTP/cpio/storage/BA/WebUI）
+- [x] BLE wake 广播 + WAKING/WATCHING + 早启动 AWDL + BT-first 流程（宿主侧）
 - [x] RTL8822CU BT USB-HCI transport + `RTBTCore` 解析 + `0xfc20` 固件下载（未上板）
+- [x] 双向文件传输：入站 `/Upload` DVZip/cpio + 出站 `/Ask`/`/Upload` 发送端（宿主侧）
+- [x] PC Web 端 `:8080`（设备列表 + 上传发送到 iPhone，宿主测试通过）
+- [x] Host AWDL Block Ack/A-MPDU 聚合（vendor 硬件聚合待接）
 - [ ] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口）
 - [ ] SD 卡挂载与文件系统
 - [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）
