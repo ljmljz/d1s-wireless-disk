@@ -1,0 +1,28 @@
+CC ?= cc
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror -g \
+    -I../components/airdrop/include \
+    -I../components/storage/include \
+    -I../components/wifi/include \
+    -I../components/ui/include \
+    -I../apps/airdropd/src
+
+SRC := test_airdrop.c \
+    ../components/airdrop/src/airdrop.c \
+    ../components/airdrop/src/awdl.c \
+    ../components/airdrop/src/opendrop.c \
+    ../components/airdrop/src/airdrop_mdns.c \
+    ../components/airdrop/src/airdrop_crypto.c \
+    ../components/storage/src/storage.c \
+    ../components/wifi/src/wifi_mgmt.c \
+    ../components/ui/src/ui.c
+
+HDRS := $(wildcard ../components/*/include/*.h) ../apps/airdropd/src/platform.h
+
+.PHONY: all clean
+all: test_airdrop
+
+test_airdrop: $(SRC) $(HDRS)
+	$(CC) $(CFLAGS) -o $@ $(SRC)
+
+clean:
+	rm -f test_airdrop

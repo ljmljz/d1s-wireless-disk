@@ -1,0 +1,93 @@
+# TODO / 进度
+
+> 最后更新：2026-12-14 · 阶段：**P0 完成；P2/P3 硬件 bring-up**
+
+图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
+
+## P0 · 环境与骨架（已完成）
+
+- [x] 目录结构（`docs/ board/ components/ apps/ drivers/ scripts/ configs/ reference/ tests/`）
+- [x] 顶层 `Makefile` / `env.sh` / `scripts/*`
+- [x] 文档：总览 / 硬件 / SDK / 驱动 / AirDrop / bring-up / 性能
+- [x] `.gitignore`（SDK、工具链、vendor driver、参考代码、产物不入库）
+- [x] Melis 4.0 SDK（`sdk/d1s-melis`，commit `b289fdae`）
+- [x] RISC-V 工具链（T-HEAD GCC 8.4.0）
+- [x] `d1s-nezha` 基线镜像编译 + 打包通过
+- [x] `d1s-wireless-disk` 独立工程生成 + 编译 + 打包通过
+- [x] 宿主机协议冒烟测试 `make -C tests && ./tests/test_airdrop`
+- [x] AirDrop/AWDL 组件接口骨架与单测
+- [x] 资料归档：F133/D1s 手册、LCPI-PC-F133 原理图、AWDL 论文
+- [x] 参考实现：owl / opendrop / esp32drop / esp-owl / **nekodrop**
+
+## P1 · LCPI-PC-F133 基线
+
+- [ ] 烧录 `out/d1s-wireless-disk/melis_d1s-wireless-disk_uart0_8Mnor.img`
+- [ ] 串口（UART0）出现 Melis 启动日志
+- [ ] 时钟 / DRAM（64MB）/ SPI NOR 正常
+- [ ] 进入 shell，基础命令可用
+- [ ] 确认 SPI NOR 分区与文件系统
+
+## P2 · 存储、USB 与板级（进行中）
+
+- [x] 独立工程 `projects/d1s-wireless-disk`（不改 `d1s-nezha`）
+- [x] SDC0/TF 座配置为可移除 SD 卡（4-bit，PF6 检测）
+- [x] SDC1 禁用（板载 TL8189，PG0..PG5 不复用）
+- [x] USB1 Host 保持启用（RTL8822CU）
+- [x] 新配置重新编译/打包验证
+- [ ] SD 卡识别、分区、FAT32/exFAT 挂载
+- [ ] SD 卡读写与热插拔测试
+- [ ] USB1 供电与枚举（先 U 盘验证）
+- [ ] 插入 RTL8822CU，读取 VID:PID
+- [ ] 确认 USB 2.0/3.0 枚举速度
+
+## P3 · RTL8822CU vendor driver 移植
+
+- [x] 选定 vendor 基线：`thales-dis-dr/rtl8822CU` v5.15.8.7
+- [x] 注入参考：`libc0607/rtl88x2cu-20230728`
+- [x] USB 适配层骨架（`drivers/rtl8822cu/port/`）
+- [ ] 剥离 Linux 依赖（`usb_*`、`sk_buff`、workqueue、cfg80211）→ Melis
+- [ ] 固件下载、FW ready、EFUSE MAC
+- [ ] STA 扫描 / 连接 / 上网
+- [ ] **AWDL 能力验证（Go/No-Go）**
+  - [ ] monitor 模式
+  - [ ] raw 802.11 TX + TX injection
+  - [ ] 信道切换（6/44/149）
+  - [ ] TSF 时间戳
+- [ ] 若 No-Go：USB MT7612U / 继续补 injection / 桥接方案
+
+## P4 · AirDrop 协议栈
+
+- [ ] AWDL election / sync / channel / peer table 状态机
+- [ ] mDNS `_airdrop._tcp` 发布与发现
+- [ ] HTTPS + TLS（Apple 身份/证书策略）
+- [ ] `POST /Discover`、`/Ask`、`/Upload`
+- [ ] Apple 归档解析与流式写入 SD 卡
+- [ ] `components/storage` / `components/ui` 联动
+- [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
+
+## P5 · 产品化
+
+- [ ] 开机自启、看门狗、异常恢复
+- [ ] 传输进度 UI（LED / 屏）
+- [ ] 吞吐 / 功耗 / 发热
+- [ ] OTA / 恢复模式
+- [ ] iOS / macOS 兼容矩阵
+
+## 风险登记
+
+| # | 风险 | 影响 | 缓解 |
+|---|------|------|------|
+| R1 | Melis USB Host 无 Wi-Fi 框架 | 8822CU 驱动移植量大 | 先 U 盘验证 HCD；按 URB 层适配 |
+| R2 | 8822CU 以 USB3 枚举但 Melis 仅支持 USB2 | 速度下降或枚举失败 | 强制 USB2 / 换口/线 |
+| R3 | vendor 驱动注入不稳定 | AWDL 无法实现 | 参考 libc0607 补丁；换 MT7612U |
+| R4 | SD 卡文件系统（exFAT）缺失 | 大文件无法落盘 | 先 FAT32（4GB 分段） |
+| R5 | USB1 VBUS 供电不足 | 模块复位/掉线 | 外供电 Hub / 确认原理图 |
+| R6 | 64MB DDR / 无 MMU | TLS/归档内存紧 | 流式处理、裁剪 mbedTLS |
+| R7 | Apple 身份/证书（contacts-only） | 只能 Everyone | 文档说明 |
+| R8 | GPL 许可 | 发布义务 | 保留头文件，评估闭源策略 |
+
+## 备注
+
+- 每次推进后更新本文件与 README「当前状态」。
+- 命令入口统一 `source env.sh`。
+- 构建日志：`out/build-*.log`、`out/pack-*.log`。

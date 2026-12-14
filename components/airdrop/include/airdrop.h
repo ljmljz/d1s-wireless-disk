@@ -1,0 +1,45 @@
+#ifndef AIRDROP_H
+#define AIRDROP_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    AIRDROP_STATE_IDLE = 0,
+    AIRDROP_STATE_STARTING,
+    AIRDROP_STATE_ADVERTISING,
+    AIRDROP_STATE_RECEIVING,
+    AIRDROP_STATE_ERROR,
+} airdrop_state_t;
+
+struct airdrop_config {
+    const char *device_name;
+    const char *save_dir;
+    uint32_t max_file_mb;
+    bool allow_everyone;
+    bool enable_send;
+};
+
+struct airdrop_stats {
+    uint32_t peers_seen;
+    uint32_t transfers_ok;
+    uint32_t transfers_failed;
+    uint64_t bytes_received;
+};
+
+int airdrop_init(const struct airdrop_config *cfg);
+int airdrop_start(void);
+int airdrop_stop(void);
+int airdrop_poll(void);
+airdrop_state_t airdrop_state(void);
+void airdrop_get_stats(struct airdrop_stats *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

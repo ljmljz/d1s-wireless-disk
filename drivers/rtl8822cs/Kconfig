@@ -1,0 +1,15 @@
+config RTL8822CS
+    bool "Realtek RTL8822CS SDIO Wi-Fi"
+    depends on ARCH_SUN20IW1P1
+    default n
+    help
+        Port of the Realtek RTL8822CS SDIO vendor driver for Melis.
+        Requires the port layer under drivers/rtl8822cs/port.
+
+config RTL8822CS_RAW_MONITOR
+    bool "RTL8822CS raw monitor / frame injection (AWDL)"
+    depends on RTL8822CS
+    default n
+    help
+        Experimental raw monitor and 802.11 frame injection path needed by
+        AWDL/AirDrop. Enable only after hardware bring-up succeeds.

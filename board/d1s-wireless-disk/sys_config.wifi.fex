@@ -1,0 +1,49 @@
+; ============================================================
+; LCPI-PC-F133
+;   RTL8822CU  -> USB1 HOST (external USB Wi-Fi module)
+;   SD card    -> SDC0 / TF socket (storage)
+;   TL8189     -> SDC1 (on-board Wi-Fi, DISABLED)
+; ============================================================
+; SDC0 pins: PF0..PF5, card detect PF6.
+; SDC1 pins: PG0..PG5 (left un-muxed / disabled).
+;
+; Keep this in sync with scripts/new-board.sh. Verify against the
+; LCPI-PC-F133 schematic before flashing.
+
+[sdcard_global]
+used_card_no    = 0x01
+internal_card   = 0x00
+
+[sdc0]
+sdc0_used             = 1
+bus-width             = 4
+sdc0_d1               = port:PF00<2><1><1><default>
+sdc0_d0               = port:PF01<2><1><1><default>
+sdc0_clk              = port:PF02<2><1><1><default>
+sdc0_cmd              = port:PF03<2><1><1><default>
+sdc0_d3               = port:PF04<2><1><1><default>
+sdc0_d2               = port:PF05<2><1><1><default>
+;card-pwr-gpios       = port:PL08<1><1><2><default>
+;max-frequency        = 50000000
+
+[sdc0det_para]
+detect_pin            = port:PF6<0><1><1><default>
+
+; on-board TL8189FQB2 on SDC1: disabled.
+; Leave the controller off and do not mux PG0..PG5 to SDC1.
+[sdc1]
+;sdc1_used            = 1
+;bus-width            = 4
+;sdc1_clk             = port:PG00<2><1><1><default>
+;sdc1_cmd             = port:PG01<2><1><1><default>
+;sdc1_d0              = port:PG02<2><1><1><default>
+;sdc1_d1              = port:PG03<2><1><1><default>
+;sdc1_d2              = port:PG04<2><1><1><default>
+;sdc1_d3              = port:PG05<2><1><1><default>
+
+[usbc1]
+; USB1 = Type-C HOST, used by the RTL8822CU module.
+usb_used              = 1
+usb_port_type         = 1
+usb_drv_vbus_gpio     = port:PB03<1><0><default><0>
+usb_drv_vbus_type     = 1

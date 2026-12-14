@@ -1,0 +1,44 @@
+# ==== SDK / toolchain (fetched, never committed) ====
+/sdk/*
+!/sdk/.gitkeep
+/toolchain/*
+!/toolchain/.gitkeep
+/prebuilt/*
+!/prebuilt/.gitkeep
+
+# ==== vendor drivers (fetched) ====
+/drivers/rtl8822cs/vendor/*
+!/drivers/rtl8822cs/vendor/.gitkeep
+/drivers/rtl8822cu/vendor/*
+!/drivers/rtl8822cu/vendor/.gitkeep
+
+# ==== third-party reference downloads ====
+/third_party/owl/
+/third_party/opendrop/
+/third_party/esp32drop/
+/third_party/esp-owl/
+/third_party/nekodrop/
+
+# ==== build output ====
+/out/*
+!/out/.gitkeep
+/tests/test_airdrop
+build/
+*.o
+*.a
+*.so
+*.elf
+*.bin
+*.img
+*.map
+
+# ==== editor / os ====
+.vscode/
+.idea/
+*~
+.DS_Store
+
+# ==== reference PDFs (kept locally, not committed) ====
+/reference/**/*.pdf
+/drivers/rtl8822cu/vendor/thales/
+/drivers/rtl8822cu/vendor/libc0607/

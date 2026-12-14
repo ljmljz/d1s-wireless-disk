@@ -1,0 +1,16 @@
+config RTL8822CU
+    bool "Realtek RTL8822CU USB Wi-Fi (vendor driver)"
+    depends on ARCH_SUN20IW1P1
+    default y
+    help
+        Port of the Realtek RTL8822CU USB vendor driver to Melis.
+        Reference sources live in drivers/rtl8822cu/vendor/.
+
+config RTL8822CU_RAW_MONITOR
+    bool "RTL8822CU raw monitor / frame injection (AWDL)"
+    depends on RTL8822CU
+    default n
+    help
+        Enable the monitor-mode and 802.11 frame injection path required by
+        AWDL/AirDrop. The libc0607 vendor tree carries the injection patch;
+        validate on hardware before enabling by default.
