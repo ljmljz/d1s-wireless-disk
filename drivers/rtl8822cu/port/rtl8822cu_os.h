@@ -98,6 +98,49 @@ struct rtw_raw_backend {
                           uint32_t flags);
 };
 
+/* rtw_raw_backend tx_frame/tx_ampdu flags. */
+#define RTW_RAW_TX_BW_MASK    0x03u
+#define RTW_RAW_TX_BW_20      0x00u
+#define RTW_RAW_TX_BW_40      0x01u
+#define RTW_RAW_TX_BW_80      0x02u
+#define RTW_RAW_TX_SGI        (1u << 2)
+#define RTW_RAW_TX_LDPC       (1u << 3)
+#define RTW_RAW_TX_STBC_SHIFT 4
+#define RTW_RAW_TX_STBC_MASK  0x03u
+#define RTW_RAW_TX_RETRY      (1u << 6)
+#define RTW_RAW_TX_RATE_SHIFT 8
+#define RTW_RAW_TX_RATE_MASK  0xffu
+
+/* Parameters passed to the vendor monitor/injection path.  bw uses the
+ * vendor CHANNEL_WIDTH_* numbering (0=20, 1=40, 2=80 MHz); rate 0 means
+ * "vendor default". */
+struct rtl8822cu_vendor_tx_params {
+    uint8_t rate;
+    uint8_t bw;
+    uint8_t sgi;
+    uint8_t ldpc;
+    uint8_t stbc;
+    uint8_t retry;
+};
+
+/* Hooks implemented by the libc0607 vendor driver glue. */
+struct rtl8822cu_vendor_raw_ops {
+    rtw_err_t (*set_monitor)(void *adapter, bool on);
+    rtw_err_t (*set_channel)(void *adapter, uint8_t channel, uint8_t offset,
+                             uint8_t bw);
+    rtw_err_t (*get_tsf)(void *adapter, uint64_t *tsf_us);
+    rtw_err_t (*monitor_tx)(void *adapter, const void *frame, uint32_t len,
+                            const struct rtl8822cu_vendor_tx_params *params);
+    rtw_err_t (*monitor_tx_ampdu)(
+        void *adapter, const void *ampdu, uint32_t len,
+        const struct rtl8822cu_vendor_tx_params *params);
+};
+
+rtw_err_t rtl8822cu_vendor_raw_bind(void *adapter,
+                                    const struct rtl8822cu_vendor_raw_ops *ops);
+void rtl8822cu_vendor_raw_unbind(void);
+rtw_err_t rtl8822cu_vendor_libc0607_bind(void *adapter);
+
 struct rtw_bus {
     struct rtw_usb_dev usb;
     const struct rtw_usb_ops *usb_ops;
@@ -115,6 +158,7 @@ rtw_err_t rtl8822cu_fw_ready(void);
 rtw_err_t rtl8822cu_raw_bind(const struct rtw_raw_backend *backend);
 void rtl8822cu_raw_unbind(void);
 rtw_err_t rtl8822cu_raw_tx_ampdu(const void *ampdu, uint32_t len, uint32_t flags);
+const struct rtw_raw_ops *rtl8822cu_raw_ops_get(void);
 
 #ifdef __cplusplus
 }

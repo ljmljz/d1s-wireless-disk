@@ -63,3 +63,8 @@ const struct rtw_raw_ops rtl8822cu_raw_ops = {
     .get_tsf     = raw_get_tsf,
     .tx_frame    = raw_tx_frame,
 };
+
+const struct rtw_raw_ops *rtl8822cu_raw_ops_get(void)
+{
+    return &rtl8822cu_raw_ops;
+}

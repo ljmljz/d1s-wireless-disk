@@ -50,7 +50,8 @@
 - [ ] 固件下载、FW ready、EFUSE MAC
 - [ ] STA 扫描 / 连接 / 上网
 - [x] raw backend 接口 `rtl8822cu_raw_bind()/tx_ampdu()` 骨架
-- [ ] 把 libc0607 injection 接到 raw backend
+- [x] vendor raw hook 桥接：freq/width/flags → vendor 参数（宿主测试）
+- [~] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
   - [ ] raw 802.11 TX + TX injection
@@ -80,7 +81,7 @@
 - [x] cpio odc/newc 解析 + 流式写入 storage
 - [x] Block Ack / A-MPDU pack/unpack + CRC8
 - [x] SHA-256 / 随机数
-- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（11 组）
+- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（12 组）
 - [ ] HTTPS + TLS（Apple 身份/证书策略）
 - [ ] Apple 归档元数据/预览解析
 - [ ] `components/storage` / `components/ui` 真机联动

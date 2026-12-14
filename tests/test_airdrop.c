@@ -648,6 +648,134 @@ static void test_rtl8822cu_bt(void)
     assert(memcmp(&fake.frags[1][5], big + 40 + 252, 48) == 0);
 }
 
+
+struct fake_vendor_raw {
+    struct rtl8822cu_vendor_raw_ops ops;
+    bool monitor_on;
+    uint8_t channel;
+    uint8_t offset;
+    uint8_t bw;
+    uint64_t tsf;
+    int tx_calls;
+    int ampdu_calls;
+    rtw_err_t ampdu_rc;
+    uint8_t tx_frame[64];
+    uint32_t tx_len;
+    struct rtl8822cu_vendor_tx_params tx_params;
+};
+
+static rtw_err_t fv_set_monitor(void *adapter, bool on)
+{
+    struct fake_vendor_raw *f = adapter;
+    f->monitor_on = on;
+    return RTW_OK;
+}
+
+static rtw_err_t fv_set_channel(void *adapter, uint8_t channel, uint8_t offset,
+                                uint8_t bw)
+{
+    struct fake_vendor_raw *f = adapter;
+    f->channel = channel;
+    f->offset = offset;
+    f->bw = bw;
+    return RTW_OK;
+}
+
+static rtw_err_t fv_get_tsf(void *adapter, uint64_t *tsf_us)
+{
+    struct fake_vendor_raw *f = adapter;
+    *tsf_us = f->tsf;
+    return RTW_OK;
+}
+
+static rtw_err_t fv_tx(void *adapter, const void *frame, uint32_t len,
+                       const struct rtl8822cu_vendor_tx_params *p)
+{
+    struct fake_vendor_raw *f = adapter;
+    f->tx_calls++;
+    f->tx_len = len;
+    if (len <= sizeof(f->tx_frame))
+        memcpy(f->tx_frame, frame, len);
+    f->tx_params = *p;
+    return RTW_OK;
+}
+
+static rtw_err_t fv_tx_ampdu(void *adapter, const void *frame, uint32_t len,
+                             const struct rtl8822cu_vendor_tx_params *p)
+{
+    struct fake_vendor_raw *f = adapter;
+    f->ampdu_calls++;
+    (void)frame;
+    (void)len;
+    (void)p;
+    return f->ampdu_rc;
+}
+
+static void test_vendor_raw_bridge(void)
+{
+    struct fake_vendor_raw fv;
+    memset(&fv, 0, sizeof(fv));
+    fv.tsf = 0x123456789ULL;
+    fv.ampdu_rc = RTW_ENOSYS;
+    fv.ops.set_monitor = fv_set_monitor;
+    fv.ops.set_channel = fv_set_channel;
+    fv.ops.get_tsf = fv_get_tsf;
+    fv.ops.monitor_tx = fv_tx;
+    fv.ops.monitor_tx_ampdu = fv_tx_ampdu;
+
+    assert(rtl8822cu_vendor_raw_bind(&fv, &fv.ops) == RTW_OK);
+    const struct rtw_raw_ops *raw = rtl8822cu_raw_ops_get();
+
+    assert(raw->set_monitor(NULL, true) == RTW_OK);
+    assert(fv.monitor_on);
+    assert(raw->set_monitor(NULL, false) == RTW_OK);
+    assert(!fv.monitor_on);
+
+    assert(raw->set_channel(NULL, 5180, 80) == RTW_OK);
+    assert(fv.channel == 36 && fv.bw == 2 && fv.offset == 0);
+    assert(raw->set_channel(NULL, 2437, 20) == RTW_OK);
+    assert(fv.channel == 6 && fv.bw == 0);
+    assert(raw->set_channel(NULL, 2484, 40) == RTW_OK);
+    assert(fv.channel == 14 && fv.bw == 1);
+    assert(raw->set_channel(NULL, 2437, 30) == RTW_EINVAL);
+    assert(raw->set_channel(NULL, 1000, 20) == RTW_EINVAL);
+
+    uint64_t tsf = 0;
+    assert(raw->get_tsf(NULL, &tsf) == RTW_OK);
+    assert(tsf == fv.tsf);
+
+    uint8_t frame[4] = { 0x80, 0x00, 0x00, 0x00 };
+    uint32_t flags = RTW_RAW_TX_BW_40 | RTW_RAW_TX_SGI | RTW_RAW_TX_LDPC |
+                     (2u << RTW_RAW_TX_STBC_SHIFT) | RTW_RAW_TX_RETRY |
+                     (0x1du << RTW_RAW_TX_RATE_SHIFT);
+    assert(raw->tx_frame(NULL, frame, sizeof(frame), flags) == RTW_OK);
+    assert(fv.tx_calls == 1 && fv.tx_len == 4);
+    assert(memcmp(fv.tx_frame, frame, 4) == 0);
+    assert(fv.tx_params.rate == 0x1d && fv.tx_params.bw == 1);
+    assert(fv.tx_params.sgi == 1 && fv.tx_params.ldpc == 1);
+    assert(fv.tx_params.stbc == 2 && fv.tx_params.retry == 1);
+
+    assert(raw->tx_frame(NULL, frame, sizeof(frame),
+                         RTW_RAW_TX_BW_MASK) == RTW_EINVAL);
+    assert(raw->tx_frame(NULL, NULL, 0, 0) == RTW_EINVAL);
+
+    assert(rtl8822cu_raw_tx_ampdu(frame, sizeof(frame), flags) == RTW_ENOSYS);
+    assert(fv.ampdu_calls == 1);
+    fv.ampdu_rc = RTW_OK;
+    assert(rtl8822cu_raw_tx_ampdu(frame, sizeof(frame), flags) == RTW_OK);
+    assert(fv.ampdu_calls == 2);
+
+    rtl8822cu_vendor_raw_unbind();
+    assert(raw->set_monitor(NULL, true) == RTW_ENOSYS);
+    assert(raw->tx_frame(NULL, frame, sizeof(frame), 0) == RTW_ENOSYS);
+    assert(rtl8822cu_raw_tx_ampdu(frame, sizeof(frame), flags) == RTW_ENOSYS);
+
+    struct rtl8822cu_vendor_raw_ops bad;
+    memset(&bad, 0, sizeof(bad));
+    assert(rtl8822cu_vendor_raw_bind(&fv, &bad) == RTW_EINVAL);
+    assert(rtl8822cu_vendor_raw_bind(NULL, &fv.ops) == RTW_EINVAL);
+}
+
 int main(void)
 {
     test_storage_and_crypto();
@@ -659,6 +787,7 @@ int main(void)
     test_ba_ampdu();
     test_bt_ble();
     test_rtl8822cu_bt();
+    test_vendor_raw_bridge();
     test_airdrop_bt_cycle();
     test_airdrop_lifecycle();
     puts("airdrop host tests: ok");

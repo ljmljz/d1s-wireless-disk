@@ -36,6 +36,9 @@ Melis-side files:
 - `port/rtl8822cu_os.h` — bus/OS/netdev/raw-radio abstractions
 - `port/rtl8822cu_usb.c` — USB register/bulk access, power, firmware
 - `port/rtl8822cu_awdl.c` — monitor/channel/TSF/injection hooks for AWDL
+- `port/rtl8822cu_vendor_awdl.c` — freq/bw/flags → vendor raw hook bridge
+- `port/rtl8822cu_vendor_libc0607.c` — libc0607 monitor/injection glue
+  (guarded by `RTL8822CU_VENDOR_PORT`, built with the vendor tree)
 - `bt/rtl8822cu_bt.c` — BT USB-HCI transport + `0xfc20` firmware download
 
 ## Bluetooth
@@ -77,7 +80,8 @@ defaults to `rom_version=3`; confirm with HCI `0xfc6d` on real hardware.
 2. EFUSE/MAC read via control/bulk.
 3. Firmware download, FW ready.
 4. STA scan/connect (proves the port works).
-5. `set_monitor(1)` + channel switch.
+5. `set_monitor(1)` + channel switch (`rtl8822cu_vendor_raw_bind` and
+   `rtl8822cu_vendor_libc0607_bind`).
 6. TX injection + RX capture at 6/44/149 (AWDL Go/No-Go).
 7. BT interface: HCI reset / BD_ADDR / BLE advertise + scan.
 8. `airdrop_ble` WAKING/WATCHING cycle with real wake advertisements.

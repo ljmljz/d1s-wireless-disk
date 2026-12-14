@@ -21,6 +21,8 @@ SRC := test_airdrop.c sim_radio.c sim_hci.c \
     ../components/bluetooth/src/bt_hci.c \
     ../components/bluetooth/src/bt_ble.c \
     ../drivers/rtl8822cu/bt/rtl8822cu_bt.c \
+    ../drivers/rtl8822cu/port/rtl8822cu_awdl.c \
+    ../drivers/rtl8822cu/port/rtl8822cu_vendor_awdl.c \
     ../components/storage/src/storage.c \
     ../components/wifi/src/wifi_mgmt.c \
     ../components/ui/src/ui.c

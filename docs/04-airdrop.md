@@ -131,7 +131,7 @@ BLE wake advertisement 为 24 字节 Apple 广播：
 ## 后续顺序
 
 1. 真机验证 RTL8822CU Wi-Fi raw TX + BLE HCI；
-2. 把 `rtw_raw_backend` 接到 libc0607 的 TX injection；
+2. 验证 `rtl8822cu_vendor_libc0607_bind()` 的 monitor/channel/TSF/TX 注入；
 3. 补 TLS + Apple 身份策略；
 4. Apple 归档元数据/预览解析；
 5. 反向发送（可选）。
