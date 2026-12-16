@@ -49,3 +49,7 @@ build/
 /drivers/rtl8822cu/firmware/*.bin
 /drivers/rtl8822cu/firmware/LICENCE.*
 /drivers/rtl8822cu/firmware/*.tmp
+
+# ==== local AirDrop identity key ====
+/sdk/d1s-melis/projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_key.pem
+/scripts/__pycache__/
