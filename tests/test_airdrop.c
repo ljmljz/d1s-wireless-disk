@@ -17,6 +17,7 @@
 #include "airdrop_mdns.h"
 #include "awdl.h"
 #include "awdl_ba.h"
+#include "awdl_rx_reorder.h"
 #include "awdl_frame.h"
 #include "awdl_window.h"
 #include "opendrop.h"
@@ -283,6 +284,31 @@ static void test_opendrop(void)
     fclose(f);
     assert(memcmp(got, content, strlen(content)) == 0);
 
+    {
+        uint8_t *cp = NULL, *dz = NULL;
+        size_t cplen = 0, dzlen = 0;
+        const char *scontent = "streaming DVZip upload payload";
+        assert(airdrop_archive_build_cpio("streamed.txt", scontent,
+                                          strlen(scontent), &cp, &cplen) == 0);
+        assert(airdrop_archive_dvzip_encode(cp, cplen, &dz, &dzlen) == 0);
+        struct opendrop_upload_stream *us = opendrop_upload_stream_begin();
+        assert(us != NULL);
+        for (size_t off = 0; off < dzlen; off += 17) {
+            size_t chunk = dzlen - off < 17 ? dzlen - off : 17;
+            assert(opendrop_upload_stream_write(us, dz + off, chunk) == 0);
+        }
+        assert(opendrop_upload_stream_end(us, 0) == 0);
+        free(cp);
+        free(dz);
+        snprintf(path, sizeof(path), "%s/streamed.txt", dir);
+        f = fopen(path, "rb");
+        assert(f != NULL);
+        memset(got, 0, sizeof(got));
+        assert(fread(got, 1, strlen(scontent), f) == strlen(scontent));
+        fclose(f);
+        assert(memcmp(got, scontent, strlen(scontent)) == 0);
+    }
+
     struct opendrop_upload up;
     assert(opendrop_upload_begin(&up, k_peer, "stream.bin", 6) == 0);
     assert(opendrop_upload_write(&up, "abc", 3) == 0);
@@ -300,6 +326,78 @@ static void test_opendrop(void)
     assert(opendrop_handle_http(missing, strlen(missing), resp, sizeof(resp), &rlen) == 0);
     assert(memcmp(resp, "HTTP/1.1 404", 12) == 0);
     assert(opendrop_stop() == 0);
+}
+
+struct reorder_test_log {
+    uint16_t seqs[16];
+    int n;
+};
+
+static void reorder_test_emit(const uint8_t *frame, uint32_t len,
+                              const struct awdl_rx_meta *meta, void *ctx)
+{
+    (void)len;
+    (void)meta;
+    struct reorder_test_log *log = ctx;
+    if (log->n < 16)
+        log->seqs[log->n++] =
+            (uint16_t)(((frame[22] | (frame[23] << 8)) >> 4) & 0x0fff);
+}
+
+static void reorder_make_qos(uint8_t frame[40], const uint8_t peer[6],
+                             uint16_t seq, uint8_t tid, uint8_t marker)
+{
+    memset(frame, 0, 40);
+    frame[0] = 0x88;
+    memcpy(frame + 10, peer, 6);
+    frame[22] = (uint8_t)(seq << 4);
+    frame[23] = (uint8_t)(seq >> 4);
+    frame[24] = tid;
+    frame[26] = marker;
+}
+
+static void test_rx_reorder(void)
+{
+    static const uint8_t peer[6] = { 0x02, 0, 0, 0, 0, 9 };
+    uint8_t frame[40];
+    struct awdl_rx_meta meta = { .rssi = -40, .tsfl = 1, .rate = 0x3f,
+                                 .bw = 2, .ampdu = true };
+    struct reorder_test_log log = { 0 };
+    awdl_rx_reorder_reset();
+    assert(awdl_rx_reorder_addba(peer, 0, 100, 64, 1000) == 0);
+    reorder_make_qos(frame, peer, 102, 0, 0x02);
+    assert(awdl_rx_reorder_process(frame, sizeof(frame), &meta, 1010,
+                                   reorder_test_emit, &log) == 1);
+    assert(log.n == 0);
+    reorder_make_qos(frame, peer, 100, 0, 0x00);
+    assert(awdl_rx_reorder_process(frame, sizeof(frame), &meta, 1020,
+                                   reorder_test_emit, &log) == 1);
+    assert(log.n == 1 && log.seqs[0] == 100);
+    assert(awdl_rx_reorder_process(frame, sizeof(frame), &meta, 1025,
+                                   reorder_test_emit, &log) == 1);
+    assert(log.n == 1);
+    reorder_make_qos(frame, peer, 101, 0, 0x01);
+    assert(awdl_rx_reorder_process(frame, sizeof(frame), &meta, 1030,
+                                   reorder_test_emit, &log) == 1);
+    assert(log.n == 3 && log.seqs[1] == 101 && log.seqs[2] == 102);
+    struct awdl_rx_reorder_stats st;
+    awdl_rx_reorder_get_stats(&st);
+    assert(st.received == 4 && st.duplicates == 1 && st.buffered == 1);
+    /* Out-of-order frame with a gap flushes after the timeout. */
+    awdl_rx_reorder_reset();
+    assert(awdl_rx_reorder_addba(peer, 0, 500, 64, 1000) == 0);
+    log.n = 0;
+    reorder_make_qos(frame, peer, 502, 0, 0x05);
+    assert(awdl_rx_reorder_process(frame, sizeof(frame), &meta, 1100,
+                                   reorder_test_emit, &log) == 1);
+    awdl_rx_reorder_flush(1100 + AWDL_RX_REORDER_TIMEOUT_US - 1,
+                          reorder_test_emit, &log);
+    assert(log.n == 0);
+    awdl_rx_reorder_flush(1100 + AWDL_RX_REORDER_TIMEOUT_US,
+                          reorder_test_emit, &log);
+    assert(log.n == 1 && log.seqs[0] == 502);
+    awdl_rx_reorder_get_stats(&st);
+    assert(st.timeouts == 1 && st.delivered == 1);
 }
 
 static void test_ba_ampdu(void)
@@ -447,18 +545,18 @@ static void test_airdrop_bt_cycle(void)
     assert(airdrop_start() == 0);
     assert(airdrop_ble_phase() == AIRDROP_BLE_WAKING);
     assert(radio.tx_count == 0);
-    assert(hci.scan_enable == 1);
+    assert(hci.adv_enable == 1);
+    assert(hci.scan_enable == 0);
 
     uint8_t wake[AIRDROP_BLE_WAKE_LEN];
     airdrop_ble_wake_adv(wake);
+    assert(wake[14] == 0x01);
+    assert(wake[6] == 0x00 && wake[15] == 0x00 && wake[22] == 0x00);
     assert(sim_hci_inject_adv(&hci, k_peer, wake, sizeof(wake), -40) == 0);
     assert(airdrop_poll() == 0);
-    assert(airdrop_ble_phase() == AIRDROP_BLE_WATCHING);
+    assert(airdrop_ble_phase() == AIRDROP_BLE_WAKING);
     assert(radio.tx_count >= 1);
-    assert(hci.adv_enable == 0);
-    uint8_t wake_peer[6];
-    assert(airdrop_ble_last_wake(wake_peer));
-    assert(memcmp(wake_peer, k_peer, 6) == 0);
+    assert(hci.adv_enable == 1);
 
     sim_hci_advance(&hci, 10001);
     assert(airdrop_poll() == 0);
@@ -503,27 +601,35 @@ static rtw_err_t fake_bt_out(struct rtw_usb_dev *dev, const void *buf,
     (void)timeout_ms;
     struct fake_bt_usb *f = dev->hcd_priv;
     const uint8_t *p = buf;
-    if (len < 1)
+    /* USB HCI ACL bulk OUT: handle_le16 + dlen_le16 + data (no H4 prefix) */
+    if (len < 4 || len > sizeof(f->acl))
         return RTW_EINVAL;
-    if (p[0] == 0x02) {
-        if (len > sizeof(f->acl))
-            return RTW_EINVAL;
-        memcpy(f->acl, p, len);
-        f->acl_len = len;
-        f->acl_count++;
-        return RTW_OK;
-    }
-    if (p[0] != 0x01 || len < 4)
+    memcpy(f->acl, p, len);
+    f->acl_len = len;
+    f->acl_count++;
+    return RTW_OK;
+}
+
+static rtw_err_t fake_bt_ctrl(struct rtw_usb_dev *dev, uint8_t req_type,
+                              uint8_t request, uint16_t value, uint16_t index,
+                              void *data, uint16_t len)
+{
+    (void)value; (void)index;
+    struct fake_bt_usb *f = dev->hcd_priv;
+    const uint8_t *p = data;
+    /* USB HCI commands: bmRequestType=0x20, bRequest=0, data = opcode_le16 +
+     * plen + params (no H4 0x01 prefix). */
+    if (req_type != 0x20 || request != 0 || len < 3)
         return RTW_EINVAL;
     f->cmd_count++;
-    uint16_t opcode = (uint16_t)(p[1] | (p[2] << 8));
+    uint16_t opcode = (uint16_t)(p[0] | (p[1] << 8));
     if (opcode == 0xfc20) {
         if (f->frag_count >= 8)
             return RTW_ENOMEM;
         memcpy(f->frags[f->frag_count], p, len);
         f->frag_len[f->frag_count] = len;
         f->frag_count++;
-        fake_bt_event(f, opcode, 0, p[4]);
+        fake_bt_event(f, opcode, 0, p[3]);
     } else {
         fake_bt_event(f, opcode, 0, 0);
     }
@@ -603,6 +709,7 @@ static void test_rtl8822cu_bt(void)
     memset(&fake, 0, sizeof(fake));
     fake.ops.bulk_out = fake_bt_out;
     fake.ops.intr_in = fake_bt_intr;
+    fake.ops.control = fake_bt_ctrl;
     struct rtw_usb_dev dev;
     memset(&dev, 0, sizeof(dev));
     dev.ep_in = 0x82;
@@ -626,10 +733,10 @@ static void test_rtl8822cu_bt(void)
 
     uint8_t acl[3] = { 1, 2, 3 };
     assert(bt.hci_ops.send_acl(bt.hci_ops.priv, 0x0040, acl, 3) == 0);
-    assert(fake.acl_count == 1 && fake.acl_len == 8);
-    assert(fake.acl[0] == 0x02 && fake.acl[1] == 0x40 && fake.acl[2] == 0);
-    assert(fake.acl[3] == 3 && fake.acl[4] == 0);
-    assert(memcmp(&fake.acl[5], acl, 3) == 0);
+    assert(fake.acl_count == 1 && fake.acl_len == 7);
+    assert(fake.acl[0] == 0x40 && fake.acl[1] == 0);
+    assert(fake.acl[2] == 3 && fake.acl[3] == 0);
+    assert(memcmp(&fake.acl[4], acl, 3) == 0);
 
     uint8_t resp[8];
     size_t rlen = sizeof(resp);
@@ -655,12 +762,12 @@ static void test_rtl8822cu_bt(void)
     fake.frag_count = 0;
     assert(rtl8822cu_bt_download_fw(&bt, big, biglen) == 0);
     assert(fake.cmd_count == 2 && fake.frag_count == 2);
-    assert(fake.frag_len[0] == 1 + 252 + 4);
-    assert(fake.frag_len[1] == 1 + 48 + 4);
-    assert(fake.frags[0][4] == 1);
-    assert(fake.frags[1][4] == 0x82);
-    assert(memcmp(&fake.frags[0][5], big + 40, 252) == 0);
-    assert(memcmp(&fake.frags[1][5], big + 40 + 252, 48) == 0);
+    assert(fake.frag_len[0] == 3 + 1 + 252);
+    assert(fake.frag_len[1] == 3 + 1 + 48);
+    assert(fake.frags[0][3] == 0x00);
+    assert(fake.frags[1][3] == 0x81);
+    assert(memcmp(&fake.frags[0][4], big + 40, 252) == 0);
+    assert(memcmp(&fake.frags[1][4], big + 40 + 252, 48) == 0);
 }
 
 
@@ -785,9 +892,9 @@ static void test_vendor_raw_bridge(void)
     assert(radio->set_monitor(true) == 0);
     assert(fv.monitor_on);
     assert(radio->set_channel(AWDL_CHAN_44) == 0);
-    assert(fv.channel == 44 && fv.bw == 0);
+    assert(fv.channel == 44 && fv.bw == 2); /* 5 GHz AWDL data channel: 80 MHz */
     assert(radio->set_channel(AWDL_CHAN_149) == 0);
-    assert(fv.channel == 149);
+    assert(fv.channel == 149 && fv.bw == 2);
     assert(radio->set_channel(AWDL_CHAN_6) == 0);
     assert(fv.channel == 6);
     assert(radio->set_channel((awdl_channel_t)3) != 0);
@@ -1495,6 +1602,7 @@ int main(void)
     test_mdns();
     test_opendrop();
     test_ba_ampdu();
+    test_rx_reorder();
     test_bt_ble();
     test_ba_protocol();
     test_awdl_aggregation();

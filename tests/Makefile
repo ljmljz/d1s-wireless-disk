@@ -16,6 +16,7 @@ SRC := test_airdrop.c sim_radio.c sim_hci.c \
     ../components/airdrop/src/awdl.c \
     ../components/airdrop/src/awdl_frame.c \
     ../components/airdrop/src/awdl_ba.c \
+    ../components/airdrop/src/awdl_rx_reorder.c \
     ../components/airdrop/src/airdrop_archive.c \
     ../components/airdrop/src/opendrop.c \
     ../components/airdrop/src/opendrop_client.c \

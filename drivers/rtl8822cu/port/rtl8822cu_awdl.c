@@ -79,7 +79,8 @@ static int radio_set_channel(awdl_channel_t chan)
     const struct rtw_raw_ops *ops = rtl8822cu_raw_ops_get();
     if (!ops || !ops->set_channel)
         return -1;
-    return ops->set_channel(NULL, k_awdl_freq[chan], 20) == RTW_OK ? 0 : -1;
+    uint8_t width = (chan == AWDL_CHAN_6) ? 20 : 80;
+    return ops->set_channel(NULL, k_awdl_freq[chan], width) == RTW_OK ? 0 : -1;
 }
 
 static int radio_get_tsf(uint64_t *tsf_us)
