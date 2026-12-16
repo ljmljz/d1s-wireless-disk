@@ -1,0 +1,82 @@
+#ifndef MELIS_CXX_THREAD
+#define MELIS_CXX_THREAD
+#include <pthread.h>
+#include <rtthread.h>
+#include <unistd.h>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <tuple>
+namespace std {
+class thread {
+    pthread_t t_{};
+    bool joinable_ = false;
+    struct task_t { virtual void run() = 0; virtual ~task_t() = default; };
+    template <class F, class... A>
+    struct task_impl : task_t {
+        typename std::decay<F>::type f;
+        std::tuple<typename std::decay<A>::type...> args;
+        template <class FF, class... AA>
+        task_impl(FF&& ff, AA&&... aa) : f(std::forward<FF>(ff)), args(std::forward<AA>(aa)...) {}
+        void run() override {
+            std::apply([this](auto&&... xs) { f(std::forward<decltype(xs)>(xs)...); }, args);
+        }
+    };
+    static void* trampoline(void* p) {
+        auto* t = static_cast<task_t*>(p);
+        try { t->run(); } catch (...) {}
+        delete t;
+        return nullptr;
+    }
+public:
+    class id {
+        pthread_t v_{};
+        bool valid_ = false;
+    public:
+        id() = default;
+        explicit id(pthread_t v) : v_(v), valid_(true) {}
+        bool operator==(const id& o) const { return valid_ == o.valid_ && (!valid_ || pthread_equal(v_, o.v_)); }
+        bool operator!=(const id& o) const { return !(*this == o); }
+        pthread_t native() const { return v_; }
+    };
+    thread() noexcept = default;
+    template <class F, class... Args>
+    explicit thread(F&& f, Args&&... args) {
+        auto* task = new task_impl<F, Args...>(std::forward<F>(f), std::forward<Args>(args)...);
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 64 * 1024);
+        if (pthread_create(&t_, &attr, trampoline, task) != 0) {
+            delete task;
+            joinable_ = false;
+        } else {
+            joinable_ = true;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    ~thread() { if (joinable_) detach(); }
+    thread(const thread&) = delete;
+    thread& operator=(const thread&) = delete;
+    thread(thread&& o) noexcept : t_(o.t_), joinable_(o.joinable_) { o.joinable_ = false; }
+    thread& operator=(thread&& o) noexcept {
+        if (this != &o) { if (joinable_) detach(); t_ = o.t_; joinable_ = o.joinable_; o.joinable_ = false; }
+        return *this;
+    }
+    bool joinable() const { return joinable_; }
+    void join() { if (joinable_) { pthread_join(t_, nullptr); joinable_ = false; } }
+    void detach() { if (joinable_) { pthread_detach(t_); joinable_ = false; } }
+    id get_id() const { return joinable_ ? id(t_) : id(); }
+    void swap(thread& o) noexcept { std::swap(t_, o.t_); std::swap(joinable_, o.joinable_); }
+};
+namespace this_thread {
+inline void yield() { rt_thread_yield(); }
+template <class Rep, class Period>
+inline void sleep_for(const chrono::duration<Rep, Period>& d) {
+    auto us = chrono::duration_cast<chrono::microseconds>(d).count();
+    if (us > 0) usleep(static_cast<unsigned int>(us));
+}
+inline thread::id get_id() { return thread::id(pthread_self()); }
+} // namespace this_thread
+} // namespace std
+#endif

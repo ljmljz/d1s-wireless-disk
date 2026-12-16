@@ -30,6 +30,7 @@ int opendrop_server_start(struct opendrop_server *s,
 int opendrop_server_poll(struct opendrop_server *s);
 uint16_t opendrop_server_port(const struct opendrop_server *s);
 void opendrop_server_stop(struct opendrop_server *s);
+void opendrop_server_set_verbose(int on);
 
 #ifdef __cplusplus
 }

@@ -1,22 +1,36 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "opendrop_server.h"
 #include "opendrop.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifndef SO_RCVBUFFORCE
+#define SO_RCVBUFFORCE 32
+#endif
+#ifndef SO_SNDBUFFORCE
+#define SO_SNDBUFFORCE 33
+#endif
 #endif
 
 #ifdef AIRDROP_USE_MBEDTLS
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
+#include "mbedtls/error.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
@@ -27,6 +41,51 @@ struct srv_conn {
     int fd;
     void *tls;
 };
+
+static int g_srv_verbose;
+void opendrop_server_set_verbose(int on) { g_srv_verbose = on; }
+
+static uint64_t srv_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull +
+           (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+static int header_has_continue(const uint8_t *buf, size_t hdr_len)
+{
+    const char *h = (const char *)buf;
+    for (size_t i = 0; i + 7 <= hdr_len; i++) {
+        if ((i == 0 || h[i - 1] == '\n') &&
+            (h[i] == 'E' || h[i] == 'e')) {
+            static const char ex[] = "expect:";
+            int ok = 1;
+            for (size_t k = 0; k < sizeof(ex) - 1; k++) {
+                char c = h[i + k];
+                if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                if (c != ex[k]) { ok = 0; break; }
+            }
+            if (ok) {
+                for (size_t j = i; j + 14 <= hdr_len; j++) {
+                    if (h[j] == '\r' || h[j] == '\n')
+                        break;
+                    static const char c100[] = "100-continue";
+                    if (j + sizeof(c100) - 1 <= hdr_len) {
+                        int m = 1;
+                        for (size_t k = 0; k < sizeof(c100) - 1; k++) {
+                            char c = h[j + k];
+                            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                            if (c != c100[k]) { m = 0; break; }
+                        }
+                        if (m) return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
 
 static int conn_read(struct srv_conn *c, void *buf, size_t cap)
 {
@@ -214,6 +273,310 @@ static int request_end(const uint8_t *buf, size_t len, size_t hdr_end,
     return 1;
 }
 
+static int ci_eq_n(const uint8_t *a, const char *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = a[i];
+        unsigned char y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z')
+            x = (unsigned char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z')
+            y = (unsigned char)(y - 'A' + 'a');
+        if (x != y)
+            return 0;
+    }
+    return 1;
+}
+
+static const char *srv_find_header(const uint8_t *buf, size_t hdr_len,
+                                   const char *name)
+{
+    size_t nl = strlen(name);
+    for (size_t i = 0; i + nl + 1 < hdr_len; i++) {
+        if ((i == 0 || buf[i - 1] == '\n') &&
+            ci_eq_n(buf + i, name, nl) && buf[i + nl] == ':') {
+            const char *v = (const char *)(buf + i + nl + 1);
+            while (*v == ' ' || *v == '\t')
+                v++;
+            return v;
+        }
+    }
+    return NULL;
+}
+
+static bool srv_is_upload_request(const uint8_t *buf, size_t hdr_len)
+{
+    if (hdr_len < 12 || memcmp(buf, "POST /Upload", 12) != 0)
+        return false;
+    if (hdr_len == 12)
+        return true;
+    return buf[12] == ' ' || buf[12] == '?';
+}
+
+struct upload_body {
+    struct opendrop_upload_stream *up;
+    bool chunked;
+    bool done;
+    bool failed;
+    uint64_t remaining;
+    uint64_t raw_seen;
+    uint64_t raw_limit;
+    int state; /* 0 size line, 1 data, 2 data CRLF, 3 trailer */
+    uint64_t chunk_left;
+    uint8_t line[160];
+    size_t line_len;
+};
+
+static int ub_feed(struct upload_body *b, const uint8_t *p, size_t len)
+{
+    if (b->failed || b->done)
+        return b->failed ? -1 : 0;
+    if (b->raw_limit && (len > b->raw_limit - b->raw_seen)) {
+        b->failed = true;
+        return -1;
+    }
+    b->raw_seen += len;
+    if (!b->chunked) {
+        size_t take = len;
+        if (take > b->remaining)
+            take = (size_t)b->remaining;
+        if (take && opendrop_upload_stream_write(b->up, p, take) != 0) {
+            b->failed = true;
+            return -1;
+        }
+        b->remaining -= take;
+        if (b->remaining == 0)
+            b->done = true;
+        return 0;
+    }
+    while (len > 0 && !b->failed && !b->done) {
+        if (b->state == 0) {
+            uint8_t c = *p++;
+            len--;
+            if (c == '\n') {
+                if (b->line_len == 0 || b->line[b->line_len - 1] != '\r') {
+                    b->failed = true;
+                    break;
+                }
+                size_t n = b->line_len - 1;
+                uint64_t sz = 0;
+                size_t digits = 0;
+                for (size_t i = 0; i < n; i++) {
+                    uint8_t h = b->line[i];
+                    if (h == ';' || h == ' ' || h == '\t')
+                        break;
+                    unsigned v;
+                    if (h >= '0' && h <= '9') v = (unsigned)(h - '0');
+                    else if (h >= 'a' && h <= 'f') v = (unsigned)(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') v = (unsigned)(h - 'A' + 10);
+                    else { b->failed = true; break; }
+                    if (sz > (UINT64_MAX >> 4)) {
+                        b->failed = true;
+                        break;
+                    }
+                    sz = (sz << 4) | v;
+                    digits++;
+                }
+                b->line_len = 0;
+                if (b->failed)
+                    break;
+                if (!digits) {
+                    b->failed = true;
+                    break;
+                }
+                if (sz == 0) {
+                    b->state = 3;
+                    /* Some Apple clients end the chunked body at the zero
+                     * chunk without the trailing CRLF/trailers. If the
+                     * archive is already complete, accept it here. */
+                    if (opendrop_upload_stream_complete(b->up))
+                        b->done = true;
+                } else {
+                    b->chunk_left = sz;
+                    b->state = 1;
+                }
+            } else if (b->line_len + 1 >= sizeof(b->line)) {
+                b->failed = true;
+                break;
+            } else {
+                b->line[b->line_len++] = c;
+            }
+            continue;
+        }
+        if (b->state == 1) {
+            size_t take = len < b->chunk_left ? len : (size_t)b->chunk_left;
+            if (take && opendrop_upload_stream_write(b->up, p, take) != 0) {
+                b->failed = true;
+                break;
+            }
+            p += take;
+            len -= take;
+            b->chunk_left -= take;
+            if (b->chunk_left == 0) {
+                b->state = 2;
+                b->line_len = 0;
+            }
+            continue;
+        }
+        if (b->state == 2) {
+            uint8_t c = *p++;
+            len--;
+            if (b->line_len == 0) {
+                if (c != '\r') { b->failed = true; break; }
+                b->line[b->line_len++] = c;
+            } else {
+                if (c != '\n') { b->failed = true; break; }
+                b->line_len = 0;
+                b->state = 0;
+            }
+            continue;
+        }
+        if (b->state == 3) {
+            uint8_t c = *p++;
+            len--;
+            if (c == '\n') {
+                if (b->line_len == 0 || b->line[b->line_len - 1] != '\r') {
+                    b->failed = true;
+                    break;
+                }
+                size_t n = b->line_len - 1;
+                b->line_len = 0;
+                if (n == 0)
+                    b->done = true;
+            } else if (b->line_len + 1 >= sizeof(b->line)) {
+                b->failed = true;
+                break;
+            } else {
+                b->line[b->line_len++] = c;
+            }
+            continue;
+        }
+        b->failed = true;
+        break;
+    }
+    return b->failed ? -1 : 0;
+}
+
+static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
+                             uint8_t *buf, size_t len, size_t hdr_len,
+                             uint64_t *first_us, uint64_t *total_read,
+                             bool sent_continue)
+{
+    int rc = 0;
+    if (!sent_continue && header_has_continue((const uint8_t *)buf, hdr_len)) {
+        static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        if (conn_write_all(c, cont, sizeof(cont) - 1) != 0)
+            return -1;
+    }
+    bool chunked = false;
+    const char *te = srv_find_header(buf, hdr_len, "Transfer-Encoding");
+    if (te && ci_eq_n((const uint8_t *)te, "chunked", 7))
+        chunked = true;
+    uint64_t clen = 0;
+    const char *cl = srv_find_header(buf, hdr_len, "Content-Length");
+    if (cl)
+        clen = strtoull(cl, NULL, 10);
+    if (!chunked && !cl) {
+        static const char resp400[] =
+            "HTTP/1.1 411 Length Required\r\nContent-Type: text/plain\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)conn_write_all(c, resp400, sizeof(resp400) - 1);
+        free(buf);
+        return -1;
+    }
+    struct opendrop_upload_stream *up = opendrop_upload_stream_begin();
+    if (!up) {
+        static const char resp500[] =
+            "HTTP/1.1 500 Error\r\nContent-Type: text/plain\r\n"
+            "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)conn_write_all(c, resp500, sizeof(resp500) - 1);
+        free(buf);
+        return -1;
+    }
+    struct upload_body body;
+    memset(&body, 0, sizeof(body));
+    body.up = up;
+    body.chunked = chunked;
+    body.remaining = chunked ? 0 : clen;
+    body.raw_limit = s->cfg.max_request;
+    if (g_srv_verbose)
+        fprintf(stderr,
+                "[opendrop] upload framing chunked=%d clen=%llu hdr=%zu "
+                "initial=%zu\n",
+                chunked ? 1 : 0, (unsigned long long)clen, hdr_len, len);
+    size_t leftover = len > hdr_len ? len - hdr_len : 0;
+    if (leftover && ub_feed(&body, buf + hdr_len, leftover) != 0)
+        rc = -1;
+    while (rc == 0 && !body.done && !body.failed) {
+        uint8_t tmp[65536];
+        int n = conn_read(c, tmp, sizeof(tmp));
+        if (n > 0) {
+            if (!*first_us)
+                *first_us = srv_now_us();
+            *total_read += (uint64_t)n;
+            if (ub_feed(&body, tmp, (size_t)n) != 0) {
+                rc = -1;
+                break;
+            }
+        } else {
+            const bool complete = opendrop_upload_stream_complete(up);
+            if (g_srv_verbose)
+                fprintf(stderr,
+                        "[opendrop] stream conn_read -> %d (read=%llu "
+                        "chunked=%d state=%d rem=%llu chunk_left=%llu "
+                        "raw=%llu complete=%d)\n",
+                        n, (unsigned long long)*total_read,
+                        body.chunked ? 1 : 0, body.state,
+                        (unsigned long long)body.remaining,
+                        (unsigned long long)body.chunk_left,
+                        (unsigned long long)body.raw_seen,
+                        complete ? 1 : 0);
+            if (complete) {
+                /* All files are complete; iPad sometimes keeps the HTTP
+                 * stream open without the final framing bytes. */
+                body.done = true;
+                break;
+            }
+            rc = -1;
+            break;
+        }
+    }
+    bool ended = false;
+    int end_rc = -1;
+    if (rc == 0 && body.done && !body.failed) {
+        end_rc = opendrop_upload_stream_end(up, 0);
+        ended = true;
+    }
+    bool ok = ended && end_rc == 0;
+    if (!ended)
+        (void)opendrop_upload_stream_end(up, 1);
+    if (!ok && rc == 0)
+        rc = -1;
+    static const char resp200[] =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    static const char resp400[] =
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    const char *resp = ok ? resp200 : resp400;
+    size_t rlen = ok ? sizeof(resp200) - 1 : sizeof(resp400) - 1;
+    if (conn_write_all(c, resp, rlen) != 0)
+        rc = -1;
+    {
+        uint64_t t_end = srv_now_us();
+        double sec = *first_us && t_end > *first_us
+                         ? (double)(t_end - *first_us) / 1e6 : 0.0;
+        fprintf(stderr,
+                "[opendrop] HTTP response (%zu bytes), read=%llu bytes "
+                "in %.1f ms (%.2f MB/s)%s\n",
+                rlen, (unsigned long long)*total_read, sec * 1000.0,
+                sec > 0.0 ? ((double)*total_read / 1e6) / sec : 0.0,
+                ok ? "" : " [upload failed]");
+    }
+    free(buf);
+    return ok ? 0 : (rc ? rc : -1);
+}
+
 static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
 {
     size_t cap = 8192;
@@ -223,6 +586,8 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
         return -1;
     size_t len = 0;
     int rc = 0;
+    bool sent_continue = false;
+    uint64_t t_first = 0, total_read = 0;
     for (;;) {
         if (len == cap && cap < max) {
             size_t ncap = cap * 2;
@@ -237,8 +602,16 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
             cap = ncap;
         }
         int n = conn_read(c, buf + len, cap - len);
-        if (n <= 0)
+        if (n > 0) {
+            if (!t_first)
+                t_first = srv_now_us();
+            total_read += (uint64_t)n;
+        }
+        if (n <= 0) {
+            if (g_srv_verbose)
+                fprintf(stderr, "[opendrop] conn_read -> %d (len=%zu)\n", n, len);
             break;
+        }
         len += (size_t)n;
         for (;;) {
             size_t hdr_end = 0;
@@ -250,6 +623,19 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
             }
             if (!hdr_end)
                 break;
+            if (srv_is_upload_request(buf, hdr_end)) {
+                int urc = srv_stream_upload(s, c, buf, len, hdr_end, &t_first,
+                                            &total_read, sent_continue);
+                return urc;
+            }
+            if (!sent_continue && header_has_continue(buf, hdr_end)) {
+                static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+                if (conn_write_all(c, cont, sizeof(cont) - 1) != 0) {
+                    rc = -1;
+                    break;
+                }
+            }
+            sent_continue = true;
             size_t end = 0;
             int st = request_end(buf, len, hdr_end, &end);
             if (st < 0) {
@@ -260,6 +646,15 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
                 break;
             uint8_t resp[16384];
             size_t rlen = 0;
+            if (g_srv_verbose) {
+                char line[160] = {0};
+                size_t k = 0;
+                while (k < end && k < sizeof(line) - 1 && buf[k] != '\r' && buf[k] != '\n') {
+                    line[k] = (char)buf[k];
+                    k++;
+                }
+                fprintf(stderr, "[opendrop] HTTP request: %s\n", line);
+            }
             if (opendrop_handle_http(buf, end, resp, sizeof(resp),
                                      &rlen) != 0) {
                 rc = -1;
@@ -269,8 +664,19 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
                 rc = -1;
                 break;
             }
+            {
+                uint64_t t_end = srv_now_us();
+                double sec = t_first && t_end > t_first ?
+                                 (double)(t_end - t_first) / 1e6 : 0.0;
+                fprintf(stderr,
+                        "[opendrop] HTTP response (%zu bytes), read=%llu bytes "
+                        "in %.1f ms (%.2f MB/s)\n",
+                        rlen, (unsigned long long)total_read, sec * 1000.0,
+                        sec > 0.0 ? ((double)total_read / 1e6) / sec : 0.0);
+            }
             memmove(buf, buf + end, len - end);
             len -= end;
+            sent_continue = false;
         }
         if (rc != 0)
             break;
@@ -311,29 +717,59 @@ static int setup_tls(struct opendrop_server *s, struct srv_conn *c)
     mbedtls_x509_crt_init(&st->cert);
     mbedtls_pk_init(&st->key);
     const char *pers = "airdrop-srv";
-    if (mbedtls_ctr_drbg_seed(&st->drbg, mbedtls_entropy_func,
-                              &st->entropy,
-                              (const unsigned char *)pers,
-                              strlen(pers)) != 0 ||
-        mbedtls_ssl_config_defaults(&st->conf, MBEDTLS_SSL_IS_SERVER,
-                                    MBEDTLS_SSL_TRANSPORT_STREAM,
-                                    MBEDTLS_SSL_PRESET_DEFAULT) != 0)
+    const char *stage = "drbg";
+    int rc = mbedtls_ctr_drbg_seed(&st->drbg, mbedtls_entropy_func,
+                                   &st->entropy,
+                                   (const unsigned char *)pers,
+                                   strlen(pers));
+    if (rc == 0) {
+        stage = "config_defaults";
+        rc = mbedtls_ssl_config_defaults(&st->conf, MBEDTLS_SSL_IS_SERVER,
+                                         MBEDTLS_SSL_TRANSPORT_STREAM,
+                                         MBEDTLS_SSL_PRESET_DEFAULT);
+    }
+    if (rc == 0) {
+        mbedtls_ssl_conf_rng(&st->conf, mbedtls_ctr_drbg_random, &st->drbg);
+        /* AirDrop receivers accept anonymous self-signed certificates. */
+        mbedtls_ssl_conf_authmode(&st->conf, MBEDTLS_SSL_VERIFY_NONE);
+        stage = "cert_parse";
+        rc = mbedtls_x509_crt_parse(&st->cert, s->cfg.cert, s->cfg.cert_len);
+    }
+    if (rc == 0) {
+        stage = "key_parse";
+        rc = mbedtls_pk_parse_key(&st->key, s->cfg.key, s->cfg.key_len,
+                                  NULL, 0);
+    }
+    if (rc == 0) {
+        stage = "own_cert";
+        rc = mbedtls_ssl_conf_own_cert(&st->conf, &st->cert, &st->key);
+    }
+    if (rc == 0) {
+        stage = "ssl_setup";
+        rc = mbedtls_ssl_setup(&st->ssl, &st->conf);
+    }
+    if (rc == 0) {
+        mbedtls_ssl_set_bio(&st->ssl, (void *)(intptr_t)c->fd, srv_bio_send,
+                            srv_bio_recv, NULL);
+        stage = "handshake";
+        do {
+            rc = mbedtls_ssl_handshake(&st->ssl);
+        } while (rc == MBEDTLS_ERR_SSL_WANT_READ ||
+                 rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+    }
+    if (rc != 0) {
+        if (g_srv_verbose) {
+            char errbuf[256];
+            mbedtls_strerror(rc, errbuf, sizeof(errbuf));
+            fprintf(stderr, "[opendrop] TLS %s failed: -0x%04x (%s)\n",
+                    stage, rc < 0 ? -rc : rc, errbuf);
+        }
         goto fail;
-    mbedtls_ssl_conf_rng(&st->conf, mbedtls_ctr_drbg_random, &st->drbg);
-    if (mbedtls_x509_crt_parse(&st->cert, s->cfg.cert, s->cfg.cert_len) != 0 ||
-        mbedtls_pk_parse_key(&st->key, s->cfg.key, s->cfg.key_len, NULL, 0) != 0 ||
-        mbedtls_ssl_conf_own_cert(&st->conf, &st->cert, &st->key) != 0 ||
-        mbedtls_ssl_setup(&st->ssl, &st->conf) != 0)
-        goto fail;
-    mbedtls_ssl_set_bio(&st->ssl, (void *)(intptr_t)c->fd, srv_bio_send,
-                        srv_bio_recv, NULL);
-    int rc;
-    do {
-        rc = mbedtls_ssl_handshake(&st->ssl);
-    } while (rc == MBEDTLS_ERR_SSL_WANT_READ ||
-             rc == MBEDTLS_ERR_SSL_WANT_WRITE);
-    if (rc != 0)
-        goto fail;
+    }
+    if (g_srv_verbose)
+        fprintf(stderr, "[opendrop] TLS handshake ok: %s / %s\n",
+                mbedtls_ssl_get_version(&st->ssl),
+                mbedtls_ssl_get_ciphersuite(&st->ssl));
     c->tls = st;
     return 0;
 fail:
@@ -426,18 +862,60 @@ int opendrop_server_poll(struct opendrop_server *s)
     if (!s || s->fd < 0)
         return 0;
 #ifndef _WIN32
-    int fd = accept(s->fd, NULL, NULL);
+    struct sockaddr_storage peer;
+    socklen_t plen = sizeof(peer);
+    int fd = accept(s->fd, (struct sockaddr *)&peer, &plen);
     if (fd < 0)
         return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+    if (g_srv_verbose && peer.ss_family == AF_INET6) {
+        char ip[64] = "?";
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&peer;
+        inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof(ip));
+        fprintf(stderr, "[opendrop] connection from [%s]:%u on :%u\n", ip,
+                ntohs(a->sin6_port), s->port);
+    }
     struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    /* NekoDrop's MT7922 RX finding: default TCP buffers cap throughput over
+     * AWDL's slot-hop RTT. The kernel silently clamps SO_RCVBUF to
+     * net.core.rmem_max (212992 here -> 425984 effective), so use the
+     * FORCE variants (CAP_NET_ADMIN is held by the launcher) and log the
+     * actual values. */
+    int sockbuf = 4 * 1024 * 1024;
+    bool rcv_forced = false, snd_forced = false;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &sockbuf,
+                   sizeof(sockbuf)) == 0)
+        rcv_forced = true;
+    else
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sockbuf, sizeof(sockbuf));
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sockbuf,
+                   sizeof(sockbuf)) == 0)
+        snd_forced = true;
+    else
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sockbuf, sizeof(sockbuf));
+    if (g_srv_verbose) {
+        int rcv = 0, snd = 0;
+        socklen_t sl = sizeof(rcv);
+        (void)getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, &sl);
+        sl = sizeof(snd);
+        (void)getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &snd, &sl);
+        fprintf(stderr,
+                "[opendrop] socket buffers rcv=%d snd=%d (force=%d/%d)\n",
+                rcv, snd, rcv_forced ? 1 : 0, snd_forced ? 1 : 0);
+    }
+    int nodelay = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
     struct srv_conn c = { .fd = fd, .tls = NULL };
     if (setup_tls(s, &c) != 0) {
+        if (g_srv_verbose)
+            fprintf(stderr, "[opendrop] TLS handshake/setup failed\n");
         close(fd);
         return -1;
     }
     int rc = handle_conn(s, &c);
+    if (g_srv_verbose)
+        fprintf(stderr, "[opendrop] connection closed rc=%d\n", rc);
     teardown_tls(&c);
     close(fd);
     return rc;

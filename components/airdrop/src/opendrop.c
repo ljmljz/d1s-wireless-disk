@@ -24,7 +24,7 @@ static void put_be64(uint8_t *p, uint64_t v)
     }
 }
 
-static size_t bplist_string(uint8_t *obj, size_t cap, size_t pos, const char *s)
+static size_t bp_string(uint8_t *obj, size_t cap, size_t pos, const char *s)
 {
     size_t n = strlen(s);
     if (pos + n + 4 > cap)
@@ -45,62 +45,511 @@ static size_t bplist_string(uint8_t *obj, size_t cap, size_t pos, const char *s)
     return pos + n;
 }
 
+static size_t bp_data(uint8_t *obj, size_t cap, size_t pos,
+                      const void *data, size_t n)
+{
+    if (pos + n + 4 > cap)
+        return 0;
+    if (n < 15) {
+        obj[pos++] = (uint8_t)(0x40 | n);
+    } else if (n < 256) {
+        obj[pos++] = 0x4f;
+        obj[pos++] = 0x10;
+        obj[pos++] = (uint8_t)n;
+    } else {
+        obj[pos++] = 0x4f;
+        obj[pos++] = 0x11;
+        obj[pos++] = (uint8_t)(n >> 8);
+        obj[pos++] = (uint8_t)n;
+    }
+    memcpy(&obj[pos], data, n);
+    return pos + n;
+}
+
+static size_t bp_int(uint8_t *obj, size_t cap, size_t pos, uint64_t v)
+{
+    if (v < 0x100) {
+        if (pos + 2 > cap)
+            return 0;
+        obj[pos++] = 0x10;
+        obj[pos++] = (uint8_t)v;
+        return pos;
+    }
+    if (v < 0x10000) {
+        if (pos + 3 > cap)
+            return 0;
+        obj[pos++] = 0x11;
+        obj[pos++] = (uint8_t)(v >> 8);
+        obj[pos++] = (uint8_t)v;
+        return pos;
+    }
+    if (pos + 5 > cap)
+        return 0;
+    obj[pos++] = 0x12;
+    obj[pos++] = (uint8_t)(v >> 24);
+    obj[pos++] = (uint8_t)(v >> 16);
+    obj[pos++] = (uint8_t)(v >> 8);
+    obj[pos++] = (uint8_t)v;
+    return pos;
+}
+
+static int bp_finalize(uint8_t *buf, size_t cap, const uint8_t *obj,
+                       size_t objlen, const size_t *off, size_t nobj,
+                       size_t *out_len)
+{
+    size_t off_size = 1;
+    for (size_t i = 0; i < nobj; i++) {
+        if (off[i] + 8 >= 256) {
+            off_size = 2;
+            break;
+        }
+    }
+    if (objlen + 8 >= 65536)
+        return -1;
+    size_t total = 8 + objlen + nobj * off_size + 32;
+    if (total > cap)
+        return -1;
+    memcpy(buf, "bplist00", 8);
+    memcpy(&buf[8], obj, objlen);
+    size_t offtab = 8 + objlen;
+    size_t ot = offtab;
+    for (size_t i = 0; i < nobj; i++) {
+        size_t v = 8 + off[i];
+        if (off_size == 1) {
+            buf[ot++] = (uint8_t)v;
+        } else {
+            buf[ot++] = (uint8_t)(v >> 8);
+            buf[ot++] = (uint8_t)v;
+        }
+    }
+    size_t tr = ot;
+    memset(&buf[tr], 0, 32);
+    buf[tr + 6] = (uint8_t)off_size;
+    buf[tr + 7] = 1; /* objectRefSize */
+    put_be64(&buf[tr + 8], nobj);
+    put_be64(&buf[tr + 16], 0);
+    put_be64(&buf[tr + 24], offtab);
+    *out_len = total;
+    return 0;
+}
+
+static const char k_media_caps[] =
+    "{\"SupportsAdjustmentBaseResources\":true,\"Version\":3,\"Codecs\":{\"hvc1\":{\"Profiles\":{\"VTIsHDRAllowedOnDevice\":true,\"VTSupportedProfiles\":[1,2,3,4],\"VTDoViSupportedLevels\":[\"01\",\"02\",\"03\",\"04\",\"05\",\"06\",\"07\",\"08\",\"09\",\"10\"],\"VTPerProfileSupport\":{\"1\":{\"VTMaxPlaybackLevel\":186},\"2\":{\"VTMaxPlaybackLevel\":186},\"3\":{\"VTMaxPlaybackLevel\":186},\"4\":{\"VTMaxPlaybackLevel\":186}},\"VTDoViSupportedProfiles\":[\"05\",\"08\"]}},\"CodecSupport\":{\"VTIsHDRAllowedOnDevice\":true,\"VTCodecSupportDict\":{\"apcs\":{\"VTIsHardwareAccelerated\":true},\"hvc1\":{\"VTPerProfileSupport\":{\"1\":{\"VTMaxPlaybackLevel\":186},\"2\":{\"VTMaxPlaybackLevel\":186},\"3\":{\"VTMaxPlaybackLevel\":186},\"4\":{\"VTMaxPlaybackLevel\":186}},\"VTSupportedProfiles\":[1,2,3,4]},\"apcn\":{\"VTIsHardwareAccelerated\":true},\"apch\":{\"VTIsHardwareAccelerated\":true},\"apco\":{\"VTIsHardwareAccelerated\":true},\"ap4x\":{\"VTIsHardwareAccelerated\":true},\"ap4h\":{\"VTIsHardwareAccelerated\":true}}}},\"ContainerFormats\":{\"public.heif-standard\":{\"HeifSubtypes\":[\"public.avci\",\"public.heic\",\"public.heics\",\"public.heif\"]}},\"Vendor\":{\"com.apple\":{\"LivePhotoFormatVersion\":\"1\",\"AssetBundleFormatVersion\":\"1\"}}}";
+
 int opendrop_build_discover(uint8_t *buf, size_t cap, size_t *out_len)
 {
     if (!buf || !out_len || cap < 128)
         return -1;
-    uint8_t obj[1024];
-    size_t off[7];
+    uint8_t obj[2048];
+    size_t off[9];
     size_t p = 0;
 
+    /* dict with 4 pairs: ReceiverComputerName, ReceiverModelName,
+     * ReceiverMediaCapabilities (binary data JSON), StatusCode (int 100) */
     off[0] = p;
-    obj[p++] = 0xd3;
-    obj[p++] = 1;
-    obj[p++] = 2;
-    obj[p++] = 3;
-    obj[p++] = 4;
-    obj[p++] = 5;
-    obj[p++] = 6;
+    obj[p++] = 0xd4;
+    obj[p++] = 1; obj[p++] = 2; obj[p++] = 3; obj[p++] = 4;
+    obj[p++] = 5; obj[p++] = 6; obj[p++] = 7; obj[p++] = 8;
 
-    const char *keys[3] = {
-        "ReceiverComputerName", "ReceiverModelName", "ReceiverMediaCapabilities"
+    const char *keys[4] = {
+        "ReceiverComputerName", "ReceiverModelName",
+        "ReceiverMediaCapabilities", "StatusCode"
     };
-    const char *vals[3];
-    vals[0] = g_opendrop.cfg.device_name ? g_opendrop.cfg.device_name : "D1s";
-    vals[1] = "D1s Wireless Disk";
-    vals[2] = "application/octet-stream";
-
-    int oi = 1;
-    for (int i = 0; i < 3; i++) {
-        off[oi] = p;
-        p = bplist_string(obj, sizeof(obj), p, keys[i]);
-        if (!p)
-            return -1;
-        oi++;
-        off[oi] = p;
-        p = bplist_string(obj, sizeof(obj), p, vals[i]);
-        if (!p)
-            return -1;
-        oi++;
+    for (int i = 0; i < 4; i++) {
+        off[1 + i] = p;
+        p = bp_string(obj, sizeof(obj), p, keys[i]);
+        if (!p) return -1;
     }
+    off[5] = p;
+    p = bp_string(obj, sizeof(obj), p,
+                  g_opendrop.cfg.device_name ? g_opendrop.cfg.device_name
+                                             : "RTL8822CU-Drop");
+    if (!p) return -1;
+    off[6] = p;
+    p = bp_string(obj, sizeof(obj), p, "MacBookPro");
+    if (!p) return -1;
+    off[7] = p;
+    p = bp_data(obj, sizeof(obj), p, k_media_caps, sizeof(k_media_caps) - 1);
+    if (!p) return -1;
+    off[8] = p;
+    p = bp_int(obj, sizeof(obj), p, 100);
+    if (!p) return -1;
+    return bp_finalize(buf, cap, obj, p, off, 9, out_len);
+}
 
-    size_t total = 8 + p + 7 + 32;
-    if (total > cap)
+static int opendrop_build_ask_answer(uint8_t *buf, size_t cap,
+                                     size_t *out_len)
+{
+    if (!buf || !out_len || cap < 64)
         return -1;
-    memcpy(buf, "bplist00", 8);
-    memcpy(&buf[8], obj, p);
-    size_t ot = 8 + p;
-    for (int i = 0; i < 7; i++)
-        buf[ot + i] = (uint8_t)(8 + off[i]);
-    size_t tr = ot + 7;
-    memset(&buf[tr], 0, 32);
-    buf[tr + 6] = 1;
-    buf[tr + 7] = 1;
-    put_be64(&buf[tr + 8], 7);
-    put_be64(&buf[tr + 16], 0);
-    put_be64(&buf[tr + 24], ot);
-    *out_len = total;
+    uint8_t obj[512];
+    size_t off[5];
+    size_t p = 0;
+    off[0] = p;
+    obj[p++] = 0xd2;
+    obj[p++] = 1; obj[p++] = 2; obj[p++] = 3; obj[p++] = 4;
+    off[1] = p;
+    p = bp_string(obj, sizeof(obj), p, "ReceiverModelName");
+    if (!p) return -1;
+    off[2] = p;
+    p = bp_string(obj, sizeof(obj), p, "ReceiverComputerName");
+    if (!p) return -1;
+    off[3] = p;
+    p = bp_string(obj, sizeof(obj), p, "MacBookPro");
+    if (!p) return -1;
+    off[4] = p;
+    p = bp_string(obj, sizeof(obj), p,
+                  g_opendrop.cfg.device_name ? g_opendrop.cfg.device_name
+                                             : "RTL8822CU-Drop");
+    if (!p) return -1;
+    return bp_finalize(buf, cap, obj, p, off, 5, out_len);
+}
+
+static uint64_t cpio_oct(const uint8_t *p, size_t n);
+static uint64_t cpio_hex(const uint8_t *p, size_t n);
+
+enum upload_stream_state {
+    US_HDR = 0,
+    US_NAME,
+    US_PAD_NAME,
+    US_DATA,
+    US_PAD_DATA,
+    US_DONE,
+    US_FAIL,
+};
+
+struct opendrop_upload_stream {
+    uint8_t peer[6];
+    struct airdrop_dvzip_reader dv;
+    bool dv_inited;
+    int state;
+    uint8_t hdr[110];
+    size_t hdr_have;
+    size_t hdr_len;
+    bool align4;
+    uint32_t mode;
+    uint64_t filesize;
+    uint64_t remaining;
+    size_t namesize;
+    size_t name_have;
+    char name[1024];
+    int pad_left;
+    bool write_file;
+    char clean[256];
+    bool have_file;
+    storage_writer *w;
+    int files;
+    bool failed;
+};
+
+static void us_fail_file(struct opendrop_upload_stream *u, int status)
+{
+    if (u->w) {
+        (void)storage_close(u->w, false);
+        u->w = NULL;
+    }
+    if (u->have_file) {
+        if (g_opendrop.cb.on_done)
+            g_opendrop.cb.on_done(u->peer, u->clean, status);
+        u->have_file = false;
+    }
+    u->write_file = false;
+}
+
+static int us_start_file(struct opendrop_upload_stream *u)
+{
+    u->write_file = false;
+    u->have_file = false;
+    if (u->namesize < 2 || u->namesize > sizeof(u->name))
+        return 0;
+    uint32_t type = u->mode & 0170000u;
+    if (type != 0100000u && type != 0)
+        return 0;
+    char nbuf[sizeof(u->name)];
+    size_t nl = u->namesize;
+    memcpy(nbuf, u->name, nl);
+    nbuf[nl - 1] = 0;
+    if (storage_sanitize_name(nbuf, u->clean, sizeof(u->clean)) != 0)
+        return 0;
+    uint64_t max = (uint64_t)(g_opendrop.cfg.max_file_mb
+                                  ? g_opendrop.cfg.max_file_mb : 0) *
+                   1024u * 1024u;
+    if (max && u->filesize > max)
+        return -1;
+    if (storage_open(u->clean, false, &u->w) != 0)
+        return -1;
+    u->write_file = true;
+    u->have_file = true;
+    u->files++;
+    if (g_opendrop.cb.on_upload) {
+        uint32_t announced = u->filesize > 0xffffffffull
+                                 ? 0xffffffffu : (uint32_t)u->filesize;
+        g_opendrop.cb.on_upload((const uint8_t *)"", u->clean, NULL,
+                                announced);
+    }
     return 0;
+}
+
+static int us_finish_file(struct opendrop_upload_stream *u)
+{
+    int rc = 0;
+    if (u->w)
+        rc = storage_close(u->w, true);
+    u->w = NULL;
+    if (u->have_file) {
+        if (g_opendrop.cb.on_done)
+            g_opendrop.cb.on_done((const uint8_t *)"", u->clean, rc);
+        u->have_file = false;
+    }
+    u->write_file = false;
+    return rc;
+}
+
+static int us_cpio_feed(struct opendrop_upload_stream *u, const void *data,
+                         size_t len)
+{
+    const uint8_t *p = data;
+    size_t left = len;
+    while (left > 0 && !u->failed) {
+        if (u->state == US_DONE) {
+            return 0;
+        }
+        if (u->state == US_HDR || u->state == US_NAME ||
+            u->state == US_PAD_NAME || u->state == US_DATA ||
+            u->state == US_PAD_DATA)
+            break;
+        return -1;
+    }
+    while (left > 0 && !u->failed) {
+        if (u->state == US_HDR) {
+            size_t want = u->hdr_have < 6 ? 6 : u->hdr_len;
+            size_t take = want - u->hdr_have;
+            if (take > left)
+                take = left;
+            memcpy(u->hdr + u->hdr_have, p, take);
+            u->hdr_have += take;
+            p += take;
+            left -= take;
+            if (u->hdr_have == 6) {
+                if (memcmp(u->hdr, "070707", 6) == 0) {
+                    u->hdr_len = 76;
+                    u->align4 = false;
+                } else if (memcmp(u->hdr, "070701", 6) == 0 ||
+                           memcmp(u->hdr, "070702", 6) == 0) {
+                    u->hdr_len = 110;
+                    u->align4 = true;
+                } else {
+                    u->failed = true;
+                    u->state = US_FAIL;
+                    break;
+                }
+            }
+            if (u->hdr_have < u->hdr_len)
+                continue;
+            if (u->align4) {
+                u->mode = (uint32_t)cpio_hex(&u->hdr[14], 8);
+                u->filesize = cpio_hex(&u->hdr[54], 8);
+                u->namesize = (size_t)cpio_hex(&u->hdr[94], 8);
+            } else {
+                u->mode = (uint32_t)cpio_oct(&u->hdr[18], 6);
+                u->namesize = (size_t)cpio_oct(&u->hdr[59], 6);
+                u->filesize = cpio_oct(&u->hdr[65], 11);
+            }
+            if (u->namesize == 0 || u->namesize > sizeof(u->name) ||
+                u->filesize > (uint64_t)SIZE_MAX) {
+                u->failed = true;
+                u->state = US_FAIL;
+                break;
+            }
+            u->name_have = 0;
+            u->state = US_NAME;
+            continue;
+        }
+        if (u->state == US_NAME) {
+            size_t take = u->namesize - u->name_have;
+            if (take > left)
+                take = left;
+            memcpy(u->name + u->name_have, p, take);
+            u->name_have += take;
+            p += take;
+            left -= take;
+            if (u->name_have < u->namesize)
+                continue;
+            if (u->namesize >= 11 &&
+                memcmp(u->name, "TRAILER!!!", 10) == 0) {
+                u->state = US_DONE;
+                return 0;
+            }
+            if (us_start_file(u) != 0) {
+                u->failed = true;
+                u->state = US_FAIL;
+                break;
+            }
+            u->remaining = u->filesize;
+            u->pad_left = u->align4
+                              ? (int)((4u - ((u->hdr_len + u->namesize) & 3u)) & 3u)
+                              : 0;
+            u->state = u->pad_left ? US_PAD_NAME : US_DATA;
+            if (!u->pad_left && u->remaining == 0) {
+                if (us_finish_file(u) != 0) {
+                    u->failed = true;
+                    u->state = US_FAIL;
+                    break;
+                }
+                u->state = US_HDR;
+                u->hdr_have = 0;
+            }
+            continue;
+        }
+        if (u->state == US_PAD_NAME) {
+            size_t take = (size_t)u->pad_left;
+            if (take > left)
+                take = left;
+            u->pad_left -= (int)take;
+            p += take;
+            left -= take;
+            if (u->pad_left == 0) {
+                u->state = US_DATA;
+                if (u->remaining == 0) {
+                    if (us_finish_file(u) != 0) {
+                        u->failed = true;
+                        u->state = US_FAIL;
+                        break;
+                    }
+                    u->state = US_HDR;
+                    u->hdr_have = 0;
+                }
+            }
+            continue;
+        }
+        if (u->state == US_DATA) {
+            size_t take = (size_t)(u->remaining < left ? u->remaining : left);
+            if (u->write_file) {
+                if (storage_write(u->w, p, take) != 0) {
+                    us_fail_file(u, -1);
+                    u->failed = true;
+                    u->state = US_FAIL;
+                    break;
+                }
+            }
+            p += take;
+            left -= take;
+            u->remaining -= take;
+            if (u->remaining == 0) {
+                if (u->write_file && us_finish_file(u) != 0) {
+                    u->failed = true;
+                    u->state = US_FAIL;
+                    break;
+                }
+                if (!u->write_file) {
+                    us_finish_file(u);
+                }
+                u->pad_left = u->align4
+                                  ? (int)((4u - (u->filesize & 3u)) & 3u)
+                                  : 0;
+                if (u->pad_left) {
+                    u->state = US_PAD_DATA;
+                } else {
+                    u->state = US_HDR;
+                    u->hdr_have = 0;
+                }
+            }
+            continue;
+        }
+        if (u->state == US_PAD_DATA) {
+            size_t take = (size_t)u->pad_left;
+            if (take > left)
+                take = left;
+            u->pad_left -= (int)take;
+            p += take;
+            left -= take;
+            if (u->pad_left == 0) {
+                u->state = US_HDR;
+                u->hdr_have = 0;
+            }
+            continue;
+        }
+        return -1;
+    }
+    return u->failed ? -1 : 0;
+}
+
+static int us_dv_sink(void *ctx, const void *data, size_t len)
+{
+    return us_cpio_feed((struct opendrop_upload_stream *)ctx, data, len);
+}
+
+struct opendrop_upload_stream *opendrop_upload_stream_begin(void)
+{
+    struct opendrop_upload_stream *u = calloc(1, sizeof(*u));
+    if (!u)
+        return NULL;
+    struct airdrop_byte_sink sink = { .write = us_dv_sink, .ctx = u };
+    if (airdrop_dvzip_reader_init(&u->dv, &sink) != 0) {
+        free(u);
+        return NULL;
+    }
+    u->dv_inited = true;
+    u->state = US_HDR;
+    return u;
+}
+
+int opendrop_upload_stream_write(struct opendrop_upload_stream *u,
+                                 const void *data, size_t len)
+{
+    if (!u || u->failed || (!data && len))
+        return -1;
+    if (airdrop_dvzip_reader_write(&u->dv, data, len) != 0) {
+        u->failed = true;
+        return -1;
+    }
+    return u->failed ? -1 : 0;
+}
+
+bool opendrop_upload_stream_complete(const struct opendrop_upload_stream *u)
+{
+    if (!u || u->failed)
+        return false;
+    if (u->state == US_DONE)
+        return true;
+    /* The archive trailer is optional on some Apple builds; after the last
+     * completed file an empty header state means all announced entries have
+     * been extracted. */
+    return u->state == US_HDR && u->hdr_have == 0 && u->files > 0;
+}
+
+int opendrop_upload_stream_end(struct opendrop_upload_stream *u, int status)
+{
+    if (!u)
+        return -1;
+    int ok = status == 0 && !u->failed;
+    if (ok && airdrop_dvzip_reader_finish(&u->dv) != 0)
+        ok = 0;
+    if (ok) {
+        if (u->state == US_NAME || u->state == US_PAD_NAME ||
+            u->state == US_DATA || u->state == US_PAD_DATA) {
+            /* Truncated final file. */
+            if (u->state == US_DATA && u->remaining == 0) {
+                u->state = US_HDR;
+            } else {
+                ok = 0;
+            }
+        }
+        if (u->state != US_DONE &&
+            !(u->state == US_HDR && u->hdr_have == 0 && u->files > 0))
+            ok = 0;
+        if (u->files <= 0)
+            ok = 0;
+    }
+    if (!ok) {
+        us_fail_file(u, -1);
+        if (u->state != US_DONE)
+            u->state = US_FAIL;
+    }
+    if (u->dv_inited)
+        airdrop_dvzip_reader_free(&u->dv);
+    free(u);
+    return ok ? 0 : -1;
 }
 
 static int ci_prefix(const char *a, const char *b, size_t n)
@@ -436,13 +885,17 @@ int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
     uint8_t plist[OPENDROP_BODY_MAX];
     size_t plen = 0;
 
-    if (strcmp(method, "GET") == 0 && strcmp(path, "/Discover") == 0) {
+    if ((strcmp(method, "GET") == 0 || strcmp(method, "POST") == 0) &&
+        strcmp(path, "/Discover") == 0) {
         free(chunked);
         if (opendrop_build_discover(plist, sizeof(plist), &plen) != 0)
             return -1;
         if (g_opendrop.cb.on_discover)
             g_opendrop.cb.on_discover(NULL, g_opendrop.cfg.device_name);
-        *resp_len = http_response(resp, cap, 200, "application/octet-stream",
+        /* NekoDrop uses application/octet-stream for plist replies; iPhone
+         * accepts it (FCM36 used application/x-apple-binary-plist). */
+        *resp_len = http_response(resp, cap, 200,
+                                  "application/octet-stream",
                                   plist, plen);
         return *resp_len ? 0 : -1;
     }
@@ -450,7 +903,14 @@ int opendrop_handle_http(const void *req, size_t len, void *resp, size_t cap,
         free(chunked);
         if (g_opendrop.cb.on_ask)
             g_opendrop.cb.on_ask(NULL, "", body_len);
-        *resp_len = http_response(resp, cap, 200, "text/plain", NULL, 0);
+        uint8_t ask_resp[512];
+        size_t ask_len = 0;
+        int brc = opendrop_build_ask_answer(ask_resp, sizeof(ask_resp),
+                                            &ask_len);
+        *resp_len = http_response(resp, cap, 200,
+                                  "application/octet-stream",
+                                  brc == 0 ? ask_resp : NULL,
+                                  brc == 0 ? ask_len : 0);
         return *resp_len ? 0 : -1;
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Upload") == 0) {

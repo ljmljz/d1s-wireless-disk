@@ -8,10 +8,11 @@
 #include "awdl_ba.h"
 
 #include <string.h>
+#include <stdio.h>
 
 #define AWDL_MAX_PEERS 8
 #define AWDL_PEER_TTL_MS 120000u
-#define AWDL_MIF_INTERVAL_MS 250u
+#define AWDL_MIF_INTERVAL_MS 20u
 #define AWDL_TXQ_MAX 16
 #define AWDL_TX_FRAME_MAX 1600
 #define AWDL_AMP_MAX 8
@@ -53,6 +54,10 @@ static struct {
     uint16_t aw_seq;
     uint8_t chan_seq[16];
     uint16_t ch6_mask;
+    uint8_t peer_chan_seq[16];
+    bool have_peer_chan;
+    awdl_channel_t peer_chan;
+    char service_id[32];
     awdl_channel_t chan;
     uint64_t tsf_us;
     uint32_t last_mif_ms;
@@ -74,6 +79,7 @@ static struct {
 
 static const uint8_t k_bssid[6] = AWDL_BSSID_BYTES;
 static const uint8_t k_default_self[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+static const char k_default_service_id[] = "020000000001";
 
 static int peer_find(const uint8_t addr[AWDL_ETH_ALEN])
 {
@@ -144,15 +150,41 @@ static void ensure_master(void)
     }
 }
 
-static bool better_master(const uint8_t addr[AWDL_ETH_ALEN], uint32_t metric)
+static bool better_master(const uint8_t addr[AWDL_ETH_ALEN], uint32_t metric,
+                          uint32_t counter)
 {
     if (!g.have_master)
         return true;
-    if (metric < g.metric)
-        return true;
-    if (metric > g.metric)
-        return false;
-    return memcmp(addr, g.master, AWDL_ETH_ALEN) < 0;
+    if (counter != g.counter)
+        return counter > g.counter;
+    if (metric != g.metric)
+        return metric > g.metric;
+    return memcmp(addr, g.master, AWDL_ETH_ALEN) > 0;
+}
+
+/* nekodrop's peer_channel rule: slots 6,7,14,15 are the phone's own Wi-Fi;
+ * 44 wins over 149 when present in the non-Wi-Fi slots. */
+static awdl_channel_t peer_channel_from_seq(const uint8_t seq[16])
+{
+    bool names149 = false;
+    if (!(seq[6] == 149 || seq[7] == 149 || seq[14] == 149 || seq[15] == 149)) {
+        for (int n = 0; n < 16; n++)
+            if ((n & 7) < 6 && seq[n] == 149)
+                names149 = true;
+    }
+    bool wifi44 = seq[6] == 44 || seq[7] == 44 || seq[14] == 44 ||
+                  seq[15] == 44;
+    bool names44 = false;
+    if (names149 ? !wifi44 : true) {
+        for (int n = 0; n < 16; n++)
+            if ((n & 7) < 6 && seq[n] == 44)
+                names44 = true;
+    }
+    if (names44)
+        return AWDL_CHAN_44;
+    if (names149)
+        return AWDL_CHAN_149;
+    return AWDL_CHAN_6;
 }
 
 static void expire_peers(void)
@@ -172,14 +204,9 @@ static void expire_peers(void)
 
 static void update_channel(void)
 {
+    /* Discovery/association stays on the social channel 6 like ESP32Drop (which
+     * iPhone 6s interoperates with); 5 GHz/80 MHz is for the throughput phase. */
     awdl_channel_t next = AWDL_CHAN_6;
-    if (g.have_master) {
-        struct awdl_window w;
-        awdl_window_init(&w, g.ch6_mask);
-        int64_t phase = (int64_t)(g.tsf_us % (uint64_t)AWDL_AWC_US);
-        if (!awdl_window_open_at(&w, phase))
-            next = AWDL_CHAN_44;
-    }
     if (next != g.chan) {
         g.chan = next;
         if (g.radio && g.radio->set_channel)
@@ -195,7 +222,7 @@ static void send_mif(void)
     memset(&p, 0, sizeof(p));
     p.src = g.self;
     p.master = g.master;
-    p.instance = "D1s-AirDrop";
+    p.instance = g.service_id[0] ? g.service_id : k_default_service_id;
     p.metric = g.metric;
     p.counter = g.counter;
     p.tsf_us = (uint32_t)g.tsf_us;
@@ -418,9 +445,18 @@ int awdl_init(const struct awdl_radio_ops *radio, const struct awdl_peer_ops *pe
     g.radio = radio;
     g.peers = peers;
     memcpy(g.self, k_default_self, AWDL_ETH_ALEN);
+    snprintf(g.service_id, sizeof(g.service_id), "%s", k_default_service_id);
     g.chan = AWDL_CHAN_6;
     g.inited = true;
     ensure_master();
+    return 0;
+}
+
+int awdl_set_service_id(const char *service_id)
+{
+    if (!service_id || !*service_id)
+        return -1;
+    snprintf(g.service_id, sizeof(g.service_id), "%s", service_id);
     return 0;
 }
 
@@ -535,7 +571,13 @@ int awdl_on_rx_frame(const void *frame, uint32_t len, int8_t rssi)
     if (info.has_service)
         slot->saw_airdrop = true;
 
-    if (info.has_master && better_master(info.master, info.metric)) {
+    if (info.has_chanseq) {
+        memcpy(g.peer_chan_seq, info.chan_seq, sizeof(g.peer_chan_seq));
+        g.have_peer_chan = true;
+        g.peer_chan = peer_channel_from_seq(info.chan_seq);
+    }
+    if (info.has_master &&
+        better_master(info.master, info.metric, info.counter)) {
         set_master(info.master, info.metric, info.counter);
         if (info.has_chanseq) {
             memcpy(g.chan_seq, info.chan_seq, sizeof(g.chan_seq));

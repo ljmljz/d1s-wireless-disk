@@ -7,12 +7,11 @@ static const uint8_t kWakeAdv[AIRDROP_BLE_WAKE_LEN] = {
     0x17,
     0xff, 0x4c, 0x00,
     0x05, 0x12,
-    0x40,
-    0xe5, 0x32, 0x0d,
     0x00, 0x00, 0x00, 0x00,
-    0x03,
-    0xa1, 0x7c, 0x3b, 0x90,
-    0x5e, 0x04, 0xd2, 0x68,
+    0x00, 0x00, 0x00, 0x00,
+    0x01,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
     0x00
 };
 
@@ -70,7 +69,7 @@ int airdrop_ble_start(void)
         return -1;
     uint8_t adv[AIRDROP_BLE_WAKE_LEN];
     airdrop_ble_wake_adv(adv);
-    if (bt_ble_advertise_start(adv, sizeof(adv), 30) != 0)
+    if (bt_ble_advertise_start(adv, sizeof(adv), 20) != 0)
         return -1;
     if (g_ble.cfg.scan)
         (void)bt_ble_scan_start();
@@ -94,6 +93,8 @@ int airdrop_ble_stop(void)
 int airdrop_ble_poll(void)
 {
     if (!g_ble.ready || !g_ble.running)
+        return 0;
+    if (g_ble.cfg.continuous)
         return 0;
     (void)bt_ble_poll();
     struct bt_ble_adv_report rep;
@@ -120,7 +121,7 @@ int airdrop_ble_poll(void)
         if (g_ble.cfg.watch_ms && elapsed >= g_ble.cfg.watch_ms) {
             uint8_t adv[AIRDROP_BLE_WAKE_LEN];
             airdrop_ble_wake_adv(adv);
-            (void)bt_ble_advertise_start(adv, sizeof(adv), 30);
+            (void)bt_ble_advertise_start(adv, sizeof(adv), 20);
             g_ble.phase = AIRDROP_BLE_WAKING;
             g_ble.saw_wake = false;
             g_ble.t0 = now;

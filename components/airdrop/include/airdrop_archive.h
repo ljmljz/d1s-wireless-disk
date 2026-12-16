@@ -40,6 +40,19 @@ int airdrop_dvzip_writer_write(struct airdrop_dvzip_writer *w,
                                const void *data, size_t len);
 int airdrop_dvzip_writer_finish(struct airdrop_dvzip_writer *w);
 
+/* Incremental DVZip / gzip / raw-CPIO reader: feed HTTP body chunks and write
+ * the decoded CPIO byte stream to `sink` without holding the whole upload in
+ * memory. */
+struct airdrop_dvzip_reader {
+    void *impl;
+};
+int airdrop_dvzip_reader_init(struct airdrop_dvzip_reader *r,
+                              const struct airdrop_byte_sink *sink);
+int airdrop_dvzip_reader_write(struct airdrop_dvzip_reader *r,
+                               const void *data, size_t len);
+int airdrop_dvzip_reader_finish(struct airdrop_dvzip_reader *r);
+void airdrop_dvzip_reader_free(struct airdrop_dvzip_reader *r);
+
 #ifdef __cplusplus
 }
 #endif

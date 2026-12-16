@@ -4,6 +4,7 @@
 #include <string.h>
 
 #define DNS_TYPE_A 1
+#define DNS_TYPE_AAAA 28
 #define DNS_TYPE_PTR 12
 #define DNS_TYPE_TXT 16
 #define DNS_TYPE_SRV 33
@@ -16,6 +17,18 @@ static struct {
     struct airdrop_mdns_peer peer[AIRDROP_MDNS_PEERS_MAX];
     int peer_count;
 } g_mdns;
+
+static uint8_t g_ipv6[16];
+static bool g_has_ipv6;
+
+int airdrop_mdns_set_ipv6(const uint8_t addr[16])
+{
+    if (!addr)
+        return -1;
+    memcpy(g_ipv6, addr, 16);
+    g_has_ipv6 = true;
+    return 0;
+}
 
 static uint16_t get16(const uint8_t *p)
 {
@@ -196,10 +209,17 @@ size_t airdrop_mdns_build_announce(uint8_t *buf, size_t cap,
     if (!pos)
         return 0;
 
+    if (g_has_ipv6) {
+        pos = put_record(buf, cap, pos, host, DNS_TYPE_AAAA, 120,
+                         g_ipv6, 16);
+        if (!pos)
+            return 0;
+    }
+
     put16(&buf[0], 0);
     put16(&buf[2], 0x8400);
     put16(&buf[4], 1);
-    put16(&buf[6], 4);
+    put16(&buf[6], g_has_ipv6 ? 5 : 4);
     put16(&buf[8], 0);
     put16(&buf[10], 0);
     return pos;
@@ -280,6 +300,9 @@ int airdrop_mdns_parse(const void *packet, size_t len,
         } else if (type == DNS_TYPE_A && rdlen == 4) {
             memcpy(info->ipv4, rd, 4);
             info->has_ipv4 = true;
+        } else if (type == DNS_TYPE_AAAA && rdlen == 16) {
+            memcpy(info->ipv6, rd, 16);
+            info->has_ipv6 = true;
         }
         pos += rdlen;
     }
@@ -370,4 +393,115 @@ int airdrop_mdns_stop(void)
 int airdrop_mdns_poll(void)
 {
     return g_mdns.running ? 0 : -1;
+}
+
+
+static size_t encode_name_buf(uint8_t *out, size_t cap, const char *name)
+{
+    size_t p = put_name(out, cap, 0, name);
+    return p;
+}
+
+static size_t put_rr(uint8_t *buf, size_t cap, size_t pos, const char *name,
+                     uint16_t type, uint16_t rclass, uint32_t ttl,
+                     const uint8_t *rdata, uint16_t rdlen)
+{
+    pos = put_name(buf, cap, pos, name);
+    if (!pos || pos + 10 + rdlen > cap)
+        return 0;
+    put16(&buf[pos], type);
+    put16(&buf[pos + 2], rclass);
+    put32(&buf[pos + 4], ttl);
+    put16(&buf[pos + 8], rdlen);
+    pos += 10;
+    if (rdlen) {
+        memcpy(&buf[pos], rdata, rdlen);
+        pos += rdlen;
+    }
+    return pos;
+}
+
+size_t airdrop_mdns_build_service_response(uint8_t *buf, size_t cap,
+                                           const char *service_id,
+                                           uint16_t port,
+                                           const uint8_t ipv6[16],
+                                           uint32_t flags,
+                                           const char *display_name)
+{
+    if (!buf || !service_id || !*service_id || !port || !ipv6 || cap < 128)
+        return 0;
+    const char *service = "_airdrop._tcp.local";
+    char inst[98], host[64];
+    snprintf(inst, sizeof(inst), "%s.%s", service_id, service);
+    snprintf(host, sizeof(host), "%s.local", service_id);
+
+    uint8_t inst_enc[128], host_enc[80];
+    size_t inst_len = encode_name_buf(inst_enc, sizeof(inst_enc), inst);
+    size_t host_len = encode_name_buf(host_enc, sizeof(host_enc), host);
+    if (!inst_len || !host_len)
+        return 0;
+
+    if (cap < 12)
+        return 0;
+    put16(&buf[0], 0);
+    put16(&buf[2], 0x8400);
+    put16(&buf[4], 0);
+    put16(&buf[6], 5);
+    put16(&buf[8], 0);
+    put16(&buf[10], 0);
+    size_t pos = 12;
+    const uint16_t unique = 0x8001; /* CLASS_IN | CACHE_FLUSH */
+
+    pos = put_rr(buf, cap, pos, service, DNS_TYPE_PTR, DNS_CLASS_IN, 4500,
+                 inst_enc, (uint16_t)inst_len);
+    if (!pos)
+        return 0;
+
+    uint8_t srv[4 + 2 + 80];
+    memset(srv, 0, 4);
+    put16(&srv[4], port);
+    memcpy(&srv[6], host_enc, host_len);
+    pos = put_rr(buf, cap, pos, inst, DNS_TYPE_SRV, unique, 120, srv,
+                 (uint16_t)(6 + host_len));
+    if (!pos)
+        return 0;
+
+    char txt_str[32];
+    int tl = snprintf(txt_str, sizeof(txt_str), "flags=%u", (unsigned)flags);
+    if (tl < 0 || tl > 255)
+        return 0;
+    uint8_t txt[257];
+    size_t txt_used = 0;
+    txt[txt_used++] = (uint8_t)tl;
+    memcpy(&txt[txt_used], txt_str, (size_t)tl);
+    txt_used += (size_t)tl;
+    if (display_name && *display_name) {
+        char dnm[256];
+        int dl = snprintf(dnm, sizeof(dnm), "dnm=%.*s", 251, display_name);
+        if (dl < 0 || dl > 255 || txt_used + 1 + (size_t)dl > sizeof(txt))
+            return 0;
+        txt[txt_used++] = (uint8_t)dl;
+        memcpy(&txt[txt_used], dnm, (size_t)dl);
+        txt_used += (size_t)dl;
+    }
+    pos = put_rr(buf, cap, pos, inst, DNS_TYPE_TXT, unique, 4500, txt,
+                 (uint16_t)txt_used);
+    if (!pos)
+        return 0;
+
+    pos = put_rr(buf, cap, pos, host, DNS_TYPE_AAAA, unique, 120, ipv6, 16);
+    if (!pos)
+        return 0;
+
+    static const uint8_t host_types[6] = {0, 4, 0, 0, 0, 0x08};
+    uint8_t nsec[128];
+    if (6 + host_len + sizeof(host_types) > sizeof(nsec))
+        return 0;
+    memcpy(nsec, host_enc, host_len);
+    memcpy(nsec + host_len, host_types, sizeof(host_types));
+    pos = put_rr(buf, cap, pos, host, 47 /* NSEC */, unique, 120, nsec,
+                 (uint16_t)(host_len + sizeof(host_types)));
+    if (!pos)
+        return 0;
+    return pos;
 }

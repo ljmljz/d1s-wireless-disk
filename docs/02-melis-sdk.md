@@ -59,7 +59,10 @@ pack
 # pack -a card   # SD 卡
 ```
 
-产物：`sdk/d1s-melis/out/<board>/melis_<board>_uart0_8Mnor.img`
+产物：
+- NOR：`sdk/d1s-melis/out/<board>/melis_<board>_uart0_8Mnor.img`
+- SD：`sdk/d1s-melis/out/<board>/melis_<board>_uart0_8Mcard.img`（当前板子实际使用 SD 启动）
+- 内核包：`sdk/d1s-melis/out/<board>/image/melis_pkg_nor.fex`（串口升级上传）
 
 ## 已验证
 
@@ -81,8 +84,20 @@ pack
    `toolchain/riscv64-elf-x86_64-20201104/`）。
 3. `pack` 依赖 32 位库（`dragon` 是 32 位程序）。`scripts/setup-host.sh` 会安装。
 4. Melis **不支持 SPI NAND**（坏块管理缺失），请用 SPI NOR / SD。
+5. 当前板子 SPI NOR（U8）读取全 0xFF/无响应，实际使用 SD 卡启动；SD 写入后需断电冷启动退出 SPI 模式。
+6. F133 UART0 24MHz 整数分频下 `921600` 实际为 `750000`；串口升级使用 `1500000`。
+7. `pack -a card` 是错误参数；SD 镜像用 `pack -a sdcard`。
+8. 内核已启用 C++（devourer）；Kbuild 中 C++ 标准提升为 `gnu++17 -fexceptions`，并添加 `drivers/rtl8822cu/port/cxx_compat` 兼容层。
 
 ## 烧录
+
+### SD 卡启动与在线升级（当前实际流程）
+
+- 首次/救砖：FEL（`1f3a:efe8`）下运行 `./scripts/fel_flash_sd.py`（全量）或 `./scripts/fel_flash_sd.py --pkg-only`（仅内核包），脚本自动构建 xfel/SPI payload 并在线写 SD；详见 [DEBUG.md](../DEBUG.md)。
+- 日常更新：板端 `sfw` 命令 + `scripts/serial_flash.py`，通过 UART0 115200 握手后切 1500000 上传 `melis_pkg_nor.fex`，带帧 CRC/重传并写 SD `32800/bootA/bootB` 后自动重启。
+- D2 LED：`PD22`，正常运行 1 秒闪一次（亮 100ms/灭 900ms）。
+
+### SPI NOR 路径（当前不可用）
 
 - **Windows**：PhoenixSuit（全志官方），选 `melis_*_uart0_8Mnor.img`。
 - **Linux FEL**：

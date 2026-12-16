@@ -21,26 +21,24 @@ P0 环境/骨架 ──> P1 LCPI 基线 ──> P2 SD卡+USB ──> P3 8822CU �
 
 ## P1 · LCPI-PC-F133 基线
 
-- [ ] 烧录 `melis_d1s-wireless-disk_uart0_8Mnor.img`，串口出现 Melis 启动日志
-- [ ] 进入 shell / 基础命令可用
-- [ ] 确认 64MB DRAM、SPI NOR（16MB）与文件系统
+- [x] SD 启动镜像（FEL 在线写卡），串口 UART0 出现完整启动日志
+- [x] 进入 shell / 基础命令可用
+- [~] 64MB DRAM 正常；SD rootfs `D:` minfs 挂载；SPI NOR U8 无响应未使用
 
 ## P2 · 存储与 USB
 
 - [x] 板级配方：SDC0/TF 座为可移除 SD 卡（PF6 检测），SDC1 禁用
-- [ ] SD 卡插入识别、分区与文件系统挂载（FAT32/exFAT）
-- [ ] SD 卡读写/热插拔测试
-- [ ] USB1 Host 供电与枚举（先插 U 盘验证 HCD）
-- [ ] 插入 RTL8822CU，确认 VID:PID（`0bda:c82c` 等）
-- [ ] 确认 USB 2.0 / 3.0 枚举速度与稳定性
+- [x] SD 卡识别/分区/挂载（minfs rootfs；UDISK FAT 视卡内容）
+- [x] SD 原始读写（64KB 分块）+ 串口在线升级写三分区并重启
+- [x] USB1 Host EHCI highspeed 正常
+- [x] 插入 RTL8822CU 枚举成功：`0bda:c82c`，Wi-Fi iface2 / BT iface0，chip id 0x13
+- [x] 当前 USB 2.0 highspeed（speed=3）枚举
 
 ## P3 · RTL8822CU vendor driver
 
-- [ ] 把 `usb_intf.c` / `usb_ops_linux.c` 接到 Melis USB core
-- [ ] 寄存器控制 + 批量 IN/OUT 通路
-- [ ] 固件下载（`hal8822c_fw.c` 内嵌数组）、FW ready
-- [ ] EFUSE MAC、RF 校准
-- [ ] STA 扫描/连接/上网
+- [x] 通过 devourer `ITransport` 接入 Melis USB 同步 control/bulk API
+- [x] 寄存器控制 + 批量 IN/OUT 通路（EP0 `0xC0/0x40 req5`，bulk EP）
+- [~] devourer 8822C 编译链接完成；固件下载/FW ready/EFUSE/RF 校准待上板验证
 - [ ] **S3 AWDL raw 能力验证（Go/No-Go）**
 
 ### S3 验收（思路）

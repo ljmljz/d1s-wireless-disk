@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-14 · 阶段：**P0/P4 宿主侧完成；P2/P3 硬件 bring-up**
+> 最后更新：2026-12-16 · 阶段：**SD 启动/串口升级/USB 枚举完成；devourer 8822C 上板 bring-up 进行中**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -21,11 +21,11 @@
 
 ## P1 · LCPI-PC-F133 基线
 
-- [ ] 烧录 `out/d1s-wireless-disk/melis_d1s-wireless-disk_uart0_8Mnor.img`
-- [ ] 串口（UART0）出现 Melis 启动日志
-- [ ] 时钟 / DRAM（64MB）/ SPI NOR 正常
-- [ ] 进入 shell，基础命令可用
-- [ ] 确认 SPI NOR 分区与文件系统
+- [x] 通过 FEL 在线写 SD 启动板卡（SPI NOR U8 无响应，改走 SD 启动）
+- [x] 串口（UART0 PE2/PE3，115200）出现 Melis 启动日志
+- [~] 时钟 / DRAM（64MB）正常；SPI NOR 无响应（读取全 0xFF）
+- [x] 进入 shell，基础命令可用（`msh />`）
+- [~] SD 卡 rootfs `D:`（minfs）挂载正常；SPI NOR 未使用
 
 ## P2 · 存储、USB 与板级（进行中）
 
@@ -34,14 +34,19 @@
 - [x] SDC1 禁用（板载 TL8189，PG0..PG5 不复用）
 - [x] USB1 Host 保持启用（RTL8822CU）
 - [x] 新配置重新编译/打包验证
-- [ ] SD 卡识别、分区、FAT32/exFAT 挂载
-- [ ] SD 卡读写与热插拔测试
-- [ ] USB1 供电与枚举（先 U 盘验证）
-- [ ] 插入 RTL8822CU，读取 Wi-Fi + BT 双接口 VID:PID
-- [ ] 确认 BT interface 的 cmd/event/ACL 端点
-- [ ] 确认 USB 2.0/3.0 枚举速度
+- [x] D2 LED（PD22）状态指示：正常运行时 1 秒闪一次
+- [x] 串口在线升级命令 `sfw` + `scripts/serial_flash.py`（115200→1500000，帧 CRC/重传，自动写 SD 三分区并重启）
+- [x] 自定义 Melis USB 功能驱动（`rtl8822cu_usb_melis.c`）探测 Wi-Fi/BT 接口、vendor 控制读写
+- [x] 在线写 SD 工具链：`xfel` + `scripts/fel_sd` SPI payload + SD raw 分区布局（20MB logical offset）
+- [x] 启动日志/调试手册 [DEBUG.md](DEBUG.md)
+- [x] SD 卡识别、MBR/分区解析；`D:` minfs 挂载成功，`E:` FAT 视卡内容可挂载
+- [x] 原生 SD 读写（`mmc_block_write` 分块 64KB）与 boot0 启动验证
+- [x] USB1 Host 工作（EHCI highspeed），已直接枚举 RTL8822CU
+- [x] RTL8822CU `0bda:c82c` Wi-Fi iface2 + BT iface0 枚举成功，chip id 0x13
+- [x] BT 端点：intr IN 0x81 / bulk OUT 0x02 / bulk IN 0x82
+- [x] 当前 Melis EHCI 以 USB 2.0 highspeed（speed=3）枚举
 
-## P3 · RTL8822CU vendor driver 移植
+## P3 · RTL8822CU 驱动移植（devourer 用户态驱动为主）
 
 - [x] 选定 vendor 基线：`thales-dis-dr/rtl8822CU` v5.15.8.7
 - [x] 注入参考：`libc0607/rtl88x2cu-20230728`
@@ -55,6 +60,11 @@
 - [x] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
 - [x] vendor 调优补丁 `scripts/patch-rtl8822cu-vendor.py`：NR_XMITBUFF 4→16、MAX_XMITBUF_SZ 20K→32K
 - [x] vendor raw A-MPDU helper `rtl8822cu_monitor_xmit_mpdus()` + AGG_EN/DMA_TXAGG_NUM；适配层已调用
+- [x] 确定实际使用 **devourer**（Jaguar3/8822C 用户态驱动）而非直接移植 Linux vendor driver
+- [x] 复制 devourer `src/` + `hal/` 到 `third_party/devourer`，Jaguar3/8822C 子集编入 Melis 工程
+- [x] C++ 兼容层（Melis pthread 实现 `std::thread/mutex/condition_variable`，minimal `std::span`）
+- [x] Melis `ITransport` 适配（EP0 vendor control + bulk IN/OUT + rx_loop）与 C API 包装
+- [~] RtlJaguar3Device 8822C bring-up 首次上板（boot 后无日志/ADB，疑似 libstdc++ 静态构造/镜像体积，降级静默日志验证中）
 - [x] 硬件 A-MPDU：host + vendor 代码已实现（待真机验证）
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
@@ -107,7 +117,7 @@
 - [ ] 开机自启、看门狗、异常恢复
 - [ ] 传输进度 UI（LED / 屏）
 - [ ] 吞吐 / 功耗 / 发热
-- [ ] OTA / 恢复模式
+- [x] 串口 OTA（`sfw`）；`[ ]` ADB/文件系统 OTA 与 FEL 恢复流程
 - [ ] iOS / macOS 兼容矩阵
 
 ## 风险登记
@@ -129,7 +139,7 @@
 
 ## 备注
 
-- 每次推进后更新本文件与 README「当前状态」。
+- 每次推进后更新本文件、DEBUG.md、README「当前状态」与 docs/ 相关章节。
 - 宿主测试：`make -C tests && ./tests/test_airdrop`。
 - 命令入口统一 `source env.sh`。
 - 构建日志：`out/build-*.log`、`out/pack-*.log`。

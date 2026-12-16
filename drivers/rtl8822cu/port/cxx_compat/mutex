@@ -1,0 +1,75 @@
+#ifndef MELIS_CXX_MUTEX
+#define MELIS_CXX_MUTEX
+#include <pthread.h>
+#include <chrono>
+namespace std {
+class mutex {
+    pthread_mutex_t m_;
+public:
+    mutex() { pthread_mutex_init(&m_, nullptr); }
+    ~mutex() { pthread_mutex_destroy(&m_); }
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+    void lock() { pthread_mutex_lock(&m_); }
+    bool try_lock() { return pthread_mutex_trylock(&m_) == 0; }
+    void unlock() { pthread_mutex_unlock(&m_); }
+    pthread_mutex_t* native_handle() { return &m_; }
+};
+class recursive_mutex {
+    pthread_mutex_t m_;
+public:
+    recursive_mutex() {
+        pthread_mutexattr_t a;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&m_, &a);
+        pthread_mutexattr_destroy(&a);
+    }
+    ~recursive_mutex() { pthread_mutex_destroy(&m_); }
+    recursive_mutex(const recursive_mutex&) = delete;
+    recursive_mutex& operator=(const recursive_mutex&) = delete;
+    void lock() { pthread_mutex_lock(&m_); }
+    bool try_lock() { return pthread_mutex_trylock(&m_) == 0; }
+    void unlock() { pthread_mutex_unlock(&m_); }
+};
+template <class M> class lock_guard {
+    M& m_;
+public:
+    explicit lock_guard(M& m) : m_(m) { m_.lock(); }
+    ~lock_guard() { m_.unlock(); }
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+};
+struct defer_lock_t {};
+struct try_to_lock_t {};
+struct adopt_lock_t {};
+inline constexpr defer_lock_t defer_lock{};
+inline constexpr try_to_lock_t try_to_lock{};
+inline constexpr adopt_lock_t adopt_lock{};
+template <class M> class unique_lock {
+    M* m_ = nullptr;
+    bool owns_ = false;
+public:
+    unique_lock() = default;
+    explicit unique_lock(M& m) : m_(&m), owns_(true) { m.lock(); }
+    unique_lock(M& m, defer_lock_t) : m_(&m), owns_(false) {}
+    unique_lock(M& m, try_to_lock_t) : m_(&m), owns_(m.try_lock()) {}
+    unique_lock(M& m, adopt_lock_t) : m_(&m), owns_(true) {}
+    ~unique_lock() { if (owns_ && m_) m_->unlock(); }
+    unique_lock(const unique_lock&) = delete;
+    unique_lock& operator=(const unique_lock&) = delete;
+    unique_lock(unique_lock&& o) noexcept : m_(o.m_), owns_(o.owns_) { o.m_ = nullptr; o.owns_ = false; }
+    unique_lock& operator=(unique_lock&& o) noexcept {
+        if (this != &o) { if (owns_ && m_) m_->unlock(); m_ = o.m_; owns_ = o.owns_; o.m_ = nullptr; o.owns_ = false; }
+        return *this;
+    }
+    void lock() { if (!owns_ && m_) { m_->lock(); owns_ = true; } }
+    bool try_lock() { if (!owns_ && m_) { owns_ = m_->try_lock(); return owns_; } return false; }
+    void unlock() { if (owns_ && m_) { m_->unlock(); owns_ = false; } }
+    bool owns_lock() const { return owns_; }
+    explicit operator bool() const { return owns_; }
+    M* mutex() const { return m_; }
+    M* release() { M* r = m_; m_ = nullptr; owns_ = false; return r; }
+};
+} // namespace std
+#endif

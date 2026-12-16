@@ -228,8 +228,8 @@ size_t awdl_frame_build_mif(uint8_t *buf, size_t cap,
     p += 2;
     put16le(&buf[p], 0);
     p += 2;
-    put16le(&buf[p], 8770);
-    p += 2;
+    buf[p++] = 8770 >> 8; /* SRV port is big-endian on the wire */
+    buf[p++] = 8770 & 0xff;
     buf[p++] = (uint8_t)ilen;
     memcpy(&buf[p], inst, ilen);
     p += ilen;

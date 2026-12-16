@@ -26,6 +26,7 @@ struct airdrop_config {
     uint32_t max_file_mb;
     bool allow_everyone;
     bool enable_send;
+    uint16_t port;              /* 0 = default 8771 */
 };
 
 struct airdrop_stats {
@@ -44,6 +45,7 @@ int airdrop_poll(void);
 airdrop_state_t airdrop_state(void);
 void airdrop_get_stats(struct airdrop_stats *out);
 int airdrop_set_radio(const struct awdl_radio_ops *radio);
+void airdrop_set_verbose(bool on);
 int airdrop_set_bt(const struct bt_hci_ops *hci);
 int airdrop_set_transport(const struct opendrop_transport_ops *transport);
 int airdrop_send_file(const uint8_t peer[6], uint16_t port, const char *name,

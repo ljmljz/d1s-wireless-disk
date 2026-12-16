@@ -48,6 +48,13 @@ int opendrop_upload_begin(struct opendrop_upload *u, const uint8_t peer[6],
 int opendrop_upload_write(struct opendrop_upload *u, const void *data, size_t len);
 int opendrop_upload_end(struct opendrop_upload *u, int status);
 
+struct opendrop_upload_stream;
+struct opendrop_upload_stream *opendrop_upload_stream_begin(void);
+int opendrop_upload_stream_write(struct opendrop_upload_stream *u,
+                                 const void *data, size_t len);
+bool opendrop_upload_stream_complete(const struct opendrop_upload_stream *u);
+int opendrop_upload_stream_end(struct opendrop_upload_stream *u, int status);
+
 #ifdef __cplusplus
 }
 #endif

@@ -405,3 +405,258 @@ int airdrop_dvzip_writer_finish(struct airdrop_dvzip_writer *w)
         return -1;
     return dvzip_flush_block(w);
 }
+
+
+struct dvzip_stream {
+    struct airdrop_byte_sink sink;
+    int mode; /* 0 detect, 1 pass, 2 gzip, 3 dvzip, 4 fail */
+    uint8_t detect[6];
+    size_t detect_len;
+    z_stream z;
+    bool z_init;
+    bool gz_done;
+    uint8_t bhead[4];
+    size_t bhead_len;
+    uint32_t remaining;
+    bool stored;
+    bool block_active;
+    uint64_t out_bytes;
+    bool failed;
+};
+
+static int sink_emit(struct dvzip_stream *s, const void *data, size_t len)
+{
+    if (!len)
+        return 0;
+    if (s->sink.write(s->sink.ctx, data, len) != 0) {
+        s->failed = true;
+        return -1;
+    }
+    s->out_bytes += len;
+    return 0;
+}
+
+static int inflate_feed(struct dvzip_stream *s, const uint8_t *in, size_t len,
+                        bool block_end, bool *ended)
+{
+    uint8_t out[32768];
+    const uint8_t *p = in;
+    size_t left = len;
+    if (!s->z_init)
+        return -1;
+    for (;;) {
+        if (s->z.avail_in == 0 && left > 0) {
+            uInt take = left > 0xffffffffu ? 0xffffffffu : (uInt)left;
+            s->z.next_in = (Bytef *)p;
+            s->z.avail_in = take;
+            p += take;
+            left -= take;
+        }
+        s->z.next_out = out;
+        s->z.avail_out = sizeof(out);
+        int rc = inflate(&s->z, Z_NO_FLUSH);
+        size_t produced = sizeof(out) - s->z.avail_out;
+        if (produced && sink_emit(s, out, produced) != 0)
+            return -1;
+        if (rc == Z_STREAM_END) {
+            if (s->z.avail_in != 0 || left != 0)
+                return -1;
+            *ended = true;
+            return 0;
+        }
+        if (rc != Z_OK && rc != Z_BUF_ERROR)
+            return -1;
+        if (s->z.avail_in == 0 && left == 0) {
+            if (produced)
+                continue;
+            if (block_end)
+                return -1;
+            *ended = false;
+            return 0;
+        }
+    }
+}
+
+static int dvzip_feed(struct dvzip_stream *s, const uint8_t *data, size_t len)
+{
+    const uint8_t *p = data;
+    size_t left = len;
+    if (s->mode == 1)
+        return sink_emit(s, p, left);
+    if (s->mode == 2) {
+        if (s->gz_done)
+            return left ? -1 : 0;
+        bool ended = false;
+        if (inflate_feed(s, p, left, false, &ended) != 0)
+            return -1;
+        if (ended)
+            s->gz_done = true;
+        return 0;
+    }
+    while (left > 0) {
+        if (!s->block_active) {
+            size_t take = 4 - s->bhead_len;
+            if (take > left)
+                take = left;
+            memcpy(s->bhead + s->bhead_len, p, take);
+            s->bhead_len += take;
+            p += take;
+            left -= take;
+            if (s->bhead_len < 4)
+                break;
+            uint32_t v = get_be32(s->bhead);
+            s->bhead_len = 0;
+            s->stored = (v & 0x80000000u) != 0;
+            s->remaining = v & 0x7fffffffu;
+            if (!s->stored) {
+                memset(&s->z, 0, sizeof(s->z));
+                if (inflateInit2(&s->z, 15) != Z_OK) {
+                    s->failed = true;
+                    return -1;
+                }
+                s->z_init = true;
+            }
+            if (s->remaining == 0) {
+                if (!s->stored)
+                    return -1;
+                continue;
+            }
+            s->block_active = true;
+        }
+        if (s->stored) {
+            size_t take = left < s->remaining ? left : (size_t)s->remaining;
+            if (sink_emit(s, p, take) != 0)
+                return -1;
+            p += take;
+            left -= take;
+            s->remaining -= (uint32_t)take;
+            if (s->remaining == 0)
+                s->block_active = false;
+        } else {
+            size_t take = left < s->remaining ? left : (size_t)s->remaining;
+            bool ended = false;
+            bool block_end = (take == s->remaining);
+            if (inflate_feed(s, p, take, block_end, &ended) != 0)
+                return -1;
+            p += take;
+            left -= take;
+            s->remaining -= (uint32_t)take;
+            if (ended) {
+                inflateEnd(&s->z);
+                s->z_init = false;
+                s->block_active = false;
+                if (s->remaining != 0)
+                    return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+int airdrop_dvzip_reader_init(struct airdrop_dvzip_reader *r,
+                              const struct airdrop_byte_sink *sink)
+{
+    if (!r || !sink || !sink->write)
+        return -1;
+    r->impl = calloc(1, sizeof(struct dvzip_stream));
+    if (!r->impl)
+        return -1;
+    struct dvzip_stream *s = r->impl;
+    s->sink = *sink;
+    return 0;
+}
+
+int airdrop_dvzip_reader_write(struct airdrop_dvzip_reader *r,
+                               const void *data, size_t len)
+{
+    if (!r || !r->impl || (!data && len))
+        return -1;
+    struct dvzip_stream *s = r->impl;
+    if (s->failed)
+        return -1;
+    const uint8_t *p = data;
+    size_t left = len;
+    while (left > 0 && s->mode == 0) {
+        size_t take = 6 - s->detect_len;
+        if (take > left)
+            take = left;
+        memcpy(s->detect + s->detect_len, p, take);
+        s->detect_len += take;
+        p += take;
+        left -= take;
+        if (s->detect_len >= 2 && s->detect[0] == 0x1f && s->detect[1] == 0x8b) {
+            memset(&s->z, 0, sizeof(s->z));
+            if (inflateInit2(&s->z, 15 + 16) != Z_OK)
+                return -1;
+            s->z_init = true;
+            s->mode = 2;
+        } else if (s->detect_len >= 6) {
+            if (memcmp(s->detect, "070707", 6) == 0 ||
+                memcmp(s->detect, "070701", 6) == 0 ||
+                memcmp(s->detect, "070702", 6) == 0) {
+                s->mode = 1;
+            } else {
+                s->mode = 3;
+            }
+        } else {
+            break;
+        }
+        const uint8_t *d = s->detect;
+        size_t dl = s->detect_len;
+        s->detect_len = 0;
+        if (dvzip_feed(s, d, dl) != 0)
+            return -1;
+    }
+    if (left > 0 && dvzip_feed(s, p, left) != 0)
+        return -1;
+    return s->failed ? -1 : 0;
+}
+
+int airdrop_dvzip_reader_finish(struct airdrop_dvzip_reader *r)
+{
+    if (!r || !r->impl)
+        return -1;
+    struct dvzip_stream *s = r->impl;
+    if (s->failed)
+        return -1;
+    if (s->mode == 0) {
+        if (!s->detect_len)
+            return -1;
+        /* Too short to classify; let the decoder reject it. */
+        return -1;
+    }
+    if (s->mode == 2) {
+        if (!s->gz_done) {
+            bool ended = false;
+            if (inflate_feed(s, (const uint8_t *)"", 0, true, &ended) != 0)
+                return -1;
+            if (!ended)
+                return -1;
+            s->gz_done = true;
+        }
+        if (s->z_init) {
+            inflateEnd(&s->z);
+            s->z_init = false;
+        }
+        return 0;
+    }
+    if (s->mode == 3) {
+        if (s->block_active || s->bhead_len != 0 || s->z_init)
+            return -1;
+        return s->out_bytes ? 0 : -1;
+    }
+    if (s->mode == 1)
+        return s->out_bytes ? 0 : -1;
+    return -1;
+}
+
+void airdrop_dvzip_reader_free(struct airdrop_dvzip_reader *r)
+{
+    if (!r || !r->impl)
+        return;
+    struct dvzip_stream *s = r->impl;
+    if (s->z_init)
+        inflateEnd(&s->z);
+    free(s);
+    r->impl = NULL;
+}

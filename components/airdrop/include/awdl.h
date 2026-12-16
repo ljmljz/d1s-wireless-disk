@@ -57,6 +57,7 @@ int awdl_poll(void);
 int awdl_get_peers(struct awdl_peer *out, int max);
 int awdl_on_rx_frame(const void *frame, uint32_t len, int8_t rssi);
 int awdl_set_local_addr(const uint8_t addr[AWDL_ETH_ALEN]);
+int awdl_set_service_id(const char *service_id);
 int awdl_set_peer_ops(const struct awdl_peer_ops *peers);
 int awdl_get_master(uint8_t out[AWDL_ETH_ALEN]);
 bool awdl_is_synced(void);

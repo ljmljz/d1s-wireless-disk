@@ -5,6 +5,16 @@
 #include "opendrop.h"
 #include "airdrop_mdns.h"
 
+#include <stdio.h>
+#include <string.h>
+
+static int g_verbose;
+
+void airdrop_set_verbose(bool on)
+{
+    g_verbose = on ? 1 : 0;
+}
+
 static struct {
     struct airdrop_config cfg;
     struct airdrop_stats stats;
@@ -45,15 +55,17 @@ static void on_frame(const void *frame, uint32_t len, int8_t rssi)
 static int on_discover(const uint8_t *peer, const char *name)
 {
     (void)peer;
-    (void)name;
+    if (g_verbose)
+        fprintf(stderr, "[airdrop] /Discover from peer (%s)\n", name ? name : "");
     return 0;
 }
 
 static int on_ask(const uint8_t *peer, const char *filename, uint64_t size)
 {
     (void)peer;
-    (void)filename;
-    (void)size;
+    if (g_verbose)
+        fprintf(stderr, "[airdrop] /Ask file=\"%s\" size=%llu\n",
+                filename ? filename : "", (unsigned long long)size);
     g_airdrop.state = AIRDROP_STATE_RECEIVING;
     return 0;
 }
@@ -62,8 +74,10 @@ static int on_upload(const uint8_t *peer, const char *filename,
                      const void *data, uint32_t len)
 {
     (void)peer;
-    (void)filename;
     (void)data;
+    if (g_verbose)
+        fprintf(stderr, "[airdrop] /Upload file=\"%s\" chunk=%u\n",
+                filename ? filename : "", len);
     g_airdrop.stats.bytes_received += len;
     return 0;
 }
@@ -71,7 +85,9 @@ static int on_upload(const uint8_t *peer, const char *filename,
 static void on_done(const uint8_t *peer, const char *filename, int status)
 {
     (void)peer;
-    (void)filename;
+    if (g_verbose)
+        fprintf(stderr, "[airdrop] done file=\"%s\" status=%d\n",
+                filename ? filename : "", status);
     if (status == 0)
         g_airdrop.stats.transfers_ok++;
     else
@@ -169,7 +185,8 @@ int airdrop_start(void)
     }
     g_airdrop.opendrop_ready = 1;
 
-    if (airdrop_mdns_init(g_airdrop.cfg.device_name, 8771) != 0 ||
+    uint16_t port = g_airdrop.cfg.port ? g_airdrop.cfg.port : 8771;
+    if (airdrop_mdns_init(g_airdrop.cfg.device_name, port) != 0 ||
         airdrop_mdns_start() != 0) {
         g_airdrop.state = AIRDROP_STATE_ERROR;
         return -1;
@@ -183,16 +200,17 @@ int airdrop_start(void)
 
     if (g_airdrop.bt) {
         struct airdrop_ble_config bcfg = {
-            .advertise_ms = 1000,
-            .watch_ms = 10000,
-            .scan = true,
+            .advertise_ms = 120000,
+            .watch_ms = 0,
+            .scan = false,
+            .continuous = true,
         };
         if (airdrop_ble_init(g_airdrop.bt, &bcfg) == 0 &&
             airdrop_ble_start() == 0) {
             g_airdrop.bt_active = 1;
         }
     }
-    if (!g_airdrop.bt_active && start_awdl() != 0) {
+    if (start_awdl() != 0) {
         g_airdrop.state = AIRDROP_STATE_ERROR;
         return -1;
     }

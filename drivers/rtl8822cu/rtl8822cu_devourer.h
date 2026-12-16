@@ -1,0 +1,112 @@
+#ifndef RTL8822CU_DEVOURER_H
+#define RTL8822CU_DEVOURER_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct rtl8822cu_dev;
+
+struct rtl8822cu_dev_config {
+    uint16_t vid;               /* 0 = 0x0bda */
+    uint16_t pid;               /* 0 = 0xc82c */
+    uint8_t channel;            /* default 6 (AWDL probe channel) */
+    uint8_t width_mhz;          /* 20 / 40 / 80 (default 20) */
+    const char *tx_mode;        /* devourer TxMode spec, default "6M" */
+    int retry_limit;            /* 0 -> default 7 */
+    bool skip_reset;            /* skip libusb_reset_device on open */
+    bool enable_rx;             /* start bulk-IN RX loop (default true) */
+    int log_level;              /* 0 trace .. 5 silent; -1 = default Warn */
+    const char *lock_dir;       /* exclusive adapter lock directory, NULL=/tmp */
+};
+
+struct rtl8822cu_dev_info {
+    char chip_name[32];
+    char marketing_names[64];
+    uint8_t mac[6];
+    bool has_mac;
+    uint8_t channel;
+    uint8_t width_mhz;
+    bool rx_running;
+};
+
+typedef void (*rtl8822cu_rx_cb)(const void *frame, uint32_t len,
+                                int8_t rssi, uint32_t tsfl,
+                                uint16_t rate, uint8_t bw, bool ampdu,
+                                void *ctx);
+
+/* Open the RTL8822CU through libusb, detach the kernel rtw88/btusb drivers,
+ * bring up the Realtek Jaguar3 8822C backend and start monitor RX. */
+struct rtl8822cu_dev *rtl8822cu_dev_open(const struct rtl8822cu_dev_config *cfg,
+                                         char *err, size_t err_cap);
+void rtl8822cu_dev_close(struct rtl8822cu_dev *dev);
+
+/* Bind the device to the generic rtw_raw_backend so that
+ * rtl8822cu_awdl_radio_ops() (drivers/rtl8822cu/port/rtl8822cu_awdl.c) drives
+ * this adapter. Must be called after open. */
+int rtl8822cu_dev_bind_raw(struct rtl8822cu_dev *dev);
+
+/* Drain queued RX frames on the caller's thread and dispatch rx callback. */
+int rtl8822cu_dev_poll(struct rtl8822cu_dev *dev);
+void rtl8822cu_dev_set_rx(struct rtl8822cu_dev *dev, rtl8822cu_rx_cb cb,
+                          void *ctx);
+uint32_t rtl8822cu_dev_rx_dropped(struct rtl8822cu_dev *dev);
+
+int rtl8822cu_dev_get_info(struct rtl8822cu_dev *dev,
+                           struct rtl8822cu_dev_info *out);
+int rtl8822cu_dev_get_mac(struct rtl8822cu_dev *dev, uint8_t out[6]);
+int rtl8822cu_dev_get_tsf(struct rtl8822cu_dev *dev, uint64_t *tsf_us);
+int rtl8822cu_dev_set_channel(struct rtl8822cu_dev *dev, uint8_t channel,
+                              uint8_t width_mhz);
+int rtl8822cu_dev_tx_frame(struct rtl8822cu_dev *dev, const void *frame,
+                           uint32_t len);
+int rtl8822cu_dev_tx_frames(struct rtl8822cu_dev *dev,
+                            const void *const *frames,
+                            const uint32_t *lens, int count);
+int rtl8822cu_dev_tx_inflight(struct rtl8822cu_dev *dev, uint32_t *out);
+int rtl8822cu_dev_tx_stats(struct rtl8822cu_dev *dev,
+                           uint64_t *submitted, uint64_t *failed,
+                           uint32_t *inflight);
+int rtl8822cu_dev_rx_agg_stats(struct rtl8822cu_dev *dev,
+                               uint64_t *frames, uint64_t *paggr,
+                               uint64_t *ppdus, uint32_t *max_run);
+
+struct rtl8822cu_dev_rx_timing {
+    uint64_t data_frames;
+    uint64_t data_bytes;
+    uint64_t gap_hist[8];   /* <=100us,250,500,1ms,2ms,5ms,10ms,>10ms */
+    uint64_t gap_total_us;
+    uint64_t gap_max_us;
+    uint64_t gap_count;
+    uint64_t tsf_gap_hist[8];
+    uint64_t tsf_gap_total_us;
+    uint64_t tsf_gap_max_us;
+    uint64_t tsf_gap_count;
+    uint64_t poll_frames;
+    uint64_t poll_delay_sum_us;
+    uint64_t poll_delay_max_us;
+    uint64_t q_drops;
+    uint32_t q_max_depth;
+};
+int rtl8822cu_dev_rx_timing_stats(struct rtl8822cu_dev *dev,
+                                  struct rtl8822cu_dev_rx_timing *out);
+void rtl8822cu_dev_set_rx_data_filter(struct rtl8822cu_dev *dev,
+                                      const uint8_t mac[6]);
+int rtl8822cu_dev_get_cca(struct rtl8822cu_dev *dev, bool *primary_disabled,
+                          bool *edcca_disabled);
+int rtl8822cu_dev_set_cca(struct rtl8822cu_dev *dev, bool primary_disabled,
+                          bool edcca_disabled);
+int rtl8822cu_dev_set_tx_power_offset(struct rtl8822cu_dev *dev, int qdb);
+int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
+                                    const uint8_t mac[6]);
+int rtl8822cu_dev_set_mac_loopback(struct rtl8822cu_dev *dev, bool enable);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

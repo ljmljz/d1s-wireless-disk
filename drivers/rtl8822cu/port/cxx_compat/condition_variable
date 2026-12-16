@@ -1,0 +1,43 @@
+#ifndef MELIS_CXX_CONDITION_VARIABLE
+#define MELIS_CXX_CONDITION_VARIABLE
+#include <pthread.h>
+#include <chrono>
+#include <ctime>
+#include <unistd.h>
+#include "mutex"
+namespace std {
+enum class cv_status { no_timeout, timeout };
+class condition_variable {
+    pthread_cond_t c_;
+public:
+    condition_variable() { pthread_cond_init(&c_, nullptr); }
+    ~condition_variable() { pthread_cond_destroy(&c_); }
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+    void notify_one() { pthread_cond_signal(&c_); }
+    void notify_all() { pthread_cond_broadcast(&c_); }
+    void wait(unique_lock<mutex>& lk) {
+        pthread_cond_wait(&c_, lk.mutex()->native_handle());
+    }
+    template <class Pred> void wait(unique_lock<mutex>& lk, Pred pred) {
+        while (!pred()) wait(lk);
+    }
+    template <class Rep, class Period, class Pred>
+    bool wait_for(unique_lock<mutex>& lk, const chrono::duration<Rep, Period>& rel, Pred pred) {
+        auto end = chrono::steady_clock::now() + rel;
+        while (!pred()) {
+            auto rem = chrono::duration_cast<chrono::microseconds>(end - chrono::steady_clock::now()).count();
+            if (rem <= 0) return false;
+            lk.unlock();
+            usleep((unsigned int)(rem > 1000 ? 1000 : rem));
+            lk.lock();
+        }
+        return true;
+    }
+    template <class Rep, class Period>
+    cv_status wait_for(unique_lock<mutex>& lk, const chrono::duration<Rep, Period>& rel) {
+        return wait_for(lk, rel, [] { return false; }) ? cv_status::no_timeout : cv_status::timeout;
+    }
+};
+} // namespace std
+#endif

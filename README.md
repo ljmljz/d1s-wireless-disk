@@ -124,8 +124,9 @@ make -C tests && ./tests/test_airdrop
 - [x] mbedTLS TCP+TLS transport（客户端/服务端，Melis 需 `CONFIG_NETWORK/LWIP/MBEDTLS`）
 - [x] PC Web 端 `:8080`（设备列表 + 大文件流式落盘转发，宿主测试通过）
 - [x] Host AWDL Block Ack/A-MPDU 聚合 + vendor patch（16 槽 TX、raw A-MPDU helper，待上板）
-- [ ] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口）
-- [ ] SD 卡挂载与文件系统
+- [x] 从 SD 卡启动、串口在线升级（`sfw`）、D2 LED 心跳
+- [x] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口，chip id 0x13）
+- [~] devourer 8822C 用户态驱动上板 bring-up
 - [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）
 - [ ] AirDrop 接收链路打通（真机）
 

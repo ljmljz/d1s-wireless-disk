@@ -22,6 +22,7 @@ struct airdrop_ble_config {
     uint32_t advertise_ms;
     uint32_t watch_ms;
     bool scan;
+    bool continuous;
     uint8_t apple_id[4];
 };
 
