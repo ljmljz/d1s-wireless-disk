@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-16 · 阶段：**SD 启动/串口升级/USB 枚举完成；devourer 8822C 上板 bring-up 进行中**
+> 最后更新：2026-12-16 · 阶段：**全链路已上电启动（Wi-Fi InitWrite / lwIP awdl0 / mDNS / TLS / BLE BD_ADDR），待真机 AirDrop 端到端验证**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -34,7 +34,7 @@
 - [x] SDC1 禁用（板载 TL8189，PG0..PG5 不复用）
 - [x] USB1 Host 保持启用（RTL8822CU）
 - [x] 新配置重新编译/打包验证
-- [x] D2 LED（PD22）状态指示：正常运行时 1 秒闪一次
+- [~] D2 LED（PD22）：已确认 active-low，独立 `led` 线程 1 秒心跳；待上板确认
 - [x] 串口在线升级命令 `sfw` + `scripts/serial_flash.py`（115200→1500000，帧 CRC/重传，自动写 SD 三分区并重启）
 - [x] 自定义 Melis USB 功能驱动（`rtl8822cu_usb_melis.c`）探测 Wi-Fi/BT 接口、vendor 控制读写
 - [x] 在线写 SD 工具链：`xfel` + `scripts/fel_sd` SPI payload + SD raw 分区布局（20MB logical offset）
@@ -64,7 +64,12 @@
 - [x] 复制 devourer `src/` + `hal/` 到 `third_party/devourer`，Jaguar3/8822C 子集编入 Melis 工程
 - [x] C++ 兼容层（Melis pthread 实现 `std::thread/mutex/condition_variable`，minimal `std::span`）
 - [x] Melis `ITransport` 适配（EP0 vendor control + bulk IN/OUT + rx_loop）与 C API 包装
-- [~] RtlJaguar3Device 8822C bring-up 首次上板（boot 后无日志/ADB，疑似 libstdc++ 静态构造/镜像体积，降级静默日志验证中）
+- [x] 完整 AirDrop main 从 `rtl-wireless-disk` 移植到 Melis（去掉 signal/TAP/stat/getenv，BT 用 `rtl8822cu_bt_melis`）
+- [x] lwIP IPv6 + mbedTLS + awdl0 netif + mDNS responder + platform_melis 编译通过
+- [x] 为 `app_entry` 创建 256KB 独立线程；LED 独立线程
+- [x] RtlJaguar3Device 8822C bring-up：`InitWrite done`、ACK responder、CCA gates、radio info 正常；根因为 USB 驱动未注册导致 control `-19 ENODEV`
+- [x] lwIP `awdl0` netif + mDNS responder + TLS listener（8770/8771）正常启动
+- [x] 修复 Melis lwIP `erx/etx` 优先级 `0x90` 超限（`RT_LWIP_ETHTHREAD_PRIORITY=20`）
 - [x] 硬件 A-MPDU：host + vendor 代码已实现（待真机验证）
 - [ ] **AWDL 能力验证（Go/No-Go）**
   - [ ] monitor 模式
@@ -81,9 +86,12 @@
 - [x] BT-first 流程接入 `airdrop_set_bt()`（BLE 唤醒后启 AWDL）
 - [x] USB HCI transport + `0xfc20` 固件分片下载（`rtl8822cu_bt`）
 - [x] 宿主模拟 HCI 测试（advertising/scan/report/wake 检测/周期切换）
-- [ ] 真机枚举 BT interface + 确定端点
+- [x] 真机枚举 BT interface + 确定端点（intr 0x81 / bulk 0x02 / bulk 0x82）
+- [x] Melis BT transport `rtl8822cu_bt_melis` 接入 main
 - [x] BT 固件 `RTBTCore` section/subsection 解析（eco/prio/key_id）
-- [ ] 真机 HCI Reset / BD_ADDR / BLE advertise + scan
+- [x] 真机 HCI Reset / Read BD_ADDR（`BLE ready: bd_addr=...`）
+- [x] BT 固件下载（HCI command control endpoint + interrupt URB interval 修复）
+- [ ] 真机 BLE advertise + scan
 - [ ] BLE wake 与 AWDL 启停真机联调
 
 ## P4 · AirDrop 协议栈（宿主侧已实现）
@@ -106,10 +114,12 @@
 - [x] AirDrop HTTPS 接收服务器骨架 `opendrop_server`（8771，多请求连接、chunked）
 - [x] 大文件流式：发送端 reader/path + DVZip 分块流式；Web 大 body 落临时文件
 - [x] `scripts/new-board.sh` 自动启用 `CONFIG_NETWORK/LWIP/MBEDTLS`
-- [x] 自签证书脚本 `scripts/gen-airdrop-cert.sh`; 平台从 `/mnt/airdrop/` 读取
+- [x] zlib 编入工程（DVZip 所需 `compress2/inflate`）
+- [x] 串口升级上传最新 1,064,960B 包并写 3 分区成功
+- [x] 自签证书脚本 `scripts/gen-airdrop-cert.sh`; 平台从 `/mnt/D/airdrop/` 读取，接收文件写 `/mnt/E/airdrop`
 - [ ] Apple 身份/证书策略（contacts-only 仍只支持 Everyone）
 - [ ] Apple 归档元数据/预览解析
-- [ ] `components/storage` / `components/ui` 真机联动
+- [~] `components/storage` / `components/ui` 真机联动：存储路径 `/mnt/E/airdrop` 已初始化；待真机传输验证
 - [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
 
 ## P5 · 产品化

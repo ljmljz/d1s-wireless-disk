@@ -1,16 +1,18 @@
 # DEBUG / 板卡调试手册
 
 > 最后更新：2026-12-16 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
+>
+> 当前阶段：Melis 4.0 全链路已启动——Wi-Fi `InitWrite`、lwIP/AWDL bridge、mDNS、TLS、BLE（HCI 固件下载/BD_ADDR）均已就绪；待做 iPhone/AWDL 真机端到端验证。
 
 ## 1. 物理连接
 
 | 功能 | 引脚 / 接口 | 说明 |
 |------|-------------|------|
-| 调试串口 UART0 | `PE2`=TX、`PE3`=RX、`GND`（P2: pin3/pin4/pin1） | 115200 8N1，USB 串口 CH343 `1a86:55d3` → `/dev/ttyACM0` |
+| 调试串口 UART0 | `PE2`=TX、`PE3`=RX、`GND`（P2: pin3/pin4/pin1） | 115200 8N1，USB 串口 CH343 `1a86:55d3` → `/dev/ttyACM0` 或 `/dev/ttyACM1`（按枚举顺序漂移，脚本已支持自动探测） |
 | FEL USB | USB0 Type-C OTG | `1f3a:efe8`；串口 RTS 接 FEL 控制；udev 规则 `99-allwinner-fel.rules` |
 | Wi-Fi/BT | USB1 Type-C HOST | RTL8822CU `0bda:c82c` |
 | SD 卡 | SDC0（TF 座） | 4-bit，检测脚 PF6；当前系统从 SD 卡启动（SPI NOR 不可用/未响应） |
-| 状态灯 D2 | `PD22` | 经 Q1 驱动，高电平点亮；正常运行时亮 100ms / 灭 900ms（1 秒闪一次） |
+| 状态灯 D2 | `PD22` | 经 Q1 驱动，**低电平点亮（active-low）**；独立 `led` 线程亮 100ms / 灭 900ms（1 秒闪一次） |
 | USB0 运行态 gadget | `18d1:d002`（Melis adbd） | 板子正常启动后会枚举；UART0 仍为调试控制台 |
 
 ## 2. 构建与打包
@@ -24,7 +26,9 @@ pack -a sdcard     # SD 卡镜像：out/d1s-wireless-disk/melis_d1s-wireless-dis
 pack -a nor        # SPI NOR 镜像（当前板子不用）
 ```
 
-产物目录：`sdk/d1s-melis/out/d1s-wireless-disk/image/`
+产物目录：`sdk/d1s-melis/out/d1s-wireless-disk/image/`。
+
+> 命名说明：`ekernel/Makefile` 中 `MOD_NAME := melis30` 是历史构建模块名，因此产物仍叫 `ekernel/melis30.elf/.bin`；实际版本来自 `include/melis/eboot/boot.h` 的 `MELIS_VERSION "4.0.0"`，启动 banner 已显示 `version : V4.0.0`。
 - `melis_pkg_nor.fex`：内核/协议栈包（串口升级时上传的文件）
 - `boot0_card.fex`、`sunxi_mbr_card.fex`、`env.fex`、`data_udisk.fex`：首次 FEL 写卡用
 
@@ -126,8 +130,42 @@ pack -a nor        # SPI NOR 镜像（当前板子不用）
   - `drivers/rtl8822cu/rtl8822cu_devourer.{cpp,h}`：Melis transport 实现 + 参考 C API；
   - `drivers/rtl8822cu/port/cxx_compat/{thread,mutex,condition_variable,span}`：基于 Melis pthread 的 C++ 兼容层；
 - Kbuild 调整：C++ 改为 `-std=gnu++17 -fexceptions`；`include/melis/ktimer.h` 增加 `extern "C"` 修正 C++ 链接；
-- 已能编译/链接 `RtlJaguar3Device` + HalJaguar3 + 8822C PHY/FW；kernel text 从 ~1.14MB 增至 ~2.0MB（libstdc++/异常表）；
-- 当前问题：包含 devourer 的第一次上板 `app_entry` 之后无日志/无 ADB，疑似 libstdc++ 静态构造或镜像过大导致启动异常；下一轮用 `DEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_SILENT` 减少 libstdc++ iostream/locale 依赖后验证启动，并保留 `printf` 步骤日志定位 bring-up 卡点。
+- 已能编译/链接 `RtlJaguar3Device` + HalJaguar3 + 8822C PHY/FW；当前 kernel 统计约 text 2.40MB / data 2.20MB / bss 0.48MB（含 lwIP、mbedTLS、AirDrop、devourer、zlib）；
+- 完整 AirDrop main 已从 `rtl-wireless-disk/apps/airdropd/src/main.c` 移植：
+  - 去掉 Linux signal/TAP/stat/getenv 依赖；`getenv` 返回 NULL，`nanosleep`/`sched_yield` 改为 `platform_sleep_ms`/`rt_thread_yield`；
+  - BT 改用 `rtl8822cu_bt_melis_*`；TX 队列缩小为 64 项、1 个 worker；
+  - `app_entry` 创建独立 `led` 线程和 256KB 栈的 `airdropd` 线程，主流程不再跑在 16KB 的 `kstartup` 栈上。
+
+### 5.1 已验证的启动路径
+
+```
+[rtl_usb] register driver rc=0 wifi=1 bt=1
+[airdropd] usb wifi present=1 bt present=1
+[wifi] InitWrite ch=6 bw=20
+...
+[wifi] InitWrite done
+[airdropd] hardware ACK responder armed
+[airdropd] CCA gates primary=on edcca=on
+[airdropd] radio: RTL8822C (RTL8812CU/RTL8822CU) ch=6/20MHz rx=1
+lwIP-2.1.0 initialized!
+[airdropd] L3 bridge awdl0 ifindex=2 ipv6=fe80::0000:00ff:fe00:0001
+[airdropd] mDNS responder on ff02::fb:5353 service_id=020000000001 name="RTL8822CU-Drop"
+[airdropd] BLE ready: bd_addr=e3:e7:f3:b7:f6:f8
+[airdropd] WebUI: http://0.0.0.0:8080/
+[airdropd] AirDrop receiver on :8770 (TLS)
+[airdropd] AirDrop receiver also on :8771 (TLS)
+[airdropd] started: name="RTL8822CU-Drop" save=/mnt/E/airdrop
+```
+
+### 5.2 已解决：InitWrite / 网络 / BT 根因
+
+- **`InitWrite` 之前控制传输全是 `-19 ENODEV`**：`rtl8822cu_usb_melis_init()` 没有调用点，`g_wifi.ready == 0`。已在 `main.c` 打开 radio 前注册 USB 功能驱动并等待 Wi-Fi/BT present。
+- **lwIP 线程优先级断言**：Melis 的 lwIP `ethernetif.c` 默认 `RT_ETHERNETIF_THREAD_PREORITY=0x90`（144），超过 `RT_THREAD_PRIORITY_MAX=32`。已在 SDK `rtconfig.h` 定义 `RT_LWIP_ETHTHREAD_PRIORITY=20`、`RT_LWIP_ETHTHREAD_STACKSIZE=2048`。
+- **BT HCI 固件下载/BD_ADDR**：
+  - RTL8822CU USB HCI 的 command 走 control endpoint `bmRequestType=0x20, bRequest=0`，数据去掉 H4 `0x01` 前缀；ACL bulk OUT 去掉 H4 `0x02` 前缀；固件分片编号按 btrtl `frag_num = len/252 + 1` 处理。
+  - Melis `usb_bulk_msg()` 用于 interrupt IN 管道时未设置 `urb->interval`，报 `usb_submit_urb: interval ERROR` 且每次超时；已在 SDK `usb_msg_base.c` 对 `usb_pipeint(pipe)` 改用 `usb_fill_int_urb()`。
+- **路径**：Melis POSIX `fopen()` 使用 `/mnt/D`（minfs rootfs）和 `/mnt/E`（FAT UDISK），原有 `d:/...` 路径会失败。固件/TLS 证书由 `data_udisk.fex` 放到 `/mnt/D`，接收文件目录改为 `/mnt/E/airdrop`。
+- **残留风险**：C++ 异常展开（`.eh_frame`/`__register_frame_info`）仍不可靠；当前正常 bring-up 路径不再抛异常，`kernel.lds` 已保留 `.eh_frame` 8 字节对齐修复。
 
 ## 6. 常用检查命令
 
@@ -135,7 +173,7 @@ pack -a nor        # SPI NOR 镜像（当前板子不用）
 # 串口抓取
 python3 - <<'PY'
 import os,termios,time,select
-fd=os.open('/dev/ttyACM0',os.O_RDWR|os.O_NOCTTY)
+fd=os.open('/dev/ttyACM1',os.O_RDWR|os.O_NOCTTY)
 a=termios.tcgetattr(fd); a[0]=a[1]=a[3]=0; a[2]=termios.CS8|termios.CREAD|termios.CLOCAL
 a[4]=a[5]=termios.B115200; a[6][termios.VMIN]=0; a[6][termios.VTIME]=0
 termios.tcsetattr(fd,termios.TCSANOW,a)
@@ -147,7 +185,7 @@ PY
 
 # 查看 USB
 lsusb
-ls -l /dev/ttyACM0 /dev/bus/usb/001/*
+ls -l /dev/ttyACM1 /dev/bus/usb/001/*
 
 # 反查地址（异常/backtrace）
 riscv64-unknown-elf-addr2line -f -e ekernel/melis30.elf 0x400xxxxx
@@ -155,10 +193,13 @@ riscv64-unknown-elf-addr2line -f -e ekernel/melis30.elf 0x400xxxxx
 
 ## 7. 已验证 / 未决
 
-- [x] 从 SD 卡启动 Melis 到 `app_entry`，D2 LED 1 秒心跳
+- [x] 从 SD 卡启动 Melis 到 `app_entry`；D2 LED 已改为 active-low 独立线程心跳
 - [x] USB 枚举 RTL8822CU Wi-Fi + BT 接口并读到 chip id 0x13
 - [x] 串口在线升级（sfw）端到端写 SD 并软重启成功
 - [x] FEL 在线写 SD 全量镜像成功
 - [ ] SPI NOR（U8）无响应（读取全 0xFF），当前仅使用 SD 启动
-- [ ] devourer 8822C bring-up 上板验证
-- [ ] BT HCI/BLE、AWDL/AirDrop 真机链路
+- [x] devourer 8822C bring-up：`InitWrite done`、TX/RX、ACK responder、CCA gates、radio info 正常
+- [x] lwIP IPv6 + `awdl0` netif + mDNS responder 启动
+- [x] AirDrop TLS 证书加载，8770/8771 TLS listener 启动
+- [x] BT 固件下载、HCI Reset/Read BD_ADDR（`BLE ready: bd_addr=...`）成功
+- [ ] BLE advertise/scan 与 AWDL/AirDrop 真机端到端链路

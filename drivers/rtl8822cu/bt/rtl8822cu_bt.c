@@ -22,19 +22,19 @@ static int bt_bulk_out(struct rtl8822cu_bt *bt, const void *buf, uint32_t len)
 }
 
 static int bt_event_in(struct rtl8822cu_bt *bt, void *buf, uint32_t len,
-                       uint32_t *actual)
+                       uint32_t timeout_ms, uint32_t *actual)
 {
     if (!bt->ready || !bt->usb_ops)
         return RTW_ENOSYS;
     struct rtw_usb_dev dev = bt->usb;
     if (bt->usb_ops->intr_in && dev.ep_intr)
-        return bt->usb_ops->intr_in(&dev, buf, len, 1000, actual);
+        return bt->usb_ops->intr_in(&dev, buf, len, timeout_ms, actual);
     if (bt->usb_ops->bulk_in && dev.ep_intr) {
         dev.ep_in = dev.ep_intr;
-        return bt->usb_ops->bulk_in(&dev, buf, len, 1000, actual);
+        return bt->usb_ops->bulk_in(&dev, buf, len, timeout_ms, actual);
     }
     if (bt->usb_ops->bulk_in)
-        return bt->usb_ops->bulk_in(&dev, buf, len, 1000, actual);
+        return bt->usb_ops->bulk_in(&dev, buf, len, timeout_ms, actual);
     return RTW_ENOSYS;
 }
 
@@ -45,7 +45,7 @@ static int bt_wait_cmd_complete(struct rtl8822cu_bt *bt, uint16_t opcode,
     for (int tries = 0; tries < 8; tries++) {
         uint32_t actual = 0;
         memset(ev, 0, sizeof(ev));
-        int rc = bt_event_in(bt, ev, sizeof(ev), &actual);
+        int rc = bt_event_in(bt, ev, sizeof(ev), 1000, &actual);
         if (rc != 0)
             return rc;
         if (actual < 7 || ev[0] != 0x04 || ev[1] != 0x0e)
@@ -72,16 +72,24 @@ static int rtl_send_cmd(void *priv, uint16_t opcode, const void *params,
 {
     struct rtl8822cu_bt *bt = priv;
     (void)timeout_ms;
-    uint8_t pkt[4 + 255];
+    uint8_t pkt[3 + 255];
     if (!bt || !bt->ready)
         return -1;
-    pkt[0] = 0x01;
-    pkt[1] = (uint8_t)opcode;
-    pkt[2] = (uint8_t)(opcode >> 8);
-    pkt[3] = plen;
+    /* USB HCI (btusb-compatible): commands go over the control endpoint as
+     * an HCI command packet WITHOUT the H4 0x01 packet-type byte:
+     *   bmRequestType=0x20 (class, host->device), bRequest=0,
+     *   data = opcode_le16 + plen + params. */
+    pkt[0] = (uint8_t)opcode;
+    pkt[1] = (uint8_t)(opcode >> 8);
+    pkt[2] = plen;
     if (plen && params)
-        memcpy(&pkt[4], params, plen);
-    int rc = bt_bulk_out(bt, pkt, (uint32_t)plen + 4);
+        memcpy(&pkt[3], params, plen);
+    int rc;
+    if (bt->usb_ops->control)
+        rc = bt->usb_ops->control(&bt->usb, 0x20, 0x00, 0, 0, pkt,
+                                  (uint16_t)(plen + 3));
+    else
+        rc = bt_bulk_out(bt, pkt, (uint32_t)plen + 3);
     if (rc != 0)
         return -1;
     rc = bt_wait_cmd_complete(bt, opcode, resp, resp_len);
@@ -94,16 +102,17 @@ static int rtl_send_acl(void *priv, uint16_t handle, const void *data,
     struct rtl8822cu_bt *bt = priv;
     if (!bt || !bt->ready || !data)
         return -1;
-    uint8_t *pkt = malloc((size_t)len + 5);
+    uint8_t *pkt = malloc((size_t)len + 4);
     if (!pkt)
         return -1;
-    pkt[0] = 0x02;
-    pkt[1] = (uint8_t)handle;
-    pkt[2] = (uint8_t)(handle >> 8);
-    pkt[3] = (uint8_t)len;
-    pkt[4] = (uint8_t)(len >> 8);
-    memcpy(&pkt[5], data, len);
-    int rc = bt_bulk_out(bt, pkt, (uint32_t)len + 5);
+    /* HCI ACL data over bulk OUT: handle_le16 + dlen_le16 + data, without
+     * the H4 0x02 packet-type byte. */
+    pkt[0] = (uint8_t)handle;
+    pkt[1] = (uint8_t)(handle >> 8);
+    pkt[2] = (uint8_t)len;
+    pkt[3] = (uint8_t)(len >> 8);
+    memcpy(&pkt[4], data, len);
+    int rc = bt_bulk_out(bt, pkt, (uint32_t)len + 4);
     free(pkt);
     return rc == 0 ? 0 : -1;
 }
@@ -112,11 +121,11 @@ static int rtl_recv_event(void *priv, void *buf, size_t cap, size_t *len,
                           uint32_t timeout_ms)
 {
     struct rtl8822cu_bt *bt = priv;
-    (void)timeout_ms;
     if (!bt || !bt->ready || !buf || !len)
         return -1;
     uint32_t actual = 0;
-    int rc = bt_event_in(bt, buf, (uint32_t)cap, &actual);
+    int rc = bt_event_in(bt, buf, (uint32_t)cap,
+                         timeout_ms ? timeout_ms : 1, &actual);
     if (rc != 0)
         return -1;
     *len = actual;
@@ -271,27 +280,32 @@ int rtl8822cu_bt_prepare_fw(const void *fw, size_t len, uint8_t rom_version,
 }
 
 static int bt_download_raw(struct rtl8822cu_bt *bt, const uint8_t *p,
-                           size_t left)
+                           size_t len)
 {
-    int index = 1;
-    while (left) {
-        size_t frag = left > RTL_FRAG_LEN ? RTL_FRAG_LEN : left;
+    /* btrtl.c: frag_num = fw_len / 252 + 1; index starts at 0 and wraps at
+     * 0x7f -> 1; the final fragment has index |= 0x80 (and may be zero
+     * length when fw_len is an exact multiple of 252). */
+    unsigned frag_num = (unsigned)(len / RTL_FRAG_LEN) + 1;
+    unsigned j = 0;
+    for (unsigned i = 0; i < frag_num; i++) {
         uint8_t cmd[1 + RTL_FRAG_LEN];
         uint8_t resp[2];
         size_t rlen = sizeof(resp);
-        int idx = index++;
+        unsigned frag = RTL_FRAG_LEN;
+        unsigned idx = j++;
         if (idx == 0x7f)
-            index = 1;
-        if (left <= RTL_FRAG_LEN)
+            j = 1;
+        if (i == frag_num - 1) {
             idx |= 0x80;
+            frag = (unsigned)(len % RTL_FRAG_LEN);
+        }
         cmd[0] = (uint8_t)idx;
-        memcpy(&cmd[1], p, frag);
-        int rc = rtl_send_cmd(bt, HCI_OP_DOWNLOAD_FW, cmd, (uint8_t)(frag + 1),
-                              resp, &rlen, 2000);
+        if (frag)
+            memcpy(&cmd[1], p + (size_t)i * RTL_FRAG_LEN, frag);
+        int rc = rtl_send_cmd(bt, HCI_OP_DOWNLOAD_FW, cmd,
+                              (uint8_t)(frag + 1), resp, &rlen, 2000);
         if (rc != 0 || (rlen >= 1 && resp[0] != 0))
             return RTW_EIO;
-        p += frag;
-        left -= frag;
     }
     return RTW_OK;
 }

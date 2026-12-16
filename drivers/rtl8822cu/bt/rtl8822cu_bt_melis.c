@@ -188,7 +188,7 @@ struct rtl8822cu_bt_melis *rtl8822cu_bt_melis_open(
     self->hci_ops = rtl8822cu_bt_hci_ops(&self->bt);
 
     const char *fw = (cfg && cfg->fw_path && *cfg->fw_path) ? cfg->fw_path
-                                                             : "d:/rtl8822cu_fw.bin";
+                                                             : "/mnt/D/rtl8822cu_fw.bin";
     self->fw_status = rtl8822cu_bt_load_fw_file(&self->bt, fw);
     return self;
 }

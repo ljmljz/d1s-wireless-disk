@@ -6,7 +6,7 @@
 #include <time.h>
 #include <rtthread.h>
 
-static char g_save_dir[512] = "d:/airdrop";
+static char g_save_dir[512] = "/mnt/E/airdrop";
 static char g_iface[64] = "awdl0";
 static char g_cert_path[768];
 static char g_key_path[768];
@@ -90,10 +90,10 @@ static void load_identity(void)
         (void)read_file(key, g_key, sizeof(g_key), &g_key_len);
     }
     if (!g_cert_len) {
-        (void)read_file("d:/airdrop/airdrop_cert.pem", g_cert, sizeof(g_cert), &g_cert_len);
+        (void)read_file("/mnt/D/airdrop/airdrop_cert.pem", g_cert, sizeof(g_cert), &g_cert_len);
     }
     if (!g_key_len) {
-        (void)read_file("d:/airdrop/airdrop_key.pem", g_key, sizeof(g_key), &g_key_len);
+        (void)read_file("/mnt/D/airdrop/airdrop_key.pem", g_key, sizeof(g_key), &g_key_len);
     }
     if (!g_cert_len) {
         (void)read_file("/mnt/airdrop/airdrop_cert.pem", g_cert, sizeof(g_cert), &g_cert_len);
