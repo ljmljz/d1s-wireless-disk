@@ -37,11 +37,18 @@ SRC := test_airdrop.c sim_radio.c sim_hci.c \
 
 HDRS := $(wildcard ../components/*/include/*.h) ../apps/airdropd/src/platform.h
 
-.PHONY: all clean
+.PHONY: all check clean
 all: test_airdrop
 
 test_airdrop: $(SRC) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ $(SRC) -lz
 
+test_melis_rx_ring: test_melis_rx_ring.cpp ../drivers/rtl8822cu/port/melis_rx_ring.h
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I../drivers/rtl8822cu/port -o $@ $<
+
+check: test_airdrop test_melis_rx_ring
+	./test_airdrop
+	./test_melis_rx_ring
+
 clean:
-	rm -f test_airdrop
+	rm -f test_airdrop test_melis_rx_ring

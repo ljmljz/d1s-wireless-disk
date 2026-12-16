@@ -15,6 +15,7 @@ struct awdl_bridge_config {
     const char *ifname;        /* TAP name, default awdl0 */
     uint8_t self_mac[6];       /* AWDL MAC == TAP MAC */
     uint8_t bssid[6];          /* AWDL BSSID */
+    void (*tx_notify)(void);   /* wake the AWDL loop after queueing output */
 };
 
 /* Open/configure the TAP interface (IFF_TAP, MAC = AWDL MAC, MTU 1500, UP) and
@@ -33,6 +34,7 @@ typedef int (*awdl_bridge_tx_cb)(const void *frame, uint32_t len, void *ctx);
 /* Read pending Ethernet frames from the TAP and encode them as AWDL 802.11
  * data frames (LLC SNAP 00:17:f2/0800 + awdl_data head 0x0403 + ethertype). */
 int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx, void *ctx);
+void awdl_bridge_report_tx(struct awdl_bridge *b);
 
 /* Feed one received 802.11 frame (no FCS) into the bridge. Data frames are
  * translated back to Ethernet frames and written to the TAP; returns 1 when

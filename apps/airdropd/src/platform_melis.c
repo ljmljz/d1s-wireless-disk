@@ -122,10 +122,7 @@ void platform_sleep_ms(unsigned int ms)
 
 unsigned long long platform_uptime_ms(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (unsigned long long)ts.tv_sec * 1000ull +
-           (unsigned long long)ts.tv_nsec / 1000000ull;
+    return (unsigned long long)rt_tick_get() * 1000ull / RT_TICK_PER_SECOND;
 }
 
 void platform_airdrop_server_config(struct opendrop_server_config *cfg)

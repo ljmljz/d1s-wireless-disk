@@ -26,6 +26,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(__linux__)
+#define APP_SOCK_NONBLOCK(fd) \
+    fcntl((fd), F_SETFL, fcntl((fd), F_GETFL, 0) | O_NONBLOCK)
+#define APP_SOCK_CLOSE(fd) close(fd)
+#else
+extern int lwip_fcntl(int s, int cmd, int val);
+extern int lwip_close(int s);
+#define APP_SOCK_NONBLOCK(fd) lwip_fcntl((fd), F_SETFL, 1)
+#define APP_SOCK_CLOSE(fd) lwip_close(fd)
+#endif
+
 struct mdns_responder {
     int fd;
     int ifindex;
@@ -124,7 +135,7 @@ struct mdns_responder *mdns_responder_start(int ifindex, uint16_t port,
         snprintf(msg, sizeof(msg), "mDNS bind :5353 failed: %s",
                  strerror(errno));
         set_err(err, err_cap, msg);
-        close(fd);
+        APP_SOCK_CLOSE(fd);
         free(r);
         return NULL;
     }
@@ -137,13 +148,11 @@ struct mdns_responder *mdns_responder_start(int ifindex, uint16_t port,
         snprintf(msg, sizeof(msg), "mDNS join ff02::fb failed: %s",
                  strerror(errno));
         set_err(err, err_cap, msg);
-        close(fd);
+        APP_SOCK_CLOSE(fd);
         free(r);
         return NULL;
     }
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl >= 0)
-        (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    APP_SOCK_NONBLOCK(fd);
     r->fd = fd;
     (void)airdrop_mdns_set_ipv6(ipv6);
     r->next_announce_ms = now_ms(); /* announce immediately */
@@ -155,7 +164,7 @@ void mdns_responder_stop(struct mdns_responder *r)
     if (!r)
         return;
     if (r->fd >= 0)
-        close(r->fd);
+        APP_SOCK_CLOSE(r->fd);
     free(r);
 }
 

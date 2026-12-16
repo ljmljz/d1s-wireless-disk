@@ -2,7 +2,7 @@
 
 > 最后更新：2026-12-16 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
 >
-> 当前阶段：Melis 4.0 全链路已启动——Wi-Fi `InitWrite`、lwIP/AWDL bridge、mDNS、TLS、BLE（HCI 固件下载/BD_ADDR）均已就绪；待做 iPhone/AWDL 真机端到端验证。
+> 当前阶段：事件版首次双端确认成功：iPhone 进度条走完并显示「已发送」，板端确认 HTTP 200、对端 TLS 正常关闭及 SD 卡正式文件。耗时 98.12 秒，性能待优化（见 5.7）。
 
 ## 1. 物理连接
 
@@ -133,7 +133,7 @@ pack -a nor        # SPI NOR 镜像（当前板子不用）
 - 已能编译/链接 `RtlJaguar3Device` + HalJaguar3 + 8822C PHY/FW；当前 kernel 统计约 text 2.40MB / data 2.20MB / bss 0.48MB（含 lwIP、mbedTLS、AirDrop、devourer、zlib）；
 - 完整 AirDrop main 已从 `rtl-wireless-disk/apps/airdropd/src/main.c` 移植：
   - 去掉 Linux signal/TAP/stat/getenv 依赖；`getenv` 返回 NULL，`nanosleep`/`sched_yield` 改为 `platform_sleep_ms`/`rt_thread_yield`；
-  - BT 改用 `rtl8822cu_bt_melis_*`；TX 队列缩小为 64 项、1 个 worker；
+  - BT 改用 `rtl8822cu_bt_melis_*`；桥接发送只保留 64 项 lwIP 出口队列；
   - `app_entry` 创建独立 `led` 线程和 256KB 栈的 `airdropd` 线程，主流程不再跑在 16KB 的 `kstartup` 栈上。
 
 ### 5.1 已验证的启动路径
@@ -166,6 +166,54 @@ lwIP-2.1.0 initialized!
   - Melis `usb_bulk_msg()` 用于 interrupt IN 管道时未设置 `urb->interval`，报 `usb_submit_urb: interval ERROR` 且每次超时；已在 SDK `usb_msg_base.c` 对 `usb_pipeint(pipe)` 改用 `usb_fill_int_urb()`。
 - **路径**：Melis POSIX `fopen()` 使用 `/mnt/D`（minfs rootfs）和 `/mnt/E`（FAT UDISK），原有 `d:/...` 路径会失败。固件/TLS 证书由 `data_udisk.fex` 放到 `/mnt/D`，接收文件目录改为 `/mnt/E/airdrop`。
 - **残留风险**：C++ 异常展开（`.eh_frame`/`__register_frame_info`）仍不可靠；当前正常 bring-up 路径不再抛异常，`kernel.lds` 已保留 `.eh_frame` 8 字节对齐修复。
+
+### 5.3 iPhone 可见但点击后等待（2026-12-16）
+
+1. **发现**：原主循环在首帧 MIF 后阻塞于 WebUI `accept()`。Melis 的 DFS `fcntl` 不管理 lwIP socket，newlib 的 `O_NONBLOCK=0x4000` 也不同于本 SDK 的 lwIP 位值 1。WebUI、mDNS、AirDrop 监听端改用 `lwip_fcntl(fd, F_SETFL, 1)`，socket 用 `lwip_close`。此前已观察到 MIF 每 5 秒约 20 帧、ADDBA、mDNS 查询、TLV18 跟随至 149/80MHz；用户确认可见。仅凭 HTTP 响应长度无法判定具体请求。
+2. **异常与回退**：点击期间出现 USB OUT 等待 `rt_sem_take` 的抢占级别断言；后续加入 TX 并发打印的版本在启动时出现栈检查失败。128 KiB 栈范围 `[0x41356000,0x41376000)`，保存 SP `0x4046a438` 落在中断栈，栈底仍为 `0x23`，水位约 5%。扩大栈、移动 IRQ 保存槽均未消除故障，尚不能断言是栈耗尽或内核错误。撤回 `exception_s.S` 和 `scheduler.c` 实验，保留 SDK 已验证的 USB/lwIP 修复和栈检查。
+3. **发送**：删除第二层 TX 队列、worker、条件变量和逐轮打印。lwIP 仍只入队；主循环在 AWDL 开窗或原有 RX 延展期内，释放桥接锁后同步提交，每轮最多 4 帧，失败停止本轮。保留 MIF、ADDBA、信道跟随和 mDNS。主循环每轮短暂休眠，使较低优先级的 USB RX、TLS 线程也有机会运行。
+4. **64 MiB DDR**：链接范围 `0x40000000..0x44000000`（末端不含），本次 `_firmware_end=0x404c2a90`，起始至该地址约 4.76 MiB（含 SBI、静态区、对齐）。主线程栈 256 KiB，双 TLS 接收线程各 128 KiB；桥接队列 64×1600 B 载荷；Wi-Fi RX 同时限制 2048 帧和 2 MiB 排队载荷，满时淘汰最旧帧，另计容器开销。上传复用连接已有的至少 8 KiB 堆缓冲区，解压输出改为每流独立 8 KiB 堆缓冲区，移除 64+32 KiB 局部数组。ELF 中 `handle_conn`（含内联上传）栈帧 16560 B，`inflate_feed` 128 B，非完整调用链峰值。其余 DDR 由 Melis、GUI、USB、lwIP、TLS 等共享，不将余量视作可用堆；冷启动和传输时用 `free`、`ps` 对照。
+5. **验证**：`make -C tests && ./tests/test_airdrop` 通过；明文 loopback 的 `/Ask` 和 `/Upload` 均返回 200，65,537 B 二进制文件落盘逐字节一致。`make -j$(nproc)`、`pack -a sdcard` 通过，ELF 无 `tx_worker`、`g_txq`。上板检查 `tx=direct servers=2`、`mif_tx` 持续增长、`txfail`、TLS 握手、`/Discover`、`/Ask`、`/Upload`（有 Expect 时回 100 Continue）、最终 HTTP 200 和 `ls /mnt/E/airdrop`。以 iPhone 发送完成和文件大小/内容校验为准。
+
+本轮 `scripts/fel_flash_sd.py --pkg-only` 已写入 `pkg_cs`、`bootA`、`bootB`，每份 2080 扇区，返回值均为 0。镜像 1,064,960 B，SHA-256 `b185d2cdb8fbbb510e401f19e2dce5943caa6a361d51fcda2ef2721b24471da3`。未重写 ROOTFS/UDISK。
+
+冷启动及用户手动复位各一次，均到达 `tx=direct servers=2`，未见原栈检查失败或抢占断言。第二次启动后 `mif_tx` 从 20 持续增长到 231；空闲时 `free` 报告总堆 62,115,840 B、已用 13,145,944 B、峰值 13,158,216 B，剩余约 46.70 MiB。此为传输前基线，非上传峰值。
+
+### 5.4 首次真机上传：RX 线程页错误
+
+单队列版与 iPhone 完成 TLS 1.2、`/Discover` 200、`/Ask` 200，进入 `POST /Upload expect_continue=1`。`ll /mnt/E/airdrop` 显示 `IMG_4253.JPG.part` 约 889 KiB，未见最终 200。旧日志 `rx=1920963B` 是 `us_start_file` 根据归档头上报的声明长度，不能视为已写字节。此时总堆峰值 13,595,288 B，接收服务线程栈水位约 21%。
+
+该版 ELF 的 `0x400394d2` 为 `__internal_free`，`0x40109e2c` 为 vector 析构，`0x4010b4ac` 对应 `enqueue_rx` 淘汰队首的 `pop_front()`。这是故障发生点，尚未证明非法指针的来源。后续改为开启 RX 时一次分配 2 MiB 字节环及 2048 项元数据，出队时复制到主线程私有缓冲后解锁再回调。打印 `announced` 和 `rxdrop`。`make -C tests check` 包括 10,000 次随机入队/出队与参考 FIFO 对照，已通过。修订包 SHA-256 `7376bdb5f8f2bd604050034cac0afbfd1ac59025c46826ad277af8ac52477953`，待烧录复测。
+
+修订包已通过 `/dev/ttyACM0` 串口升级，三处 `SFW_WRITE rc=0`，`SFW_DONE size=1064960 crc=5af8dac6`。启动确认 `tx=direct servers=2`、`rxdrop=0`、`mif_tx=20→39`，空闲堆已用 15,295,352 B，剩余约 44.65 MiB。上次的 `IMG_4253.JPG.part` 仍在，待 iPhone 重传验证。
+
+### 5.5 固定 RX 环版本：iPhone 上传落盘，耗时异常
+
+`/tmp/opencode/upload39.log`：149/80 MHz，TLS 1.2，`/Discover` 200 → `/Ask` 200 → `POST /Upload expect_continue=1` → `/Upload -> HTTP/1.1 200 read=1918634 elapsed_ms=98320 write_rc=0`。服务端读取量约 19.5 kB/s（含 HTTP 封装），不是原图字节数。`ll /mnt/E/airdrop` 确认 `IMG_4253.JPG` 1875 KB 和 `._IMG_4253.JPG` 1 KB，未见 `.part`。`ok=2` 是两个归档条目，非两次发送。峰值堆 15,746,744 B，结束后回到 15,295,352 B。
+
+手机长时间显示等待、无进度条。`rxdrop=0`、`txfail=0` 仅说明本地环和 USB 提交计数，不能排除无线重传或 TCP 停顿。上传前有一次 URB unlink 告警，200 后有一次 TLS 建连失败，随后再次 Discover 200。尚未确认手机收到最终响应或文件哈希一致。下一步对照分段读取、写盘耗时、AWDL 开窗和 TCP ACK 时间，分辨数据阶段与最终应答延迟。
+
+### 5.6 等待中：按事件调度与最终响应诊断
+
+固定环版两次上传本地 HTTP 200 分别耗时 98.32、111.35 秒，用户确认几分钟后手机仍显示等待。`write_rc=0` 只表示本地写成功。SDK `CONFIG_HZ=100`，旧版每轮延时可能等到下一次 10ms tick，超过开窗起止保护时间（3/4 ms）。当前 lwIP `TCP_WND=1460*32`、`PBUF_POOL_SIZE=64`、TCP 接收邮箱 10 项；不能把 Linux 的 4 MiB socket 选项当成 lwIP 实际窗口。
+
+事件版不改 eKernel。USB RX 批处理结束及 lwIP 出口入队后通知 RT-Thread event，队列仍有积压时再次唤醒；空闲超时 1 tick。主循环使用 `ktime_get()` 微秒时间，TSF 读取失败按实际时间推进。`wakes` 为事件唤醒累计值，`max_queue_us` 为报告期最大桥接排队时间（含等窗），`drops` 为桥接队列累计溢出。每 256 KiB 报告 HTTP 正文、累计读取等待、解压和写入耗时；完成响应后发 TLS close_notify 并限时读取对端关闭信号。对端关闭信号仍需结合手机结果判断。
+
+`make -C tests check`、固件编译和打包通过，串口写三处返回 0，`SFW_DONE crc=f4528ccf`。启动后 `wakes=281→610`，`mif_tx=20→39`，待同图对照。
+
+### 5.7 首次双端确认成功（2026-12-16，事件版）
+
+镜像 SHA-256 `23a3dd89ea798755ec38b0c08bf35d9863243786528982c2acbef734ec9d7081`，串口记录 `/tmp/opencode/upload40.log`。iPhone 用户确认进度条走完并显示「已发送」。TLV18 跟随至 149/80 MHz，`/Discover`、`/Ask` 均返回 200，随后：
+
+```text
+[opendrop] POST /Upload expect_continue=1
+[opendrop] /Upload -> HTTP/1.1 200 read=1918606 elapsed_ms=98120 write_rc=0
+[opendrop] upload TLS shutdown: peer close_notify rc=-30848
+```
+
+`-30848` 为 mbedTLS 对端正常关闭通知。`ll /mnt/E/airdrop` 显示 `IMG_4253.JPG`（1875 KB）与 `._IMG_4253.JPG`（1 KB），无 `.part`。`ok=2` 为照片与元数据两个条目；`fail=0 txfail=0 rxdrop=0`。堆峰值 15,751,744 B，结束后 15,295,360 B。未做原图哈希比对。
+
+本次约 19.6 kB/s，耗时与旧版最快一次接近。正文达到 1,841,044 B 时，累计读取 40.42 s，解压与写入路径 53.68 s，最长单次读取 1.04 s。两项均为墙钟时间，含线程等待。下一步分开统计解压、文件写入及线程等待，保持本版作对照，不能据此单独归因于 SD 卡或 10 ms tick。
 
 ## 6. 常用检查命令
 
@@ -202,4 +250,5 @@ riscv64-unknown-elf-addr2line -f -e ekernel/melis30.elf 0x400xxxxx
 - [x] lwIP IPv6 + `awdl0` netif + mDNS responder 启动
 - [x] AirDrop TLS 证书加载，8770/8771 TLS listener 启动
 - [x] BT 固件下载、HCI Reset/Read BD_ADDR（`BLE ready: bd_addr=...`）成功
-- [ ] BLE advertise/scan 与 AWDL/AirDrop 真机端到端链路
+- [x] iPhone → AWDL/AirDrop → SD 卡单张照片，手机显示「已发送」
+- [ ] BLE 扫描模式独立验证

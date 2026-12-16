@@ -63,8 +63,14 @@ static int make_socket(int family)
 }
 static void close_socket(int fd)
 {
-    if (fd >= 0)
+    if (fd >= 0) {
+#if defined(__linux__)
         close(fd);
+#else
+        extern int lwip_close(int s);
+        lwip_close(fd);
+#endif
+    }
 }
 #endif
 

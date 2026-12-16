@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <rtthread.h>
+#include <ktimer.h>
 
 #include "lwip/opt.h"
 #include "lwip/netif.h"
@@ -27,6 +28,7 @@
 #define AWDL_TXQ_FRAME 1600
 
 struct tx_slot {
+    uint64_t queued_us;
     uint16_t len;
     uint8_t data[AWDL_TXQ_FRAME];
 };
@@ -42,6 +44,9 @@ struct awdl_bridge {
     struct tx_slot txq[AWDL_TXQ_SIZE];
     int tx_head;
     int tx_count;
+    void (*tx_notify)(void);
+    unsigned dropped;
+    uint64_t max_wait_us;
     int ifindex;
 };
 
@@ -212,16 +217,20 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     if (b->lock)
         rt_mutex_take(b->lock, RT_WAITING_FOREVER);
     if (b->tx_count >= AWDL_TXQ_SIZE) {
+        b->dropped++;
         if (b->lock)
             rt_mutex_release(b->lock);
         return ERR_MEM;
     }
     int idx = (b->tx_head + b->tx_count) % AWDL_TXQ_SIZE;
     b->txq[idx].len = p->tot_len;
+    b->txq[idx].queued_us = (uint64_t)ktime_get() / 1000;
     pbuf_copy_partial(p, b->txq[idx].data, p->tot_len, 0);
     b->tx_count++;
     if (b->lock)
         rt_mutex_release(b->lock);
+    if (b->tx_notify)
+        b->tx_notify();
     return ERR_OK;
 }
 
@@ -301,6 +310,7 @@ struct awdl_bridge *awdl_bridge_open(const struct awdl_bridge_config *cfg,
         return NULL;
     }
     memcpy(b->self_mac, cfg->self_mac, 6);
+    b->tx_notify = cfg->tx_notify;
     if (cfg->bssid && cfg->bssid[0] | cfg->bssid[1] | cfg->bssid[2] |
         cfg->bssid[3] | cfg->bssid[4] | cfg->bssid[5])
         memcpy(b->bssid, cfg->bssid, 6);
@@ -310,6 +320,11 @@ struct awdl_bridge *awdl_bridge_open(const struct awdl_bridge_config *cfg,
     }
     awdl_bridge_mac_to_linklocal(b->self_mac, b->ipv6);
     b->lock = rt_mutex_create("awdltx", RT_IPC_FLAG_FIFO);
+    if (!b->lock) {
+        set_err(err, err_cap, "cannot allocate AWDL queue lock");
+        free(b);
+        return NULL;
+    }
     (void)lwip_system_init();
     err_t rc = netifapi_netif_add(&b->netif, NULL, NULL, NULL, b,
                                   awdl_netif_init, tcpip_input);
@@ -317,6 +332,7 @@ struct awdl_bridge *awdl_bridge_open(const struct awdl_bridge_config *cfg,
         char msg[64];
         snprintf(msg, sizeof(msg), "netif_add failed %d", (int)rc);
         set_err(err, err_cap, msg);
+        rt_mutex_delete(b->lock);
         free(b);
         return NULL;
     }
@@ -425,7 +441,8 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
     int sent = 0;
     uint8_t eth[AWDL_TXQ_FRAME];
     uint8_t frame[AWDL_TXQ_FRAME + 64];
-    for (int i = 0; i < 64; i++) {
+    /* Bound synchronous USB work before polling RX and the AWDL window again. */
+    for (int i = 0; i < 4; i++) {
         uint16_t len = 0;
         if (b->lock)
             rt_mutex_take(b->lock, RT_WAITING_FOREVER);
@@ -434,6 +451,9 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
                 rt_mutex_release(b->lock);
             break;
         }
+        uint64_t wait = (uint64_t)ktime_get() / 1000 - b->txq[b->tx_head].queued_us;
+        if (wait > b->max_wait_us)
+            b->max_wait_us = wait;
         len = b->txq[b->tx_head].len;
         memcpy(eth, b->txq[b->tx_head].data, len);
         b->tx_head = (b->tx_head + 1) % AWDL_TXQ_SIZE;
@@ -446,10 +466,31 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         size_t flen = awdl_bridge_encode_data(eth, len, b->self_mac,
                                               b->bssid, seq, frame,
                                               sizeof(frame));
-        if (flen && tx(frame, (uint32_t)flen, ctx) == 0)
-            sent++;
+        if (!flen || tx(frame, (uint32_t)flen, ctx) != 0)
+            break;
+        sent++;
+    }
+    if (sent == 4 && b->tx_notify) {
+        rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+        bool pending = b->tx_count != 0;
+        rt_mutex_release(b->lock);
+        if (pending)
+            b->tx_notify();
     }
     return sent;
+}
+
+void awdl_bridge_report_tx(struct awdl_bridge *b)
+{
+    rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+    unsigned dropped = b->dropped;
+    unsigned pending = b->tx_count;
+    uint64_t wait = b->max_wait_us;
+    b->max_wait_us = 0;
+    rt_mutex_release(b->lock);
+    if (wait || pending)
+        fprintf(stderr, "[awdl] pending=%u drops=%u max_queue_us=%llu\n",
+                pending, dropped, (unsigned long long)wait);
 }
 
 int awdl_bridge_add_neighbor(struct awdl_bridge *b, const uint8_t peer_mac[6])

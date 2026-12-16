@@ -11,7 +11,8 @@
 #include <unistd.h>
 #include <ktimer.h>
 #include <cstring>
-#include <deque>
+#include "melis_rx_ring.h"
+#include <new>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,6 +39,9 @@ constexpr uint16_t kDefaultVid = 0x0bda;
 constexpr uint16_t kDefaultPid = 0xc82c;
 constexpr size_t kRxMaxFrame = 12800;
 constexpr size_t kRxQueueDepth = 2048;
+/* Bound queued payload on the 64 MiB D1s even with large A-MSDUs. */
+constexpr size_t kRxQueueBytes = 2 * 1024 * 1024;
+static_assert(kRxMaxFrame <= kRxQueueBytes);
 constexpr uint32_t kMaxPollFrames = 256;
 
 uint64_t host_monotonic_us();
@@ -50,7 +54,6 @@ struct RxSlot {
     uint8_t bw;
     bool ampdu;
     uint64_t enq_us;
-    std::vector<uint8_t> data;
 };
 
 Logger_t make_logger(int level) {
@@ -98,6 +101,7 @@ namespace devourer {
 class MelisTransport final : public ITransport {
   Logger_t logger_;
   rtl_melis_usb_info info_{};
+  void (*rx_notify_)();
   std::atomic<uint64_t> ctrl_xfers_{0};
   std::atomic<uint64_t> tx_submitted_{0};
   std::atomic<uint64_t> tx_failed_{0};
@@ -109,7 +113,8 @@ class MelisTransport final : public ITransport {
     return rtl8822cu_usb_wifi_control(rtype, req, val, idx, data, len, 500);
   }
 public:
-  explicit MelisTransport(Logger_t logger) : logger_(std::move(logger)) {
+  MelisTransport(Logger_t logger, void (*notify)())
+      : logger_(std::move(logger)), rx_notify_(notify) {
     rtl8822cu_usb_melis_get_wifi(&info_);
   }
   bool is_usb() const override { return true; }
@@ -166,6 +171,7 @@ public:
                                           100, &act);
       if (rc == 0 && act > 0) {
         on_data(buf.data(), (int)act);
+        if (rx_notify_) rx_notify_();
       } else if (rc != 0 && rc != -110) {
         usleep(2000);
       }
@@ -217,7 +223,8 @@ struct rtl8822cu_dev {
     bool raw_bound = false;
 
     std::mutex rx_mu;
-    std::deque<RxSlot> rxq;
+    using RxRing = MelisRxRing<RxSlot, kRxQueueDepth, kRxQueueBytes>;
+    std::unique_ptr<RxRing> rxq;
     uint32_t rx_dropped = 0;
     uint64_t rx_frames_total = 0;
     uint64_t rx_paggr_total = 0;
@@ -274,6 +281,7 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
     if (len > kRxMaxFrame)
         return;
 
+    std::lock_guard<std::mutex> lk(dev->rx_mu);
     dev->rx_frames_total++;
     if (packet.RxAtrib.paggr)
         dev->rx_paggr_total++;
@@ -296,12 +304,10 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
     slot.bw = packet.RxAtrib.bw;
     slot.ampdu = packet.RxAtrib.paggr;
     slot.enq_us = host_monotonic_us();
-    slot.data.assign(packet.Data.data(), packet.Data.data() + len);
-    bool is_data = len >= 24 && (slot.data[0] & 0x0c) == 0x08;
-
-    std::lock_guard<std::mutex> lk(dev->rx_mu);
+    const uint8_t *data = packet.Data.data();
+    bool is_data = (data[0] & 0x0c) == 0x08;
     if (is_data && dev->rx_data_filter_set &&
-        memcmp(slot.data.data() + 4, dev->rx_data_filter, 6) != 0)
+        memcmp(data + 4, dev->rx_data_filter, 6) != 0)
         is_data = false;
     if (is_data) {
         dev->rx_data_frames++;
@@ -336,13 +342,9 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
         dev->rx_last_data_tsfl = slot.tsfl;
         dev->rx_last_data_tsfl_valid = true;
     }
-    if (dev->rxq.size() >= kRxQueueDepth) {
-        dev->rxq.pop_front();
-        dev->rx_dropped++;
-    }
-    dev->rxq.push_back(std::move(slot));
-    if (dev->rxq.size() > dev->rxq_max_depth)
-        dev->rxq_max_depth = static_cast<uint32_t>(dev->rxq.size());
+    dev->rx_dropped += dev->rxq->push(slot, data);
+    if (dev->rxq->size() > dev->rxq_max_depth)
+        dev->rxq_max_depth = static_cast<uint32_t>(dev->rxq->size());
 }
 
 rtw_err_t raw_set_monitor(void *priv, bool on) {
@@ -560,6 +562,14 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     if (tx_report <= 0)
         logger->events().disable();
     auto *dev = new rtl8822cu_dev(logger);
+    if (cfg->enable_rx) {
+        dev->rxq.reset(new (std::nothrow) rtl8822cu_dev::RxRing);
+        if (!dev->rxq) {
+            set_err(err, err_cap, "cannot allocate Wi-Fi RX ring");
+            delete dev;
+            return nullptr;
+        }
+    }
     const char *nssenv = getenv("AIRDROP_TX_NSS");
     if (nssenv && atoi(nssenv) >= 1 && atoi(nssenv) <= 2)
         dev->data_nss = (uint8_t)atoi(nssenv);
@@ -589,7 +599,7 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
 
     try {
         printf("[wifi] create transport\n");
-        auto transport = std::make_shared<devourer::MelisTransport>(logger);
+        auto transport = std::make_shared<devourer::MelisTransport>(logger, cfg->rx_notify);
         printf("[wifi] create adapter\n");
         RtlAdapter adapter(transport, logger, dcfg);
         printf("[wifi] create radio\n");
@@ -669,6 +679,9 @@ extern "C" void rtl8822cu_dev_set_rx(struct rtl8822cu_dev *dev,
 extern "C" int rtl8822cu_dev_poll(struct rtl8822cu_dev *dev) {
     if (!dev)
         return -1;
+    if (!dev->rxq)
+        return 0;
+    uint8_t frame[kRxMaxFrame];
     int delivered = 0;
     for (uint32_t i = 0; i < kMaxPollFrames; i++) {
         RxSlot slot;
@@ -676,10 +689,8 @@ extern "C" int rtl8822cu_dev_poll(struct rtl8822cu_dev *dev) {
         void *ctx = nullptr;
         {
             std::lock_guard<std::mutex> lk(dev->rx_mu);
-            if (dev->rxq.empty())
+            if (!dev->rxq->pop(slot, frame))
                 break;
-            slot = std::move(dev->rxq.front());
-            dev->rxq.pop_front();
             uint64_t now = host_monotonic_us();
             uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
             dev->poll_frames++;
@@ -690,7 +701,7 @@ extern "C" int rtl8822cu_dev_poll(struct rtl8822cu_dev *dev) {
             ctx = dev->rx_ctx;
         }
         if (cb) {
-            cb(slot.data.data(), slot.len, slot.rssi, slot.tsfl,
+            cb(frame, slot.len, slot.rssi, slot.tsfl,
                slot.rate, slot.bw, slot.ampdu, ctx);
             delivered++;
         }

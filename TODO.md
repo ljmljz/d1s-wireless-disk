@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-16 · 阶段：**全链路已上电启动（Wi-Fi InitWrite / lwIP awdl0 / mDNS / TLS / BLE BD_ADDR），待真机 AirDrop 端到端验证**
+> 最后更新：2026-12-16 · 阶段：**iPhone 单张照片发送及 SD 卡落盘双端确认成功；待优化吞吐和验证稳定性**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -107,7 +107,13 @@
 - [x] cpio odc 打包 + DVZip(zlib) 编解码（接收 `/Upload` 自动解 DVZip）
 - [x] AirDrop 发送端：`/Discover`、`/Ask` bplist、chunked `/Upload`、双向传输
 - [x] Web 端：`GET /`、`/api/peers`、`POST /api/send`，PC → 设备 → iPhone 队列
-- [ ] 大文件流式：Web/发送端当前在内存组装 cpio+DVZip；后续改流式写/读
+- [x] 移除 TX worker、限制 RX 排队载荷为 2 MiB；上传与解压复用堆缓冲，65,537 B 宿主回环落盘校验通过
+- [x] iPhone 共享面板发现设备，观察到 ADDBA、mDNS 和 TLV18 切换至 149/80MHz
+- [x] 单队列版 iPhone TLS、`/Discover`、`/Ask` 成功；进入 `/Upload`，观察到 `.part`，RX 线程随后页错误
+- [x] 固定 RX 环版本 `/Upload` 返回 200，SD 卡生成正式照片和元数据，`rxdrop=0`，堆占用恢复
+- [x] 应用层 USB RX/lwIP TX 事件唤醒替代固定轮询休眠，已烧录并观察到唤醒计数增长
+- [x] 事件版同图复测 98.12 秒，收到 TLS close_notify，手机进度条走完并显示「已发送」，SD 卡正式文件已确认（DEBUG.md §5.7）
+- [ ] 分离解压、写盘及调度等待耗时，复测多次传输并与原图比对哈希
 - [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
 - [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（18 组）
 - [x] HTTPS + TLS 传输实现（mbedTLS client/server transport；host 明文 loopback 测试）

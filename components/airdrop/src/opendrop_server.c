@@ -25,6 +25,16 @@
 #ifndef SO_SNDBUFFORCE
 #define SO_SNDBUFFORCE 33
 #endif
+#if defined(__linux__)
+#define APP_SOCK_NONBLOCK(fd) \
+    fcntl((fd), F_SETFL, fcntl((fd), F_GETFL, 0) | O_NONBLOCK)
+#define APP_SOCK_CLOSE(fd) close(fd)
+#else
+extern int lwip_fcntl(int s, int cmd, int val);
+extern int lwip_close(int s);
+#define APP_SOCK_NONBLOCK(fd) lwip_fcntl((fd), F_SETFL, 1)
+#define APP_SOCK_CLOSE(fd) lwip_close(fd)
+#endif
 #endif
 
 #ifdef AIRDROP_USE_MBEDTLS
@@ -40,6 +50,7 @@
 struct srv_conn {
     int fd;
     void *tls;
+    bool upload_replied;
 };
 
 static int g_srv_verbose;
@@ -457,6 +468,8 @@ static int ub_feed(struct upload_body *b, const uint8_t *p, size_t len)
     return b->failed ? -1 : 0;
 }
 
+#define HTTP_READ_SIZE 8192u
+
 static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
                              uint8_t *buf, size_t len, size_t hdr_len,
                              uint64_t *first_us, uint64_t *total_read,
@@ -465,8 +478,10 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
     int rc = 0;
     if (!sent_continue && header_has_continue((const uint8_t *)buf, hdr_len)) {
         static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
-        if (conn_write_all(c, cont, sizeof(cont) - 1) != 0)
+        if (conn_write_all(c, cont, sizeof(cont) - 1) != 0) {
+            free(buf);
             return -1;
+        }
     }
     bool chunked = false;
     const char *te = srv_find_header(buf, hdr_len, "Transfer-Encoding");
@@ -507,16 +522,29 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
     size_t leftover = len > hdr_len ? len - hdr_len : 0;
     if (leftover && ub_feed(&body, buf + hdr_len, leftover) != 0)
         rc = -1;
+    uint64_t read_us = 0, feed_us = 0, max_wait = 0, next_log = 256 * 1024;
     while (rc == 0 && !body.done && !body.failed) {
-        uint8_t tmp[65536];
-        int n = conn_read(c, tmp, sizeof(tmp));
+        /* Headers and the initial body have been consumed; reuse their buffer. */
+        uint64_t before = srv_now_us();
+        int n = conn_read(c, buf, HTTP_READ_SIZE);
+        uint64_t after = srv_now_us();
+        read_us += after - before;
+        if (after - before > max_wait)
+            max_wait = after - before;
         if (n > 0) {
             if (!*first_us)
                 *first_us = srv_now_us();
             *total_read += (uint64_t)n;
-            if (ub_feed(&body, tmp, (size_t)n) != 0) {
+            if (ub_feed(&body, buf, (size_t)n) != 0) {
                 rc = -1;
                 break;
+            }
+            feed_us += srv_now_us() - after;
+            if (body.raw_seen >= next_log) {
+                fprintf(stderr, "[opendrop] upload body=%llu read_ms=%llu decode_io_ms=%llu max_read_ms=%llu\n",
+                        (unsigned long long)body.raw_seen, (unsigned long long)(read_us / 1000),
+                        (unsigned long long)(feed_us / 1000), (unsigned long long)(max_wait / 1000));
+                next_log += 256 * 1024;
             }
         } else {
             const bool complete = opendrop_upload_stream_complete(up);
@@ -560,26 +588,22 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
         "Content-Length: 0\r\nConnection: close\r\n\r\n";
     const char *resp = ok ? resp200 : resp400;
     size_t rlen = ok ? sizeof(resp200) - 1 : sizeof(resp400) - 1;
-    if (conn_write_all(c, resp, rlen) != 0)
+    int write_rc = conn_write_all(c, resp, rlen);
+    c->upload_replied = ok && write_rc == 0;
+    if (write_rc != 0)
         rc = -1;
-    {
-        uint64_t t_end = srv_now_us();
-        double sec = *first_us && t_end > *first_us
-                         ? (double)(t_end - *first_us) / 1e6 : 0.0;
-        fprintf(stderr,
-                "[opendrop] HTTP response (%zu bytes), read=%llu bytes "
-                "in %.1f ms (%.2f MB/s)%s\n",
-                rlen, (unsigned long long)*total_read, sec * 1000.0,
-                sec > 0.0 ? ((double)*total_read / 1e6) / sec : 0.0,
-                ok ? "" : " [upload failed]");
-    }
+    uint64_t t_end = srv_now_us();
+    fprintf(stderr, "[opendrop] /Upload -> %.12s read=%llu elapsed_ms=%llu write_rc=%d\n",
+            resp, (unsigned long long)*total_read,
+            (unsigned long long)(*first_us && t_end > *first_us ?
+                                 (t_end - *first_us) / 1000 : 0), write_rc);
     free(buf);
     return ok ? 0 : (rc ? rc : -1);
 }
 
 static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
 {
-    size_t cap = 8192;
+    size_t cap = HTTP_READ_SIZE;
     size_t max = s->cfg.max_request ? s->cfg.max_request : 32u * 1024u * 1024u;
     uint8_t *buf = malloc(cap);
     if (!buf)
@@ -624,6 +648,8 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
             if (!hdr_end)
                 break;
             if (srv_is_upload_request(buf, hdr_end)) {
+                fprintf(stderr, "[opendrop] POST /Upload expect_continue=%d\n",
+                        header_has_continue(buf, hdr_end));
                 int urc = srv_stream_upload(s, c, buf, len, hdr_end, &t_first,
                                             &total_read, sent_continue);
                 return urc;
@@ -664,16 +690,11 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
                 rc = -1;
                 break;
             }
-            {
-                uint64_t t_end = srv_now_us();
-                double sec = t_first && t_end > t_first ?
-                                 (double)(t_end - t_first) / 1e6 : 0.0;
-                fprintf(stderr,
-                        "[opendrop] HTTP response (%zu bytes), read=%llu bytes "
-                        "in %.1f ms (%.2f MB/s)\n",
-                        rlen, (unsigned long long)total_read, sec * 1000.0,
-                        sec > 0.0 ? ((double)total_read / 1e6) / sec : 0.0);
-            }
+            const char *stage = end >= 10 && !memcmp(buf, "POST /Ask ", 10) ? "/Ask" :
+                (end >= 15 && !memcmp(buf, "POST /Discover ", 15)) ||
+                (end >= 14 && !memcmp(buf, "GET /Discover ", 14)) ? "/Discover" : "HTTP";
+            fprintf(stderr, "[opendrop] %s -> %.12s (%zu bytes)\n",
+                    stage, (const char *)resp, rlen);
             memmove(buf, buf + end, len - end);
             len -= end;
             sent_continue = false;
@@ -766,10 +787,9 @@ static int setup_tls(struct opendrop_server *s, struct srv_conn *c)
         }
         goto fail;
     }
-    if (g_srv_verbose)
-        fprintf(stderr, "[opendrop] TLS handshake ok: %s / %s\n",
-                mbedtls_ssl_get_version(&st->ssl),
-                mbedtls_ssl_get_ciphersuite(&st->ssl));
+    fprintf(stderr, "[opendrop] TLS handshake ok: %s / %s\n",
+            mbedtls_ssl_get_version(&st->ssl),
+            mbedtls_ssl_get_ciphersuite(&st->ssl));
     c->tls = st;
     return 0;
 fail:
@@ -786,7 +806,23 @@ static void teardown_tls(struct srv_conn *c)
 #ifdef AIRDROP_USE_MBEDTLS
     if (c->tls) {
         struct srv_tls *st = c->tls;
-        (void)mbedtls_ssl_close_notify(&st->ssl);
+        int notify = mbedtls_ssl_close_notify(&st->ssl);
+#ifndef _WIN32
+        /* Allow the peer to finish TLS shutdown before closing the TCP PCB.
+         * A successful local write alone does not imply a peer acknowledgement. */
+        if (c->upload_replied && notify == 0) {
+            struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+            if (setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0) {
+                unsigned char last[64];
+                int peer = mbedtls_ssl_read(&st->ssl, last, sizeof(last));
+                fprintf(stderr, "[opendrop] upload TLS shutdown: %s rc=%d\n",
+                        peer == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY ? "peer close_notify" :
+                        peer == 0 ? "EOF" : peer > 0 ? "trailing data" : "read error", peer);
+            }
+        } else if (c->upload_replied) {
+            fprintf(stderr, "[opendrop] TLS close_notify failed rc=%d\n", notify);
+        }
+#endif
         srv_tls_free(st);
         c->tls = NULL;
     }
@@ -825,11 +861,11 @@ int opendrop_server_start(struct opendrop_server *s,
             socklen_t alen = sizeof(a6);
             if (getsockname(fd, (struct sockaddr *)&a6, &alen) == 0)
                 s->port = ntohs(a6.sin6_port);
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+            APP_SOCK_NONBLOCK(fd);
             s->fd = fd;
             return 0;
         }
-        close(fd);
+        APP_SOCK_CLOSE(fd);
     }
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -843,13 +879,13 @@ int opendrop_server_start(struct opendrop_server *s,
     a4.sin_port = htons(cfg->port);
     if (bind(fd, (struct sockaddr *)&a4, sizeof(a4)) != 0 ||
         listen(fd, 4) != 0) {
-        close(fd);
+        APP_SOCK_CLOSE(fd);
         return -1;
     }
     socklen_t alen = sizeof(a4);
     if (getsockname(fd, (struct sockaddr *)&a4, &alen) == 0)
         s->port = ntohs(a4.sin_port);
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    APP_SOCK_NONBLOCK(fd);
     s->fd = fd;
     return 0;
 #else
@@ -908,16 +944,15 @@ int opendrop_server_poll(struct opendrop_server *s)
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
     struct srv_conn c = { .fd = fd, .tls = NULL };
     if (setup_tls(s, &c) != 0) {
-        if (g_srv_verbose)
-            fprintf(stderr, "[opendrop] TLS handshake/setup failed\n");
-        close(fd);
+        fprintf(stderr, "[opendrop] TLS handshake/setup failed\n");
+        APP_SOCK_CLOSE(fd);
         return -1;
     }
     int rc = handle_conn(s, &c);
     if (g_srv_verbose)
         fprintf(stderr, "[opendrop] connection closed rc=%d\n", rc);
     teardown_tls(&c);
-    close(fd);
+    APP_SOCK_CLOSE(fd);
     return rc;
 #else
     return -1;
@@ -933,7 +968,7 @@ void opendrop_server_stop(struct opendrop_server *s)
 {
     if (s && s->fd >= 0) {
 #ifndef _WIN32
-        close(s->fd);
+        APP_SOCK_CLOSE(s->fd);
 #endif
         s->fd = -1;
     }

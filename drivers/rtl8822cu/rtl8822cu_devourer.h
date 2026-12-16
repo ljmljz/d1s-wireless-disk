@@ -22,6 +22,7 @@ struct rtl8822cu_dev_config {
     bool enable_rx;             /* start bulk-IN RX loop (default true) */
     int log_level;              /* 0 trace .. 5 silent; -1 = default Warn */
     const char *lock_dir;       /* exclusive adapter lock directory, NULL=/tmp */
+    void (*rx_notify)(void);    /* optional wake after parsing a USB batch */
 };
 
 struct rtl8822cu_dev_info {

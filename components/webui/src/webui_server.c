@@ -18,6 +18,17 @@
 
 #define WEBUI_MAX_REQUEST (4u * 1024u * 1024u)
 
+#if defined(__linux__)
+#define APP_SOCK_NONBLOCK(fd) \
+    fcntl((fd), F_SETFL, fcntl((fd), F_GETFL, 0) | O_NONBLOCK)
+#define APP_SOCK_CLOSE(fd) close(fd)
+#else
+extern int lwip_fcntl(int s, int cmd, int val);
+extern int lwip_close(int s);
+#define APP_SOCK_NONBLOCK(fd) lwip_fcntl((fd), F_SETFL, 1)
+#define APP_SOCK_CLOSE(fd) lwip_close(fd)
+#endif
+
 static int send_all_fd(int fd, const void *data, size_t len)
 {
     const uint8_t *p = data;
@@ -174,11 +185,11 @@ int webui_server_start(struct webui_server *s, uint16_t port)
             socklen_t alen = sizeof(a6);
             if (getsockname(fd, (struct sockaddr *)&a6, &alen) == 0)
                 s->port = ntohs(a6.sin6_port);
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+            APP_SOCK_NONBLOCK(fd);
             s->fd = fd;
             return 0;
         }
-        close(fd);
+        APP_SOCK_CLOSE(fd);
     }
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -192,13 +203,13 @@ int webui_server_start(struct webui_server *s, uint16_t port)
     a4.sin_port = htons(port);
     if (bind(fd, (struct sockaddr *)&a4, sizeof(a4)) != 0 ||
         listen(fd, 4) != 0) {
-        close(fd);
+        APP_SOCK_CLOSE(fd);
         return -1;
     }
     socklen_t alen = sizeof(a4);
     if (getsockname(fd, (struct sockaddr *)&a4, &alen) == 0)
         s->port = ntohs(a4.sin_port);
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    APP_SOCK_NONBLOCK(fd);
     s->fd = fd;
     return 0;
 }
@@ -214,7 +225,7 @@ int webui_server_poll(struct webui_server *s)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int rc = handle_client(fd);
-    close(fd);
+    APP_SOCK_CLOSE(fd);
     return rc;
 }
 
@@ -226,7 +237,7 @@ uint16_t webui_server_port(const struct webui_server *s)
 void webui_server_stop(struct webui_server *s)
 {
     if (s && s->fd >= 0) {
-        close(s->fd);
+        APP_SOCK_CLOSE(s->fd);
         s->fd = -1;
     }
 }

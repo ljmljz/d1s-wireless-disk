@@ -1553,6 +1553,13 @@ static void test_airdrop_server_loopback(void)
     assert(opendrop_server_start(&srv, &cfg) == 0);
     uint16_t port = opendrop_server_port(&srv);
     assert(port != 0);
+    /* Cross both the HTTP read and inflate output boundaries, even compressed. */
+    uint8_t payload[65537];
+    uint32_t seed = 1;
+    for (size_t i = 0; i < sizeof(payload); ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        payload[i] = (uint8_t)(seed >> 24);
+    }
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
@@ -1565,9 +1572,8 @@ static void test_airdrop_server_loopback(void)
         if (opendrop_tls_transport_init(&tt, &tcfg) != 0)
             _exit(1);
         enum opendrop_send_result res = OPENDROP_SEND_FAILED;
-        const char *payload = "bidirectional loopback";
         int rc = opendrop_client_send_file(k_peer, 8771, "PC", "from-pc.txt",
-                                           payload, strlen(payload), &tt.ops,
+                                           payload, sizeof(payload), &tt.ops,
                                            &res);
         opendrop_tls_transport_deinit(&tt);
         _exit(rc == 0 && res == OPENDROP_SEND_OK ? 0 : 1);
@@ -1585,11 +1591,10 @@ static void test_airdrop_server_loopback(void)
     snprintf(path, sizeof(path), "%s/from-pc.txt", dir);
     FILE *f = fopen(path, "rb");
     assert(f != NULL);
-    char got[64] = { 0 };
-    size_t n = fread(got, 1, sizeof(got) - 1, f);
+    uint8_t got[sizeof(payload) + 1];
+    size_t n = fread(got, 1, sizeof(got), f);
     fclose(f);
-    assert(n == strlen("bidirectional loopback") &&
-           memcmp(got, "bidirectional loopback", n) == 0);
+    assert(n == sizeof(payload) && memcmp(got, payload, n) == 0);
     opendrop_server_stop(&srv);
 }
 

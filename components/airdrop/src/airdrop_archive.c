@@ -409,6 +409,7 @@ int airdrop_dvzip_writer_finish(struct airdrop_dvzip_writer *w)
 
 struct dvzip_stream {
     struct airdrop_byte_sink sink;
+    uint8_t output[8192]; /* Per-reader heap storage, reused across blocks. */
     int mode; /* 0 detect, 1 pass, 2 gzip, 3 dvzip, 4 fail */
     uint8_t detect[6];
     size_t detect_len;
@@ -439,7 +440,6 @@ static int sink_emit(struct dvzip_stream *s, const void *data, size_t len)
 static int inflate_feed(struct dvzip_stream *s, const uint8_t *in, size_t len,
                         bool block_end, bool *ended)
 {
-    uint8_t out[32768];
     const uint8_t *p = in;
     size_t left = len;
     if (!s->z_init)
@@ -452,11 +452,11 @@ static int inflate_feed(struct dvzip_stream *s, const uint8_t *in, size_t len,
             p += take;
             left -= take;
         }
-        s->z.next_out = out;
-        s->z.avail_out = sizeof(out);
+        s->z.next_out = s->output;
+        s->z.avail_out = sizeof(s->output);
         int rc = inflate(&s->z, Z_NO_FLUSH);
-        size_t produced = sizeof(out) - s->z.avail_out;
-        if (produced && sink_emit(s, out, produced) != 0)
+        size_t produced = sizeof(s->output) - s->z.avail_out;
+        if (produced && sink_emit(s, s->output, produced) != 0)
             return -1;
         if (rc == Z_STREAM_END) {
             if (s->z.avail_in != 0 || left != 0)

@@ -64,6 +64,20 @@ class TTY:
                 self.buf += d
         return None
 
+    def read_ack(self, timeout=5.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.buf:
+                c = self.buf[:1]
+                self.buf = self.buf[1:]
+                if c in (b'A', b'N'):
+                    return c
+                continue
+            d = self.read_some(0.02)
+            if d:
+                self.buf += d
+        return None
+
     def write(self, data):
         os.write(self.fd, data)
 
@@ -122,7 +136,7 @@ def main():
         ok = False
         for attempt in range(8):
             t.write(frame)
-            r = t.read_byte(5.0)
+            r = t.read_ack(5.0)
             if r == b'A':
                 ok = True
                 break

@@ -6,8 +6,10 @@
 #include <pthread.h>
 #include <time.h>
 #include <rtthread.h>
+#include <ktimer.h>
 
 #include "airdrop.h"
+#include "airdrop_ble.h"
 #include "airdrop_mdns.h"
 #include "awdl.h"
 #include "awdl_frame.h"
@@ -32,6 +34,12 @@
 #include "bt_ble.h"
 
 static volatile int g_stop;
+static struct rt_event g_io_ready;
+
+static void notify_io(void)
+{
+    rt_event_send(&g_io_ready, 1u);
+}
 
 static const char *env_get(const char *name)
 {
@@ -84,23 +92,32 @@ static uint64_t g_rx_rate_hist[256];
 static uint16_t g_rx_last_rate;
 static uint8_t g_rx_last_bw;
 static uint16_t g_ba_seq;
-static uint64_t g_tx_frames, g_tx_fail, g_tx_us, g_tx_calls;
-static uint64_t g_tx_coalesced;
-static unsigned g_ack_coalesce_min = 0;
-static unsigned g_tx_inflight_limit = 8;
-static uint64_t g_tx_coalesce_wait_us = 0;
+static uint64_t g_tx_frames, g_tx_fail;
 static uint64_t g_rx_active_until_us;
-static uint64_t g_busy_until_us;
 static uint64_t g_open_us, g_loop_last_us;
 static bool g_rx_ba_enable = true;
 static bool g_rx_amsdu_enable = true;
 static uint64_t g_rx_amsdu_frames;
+static uint64_t g_rx_any_frames, g_rx_action_frames;
 static uint64_t g_rx_open_frames, g_rx_closed_frames, g_rx_slot_hist[16];
 static uint64_t g_poll_calls, g_poll_frames, g_poll_us;
 static uint64_t g_bridge_calls, g_bridge_ok, g_bridge_fail, g_bridge_us;
 static uint64_t g_tap_poll_us, g_tap_tx_frames;
-static uint64_t g_txq_wait_sum_us, g_txq_wait_max_us, g_txq_wait_count;
 static uint64_t host_mono_us(void);
+
+static int spawn_pthread(pthread_t *tid, void *(*fn)(void *), void *arg,
+                         size_t stack_size)
+{
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc != 0)
+        return rc;
+    rc = pthread_attr_setstacksize(&attr, stack_size);
+    if (rc == 0)
+        rc = pthread_create(tid, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return rc;
+}
 
 static void deliver_80211_frame(const uint8_t *f, uint32_t len)
 {
@@ -139,6 +156,9 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
 {
     (void)ctx;
     const uint8_t *f = (const uint8_t *)frame;
+    g_rx_any_frames++;
+    if (len >= 2 && f[0] == 0xd0)
+        g_rx_action_frames++;
     if (len >= 24 && memcmp(f + 10, k_awdl_self_mac, 6) != 0) {
         const uint8_t *pm = awdl_sched_peer_mac(tsfl);
         if (pm && memcmp(pm, f + 10, 6) == 0)
@@ -150,7 +170,6 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         g_rx_last_bw = bw;
         g_rx_data_frames++;
         g_rx_data_bytes += len;
-        g_busy_until_us = host_mono_us() + 150000;
         if (len >= 26 && (f[0] & 0x8cu) == 0x88u && (f[24] & 0x80u))
             g_rx_amsdu_frames++;
         if (ampdu)
@@ -275,185 +294,15 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     (void)awdl_on_rx_frame(frame, len, rssi);
 }
 
-#define TXQ_MAX 64
-#define TXQ_FRAME_MAX 1600
-#define TX_WORKERS 1
-struct txq_item {
-    uint16_t len;
-    uint8_t data[TXQ_FRAME_MAX];
-    bool superseded;
-    bool pure_ack;
-    uint64_t flow;
-    uint32_t ack;
-    uint64_t enq_us;
-};
-static struct txq_item g_txq[TXQ_MAX];
-static unsigned g_txq_head, g_txq_count;
-static pthread_mutex_t g_tx_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_tx_cv = PTHREAD_COND_INITIALIZER;
-static bool g_tx_window_open;
-static bool g_tx_stop;
-static pthread_t g_tx_threads[TX_WORKERS];
-static int g_tx_threads_started;
-
-static bool tx_pure_tcp_ack(const uint8_t *f, uint32_t len, uint64_t *flow,
-                            uint32_t *ack)
-{
-    if (len < 40 + 40 + 20 || f[38] != 0x86 || f[39] != 0xdd)
-        return false;
-    const uint8_t *ip6 = f + 40;
-    if ((ip6[0] >> 4) != 6 || ip6[6] != 6)
-        return false;
-    uint16_t plen = (uint16_t)((ip6[4] << 8) | ip6[5]);
-    const uint8_t *tcp = ip6 + 40;
-    if (plen < 20 || (uint32_t)(tcp - f) + plen > len)
-        return false;
-    unsigned off = (unsigned)(tcp[12] >> 4) * 4u;
-    uint8_t flags = tcp[13];
-    if (off < 20 || off > plen || plen != off || !(flags & 0x10) ||
-        (flags & 0x07))
-        return false;
-    *ack = ((uint32_t)tcp[8] << 24) | ((uint32_t)tcp[9] << 16) |
-           ((uint32_t)tcp[10] << 8) | tcp[11];
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < 16; i++) {
-        h ^= ip6[8 + i];
-        h *= 1099511628211ull;
-        h ^= ip6[24 + i];
-        h *= 1099511628211ull;
-    }
-    for (int i = 0; i < 4; i++) {
-        h ^= tcp[i];
-        h *= 1099511628211ull;
-    }
-    *flow = h;
-    return true;
-}
-
+/* The lwIP bridge already queues frames. Only the AWDL loop submits USB TX. */
 static int bridge_tx(const void *frame, uint32_t len, void *ctx)
 {
-    (void)ctx;
-    if (!g_radio || !frame || len < 24 || len > TXQ_FRAME_MAX)
-        return -1;
-    const uint8_t *f = frame;
-    uint64_t flow = 0;
-    uint32_t ack = 0;
-    bool pure_ack = tx_pure_tcp_ack(f, len, &flow, &ack);
-    pthread_mutex_lock(&g_tx_mu);
-    if (g_txq_count >= TXQ_MAX) {
+    int rc = rtl8822cu_dev_tx_frame(ctx, frame, len);
+    if (rc == 0)
+        g_tx_frames++;
+    else
         g_tx_fail++;
-        pthread_mutex_unlock(&g_tx_mu);
-        return -1;
-    }
-    if (pure_ack && g_ack_coalesce_min) {
-        unsigned live = 0;
-        for (unsigned i = 0; i < g_txq_count; i++) {
-            unsigned j = (g_txq_head + i) % TXQ_MAX;
-            struct txq_item *old = &g_txq[j];
-            if (old->superseded || !old->pure_ack || old->flow != flow)
-                continue;
-            if ((int32_t)(ack - old->ack) >= 0)
-                live++;
-        }
-        if (live >= g_ack_coalesce_min) {
-            for (unsigned i = 0; i < g_txq_count; i++) {
-                unsigned j = (g_txq_head + i) % TXQ_MAX;
-                struct txq_item *old = &g_txq[j];
-                if (old->superseded || !old->pure_ack || old->flow != flow)
-                    continue;
-                if ((int32_t)(ack - old->ack) >= 0) {
-                    old->superseded = true;
-                    g_tx_coalesced++;
-                }
-            }
-        }
-    }
-    unsigned idx = (g_txq_head + g_txq_count) % TXQ_MAX;
-    memcpy(g_txq[idx].data, frame, len);
-    g_txq[idx].len = (uint16_t)len;
-    g_txq[idx].superseded = false;
-    g_txq[idx].pure_ack = pure_ack;
-    g_txq[idx].flow = flow;
-    g_txq[idx].ack = ack;
-    g_txq[idx].enq_us = host_mono_us();
-    g_txq_count++;
-    pthread_cond_signal(&g_tx_cv);
-    pthread_mutex_unlock(&g_tx_mu);
-    return 0;
-}
-
-static void *tx_worker(void *arg)
-{
-    (void)arg;
-    while (1) {
-        struct txq_item batch[3];
-        int n = 0;
-        pthread_mutex_lock(&g_tx_mu);
-        while (!g_tx_stop &&
-               (!g_tx_window_open || g_txq_count == 0))
-            pthread_cond_wait(&g_tx_cv, &g_tx_mu);
-        if (g_tx_stop) {
-            pthread_mutex_unlock(&g_tx_mu);
-            break;
-        }
-        while (!g_tx_stop && g_tx_window_open && g_txq_count < 3)
-            break;
-        if (g_tx_stop || !g_tx_window_open) {
-            pthread_mutex_unlock(&g_tx_mu);
-            if (g_tx_stop)
-                break;
-            continue;
-        }
-        if (g_tx_inflight_limit) {
-            uint32_t inflight = 0;
-            if (rtl8822cu_dev_tx_inflight(g_radio, &inflight) == 0 &&
-                inflight >= g_tx_inflight_limit) {
-                pthread_mutex_unlock(&g_tx_mu);
-                platform_sleep_ms(1);
-                continue;
-            }
-        }
-        while (n < 3 && g_txq_count > 0) {
-            struct txq_item *it = &g_txq[g_txq_head];
-            g_txq_head = (g_txq_head + 1) % TXQ_MAX;
-            g_txq_count--;
-            if (it->superseded)
-                continue;
-            uint64_t now = host_mono_us();
-            uint64_t wait = now >= it->enq_us ? now - it->enq_us : 0;
-            g_txq_wait_sum_us += wait;
-            if (wait > g_txq_wait_max_us)
-                g_txq_wait_max_us = wait;
-            g_txq_wait_count++;
-            batch[n++] = *it;
-        }
-        pthread_mutex_unlock(&g_tx_mu);
-        if (!n)
-            continue;
-        const void *frames[3];
-        uint32_t lens[3];
-        for (int i = 0; i < n; i++) {
-            frames[i] = batch[i].data;
-            lens[i] = batch[i].len;
-        }
-        uint64_t t0 = host_mono_us();
-        int sent = rtl8822cu_dev_tx_frames(g_radio, frames, lens, n);
-        uint64_t dt = host_mono_us() - t0;
-        pthread_mutex_lock(&g_tx_mu);
-        g_tx_us += dt;
-        g_tx_calls++;
-        if (sent <= 0) {
-            g_tx_fail += (uint64_t)n;
-        } else {
-            if (sent > n)
-                sent = n;
-            g_tx_frames += (uint64_t)sent;
-            if (sent < n)
-                g_tx_fail += (uint64_t)(n - sent);
-        }
-        pthread_mutex_unlock(&g_tx_mu);
-    }
-    return NULL;
+    return rc;
 }
 
 static void mdns_peer_found(const uint8_t mac[6], const char *instance,
@@ -515,7 +364,7 @@ static void usage(const char *argv0)
 
 static uint64_t host_mono_us(void)
 {
-    return (uint64_t)rt_tick_get() * (1000000ull / RT_TICK_PER_SECOND);
+    return (uint64_t)ktime_get() / 1000ull;
 }
 
 
@@ -642,6 +491,8 @@ int main(int argc, char **argv)
     (void)wifi_mgmt_init();
 
     struct rtl8822cu_dev *radio = NULL;
+    bool event_ready = !no_radio &&
+        rt_event_init(&g_io_ready, "awdlio", RT_IPC_FLAG_FIFO) == RT_EOK;
     if (!no_radio) {
         int usb_rc = rtl8822cu_usb_melis_init();
         printf("[airdropd] rtl8822cu_usb_melis_init rc=%d\n", usb_rc);
@@ -660,6 +511,7 @@ int main(int argc, char **argv)
         rcfg.retry_limit = retry;
         rcfg.skip_reset = skip_reset;
         rcfg.enable_rx = true;
+        rcfg.rx_notify = event_ready ? notify_io : NULL;
         rcfg.log_level = env_get("AIRDROP_DRIVER_LOG") ? 2 : 3;
         char err[256] = {0};
         if (verbose)
@@ -756,6 +608,7 @@ int main(int argc, char **argv)
         static const uint8_t bssid[6] = AWDL_BSSID_BYTES;
         struct awdl_bridge_config bcfg;
         bcfg.ifname = iface;
+        bcfg.tx_notify = event_ready ? notify_io : NULL;
         memcpy(bcfg.self_mac, k_awdl_self_mac, 6);
         memcpy(bcfg.bssid, bssid, 6);
         char berr[256] = {0};
@@ -805,6 +658,9 @@ int main(int argc, char **argv)
         fprintf(stderr, "[airdropd] airdrop_start failed\n");
         goto fail;
     }
+    fprintf(stderr, "[airdropd] airdrop_start ok: state=%d ble_phase=%d ble_ready=%d\n",
+            (int)airdrop_state(), (int)airdrop_ble_phase(),
+            airdrop_ble_is_ready() ? 1 : 0);
     if (g_bridge) {
         char merr[256] = {0};
         char service_id[32];
@@ -872,26 +728,32 @@ int main(int argc, char **argv)
                     srv.enable_tls ? "TLS" : "plain TCP");
     }
 
-    fprintf(stderr, "[airdropd] started: name=\"%s\" save=%s\n",
-            cfg.device_name, cfg.save_dir);
-
     pthread_t srv_tid, srv_tid2;
     struct server_thread_arg srv_arg = { .srv = &drop, .stop = &g_stop };
     struct server_thread_arg srv_arg2 = { .srv = &drop2, .stop = &g_stop };
     int srv_thread_started = 0, srv2_thread_started = 0;
-    if (drop.fd >= 0 &&
-        pthread_create(&srv_tid, NULL, opendrop_server_thread, &srv_arg) == 0)
-        srv_thread_started = 1;
-    if (drop2.fd >= 0 &&
-        pthread_create(&srv_tid2, NULL, opendrop_server_thread, &srv_arg2) == 0)
-        srv2_thread_started = 1;
+    if (drop.fd >= 0) {
+        srv_thread_started = spawn_pthread(&srv_tid, opendrop_server_thread,
+                                           &srv_arg, 128 * 1024) == 0;
+        if (!srv_thread_started)
+            opendrop_server_stop(&drop);
+    }
+    if (drop2.fd >= 0) {
+        srv2_thread_started = spawn_pthread(&srv_tid2, opendrop_server_thread,
+                                            &srv_arg2, 128 * 1024) == 0;
+        if (!srv2_thread_started)
+            opendrop_server_stop(&drop2);
+    }
+    fprintf(stderr, "[airdropd] started: name=\"%s\" save=%s tx=direct servers=%d\n",
+            cfg.device_name, cfg.save_dir, srv_thread_started + srv2_thread_started);
 
     unsigned long long stats_interval_ms = 5000;
     const char *sme = env_get("AIRDROP_STATS_MS");
     if (sme && atoi(sme) >= 100)
         stats_interval_ms = (unsigned long long)atoi(sme);
     unsigned long long next_report = platform_uptime_ms() + stats_interval_ms;
-    uint32_t fallback_us = 0;
+    unsigned wakes = 0;
+    uint64_t last_tsf_poll = host_mono_us();
     uint32_t now_us = 0;
     uint32_t mif_tx_count = 0;
     bool last_open = false;
@@ -899,28 +761,6 @@ int main(int argc, char **argv)
     uint8_t current_width = width;
     uint8_t pending_channel = 0;
     uint32_t pending_since = 0;
-    if (radio) {
-        g_tx_stop = false;
-        const char *cme = env_get("AIRDROP_ACK_COALESCE_MIN");
-        if (cme)
-            g_ack_coalesce_min = (unsigned)atoi(cme);
-        const char *ife = env_get("AIRDROP_TX_INFLIGHT");
-        if (ife)
-            g_tx_inflight_limit = (unsigned)atoi(ife);
-        const char *cue = env_get("AIRDROP_TX_COALESCE_US");
-        if (cue)
-            g_tx_coalesce_wait_us = (uint64_t)strtoul(cue, NULL, 0);
-        int want_workers = 1;
-        const char *wenv = env_get("AIRDROP_TX_WORKERS");
-        if (wenv && atoi(wenv) > 0)
-            want_workers = atoi(wenv);
-        if (want_workers > TX_WORKERS)
-            want_workers = TX_WORKERS;
-        for (int i = 0; i < want_workers; i++) {
-            if (pthread_create(&g_tx_threads[i], NULL, tx_worker, NULL) == 0)
-                g_tx_threads_started++;
-        }
-    }
     while (!g_stop) {
         if (radio) {
             uint64_t poll_t0 = host_mono_us();
@@ -933,12 +773,12 @@ int main(int argc, char **argv)
             /* raw_get_tsf caches the hardware TSF read for 50 ms and
              * extrapolates with the host monotonic clock; resync often so the
              * scheduling clock stays in the RX-descriptor TSF domain. */
+            uint64_t tsf_poll = host_mono_us();
             if (rtl8822cu_dev_get_tsf(radio, &tsf) == 0)
                 now_us = (uint32_t)tsf;
-            else {
-                fallback_us += 3000;
-                now_us = fallback_us;
-            }
+            else
+                now_us += (uint32_t)(tsf_poll - last_tsf_poll);
+            last_tsf_poll = tsf_poll;
             /* NekoDrop channel policy: start on 6, read the peer's channel
              * sequence (TLV18) and follow its 5 GHz AWDL channel 44/149.
              * --pin-channel keeps a fixed channel instead. */
@@ -970,10 +810,8 @@ int main(int argc, char **argv)
             }
             uint8_t mif[512];
             size_t mlen = awdl_sched_step(now_us, mif, sizeof(mif));
-            if (mlen) {
-                if (rtl8822cu_dev_tx_frame(radio, mif, (uint32_t)mlen) == 0)
-                    mif_tx_count++;
-            }
+            if (mlen && rtl8822cu_dev_tx_frame(radio, mif, (uint32_t)mlen) == 0)
+                mif_tx_count++;
             uint64_t mono_now = host_mono_us();
             bool open = awdl_sched_window_open(now_us);
             if (!open && g_rx_active_until_us > mono_now)
@@ -991,13 +829,6 @@ int main(int argc, char **argv)
             }
             if (g_mdns && open)
                 (void)mdns_responder_poll(g_mdns);
-            pthread_mutex_lock(&g_tx_mu);
-            if (open != g_tx_window_open) {
-                g_tx_window_open = open;
-                if (open)
-                    pthread_cond_broadcast(&g_tx_cv);
-            }
-            pthread_mutex_unlock(&g_tx_mu);
             if (g_bridge && open) {
                 uint64_t tap_t0 = host_mono_us();
                 int tap_sent = awdl_bridge_poll_tap(g_bridge, bridge_tx, radio);
@@ -1017,23 +848,30 @@ int main(int argc, char **argv)
             next_report = now + stats_interval_ms;
             struct airdrop_stats st;
             airdrop_get_stats(&st);
+            if (g_bridge)
+                awdl_bridge_report_tx(g_bridge);
             if (verbose || st.peers_seen || st.transfers_ok ||
                 st.transfers_failed || radio) {
                 fprintf(stderr,
-                        "[airdropd] peers=%u ok=%u fail=%u rx=%lluB sent=%u "
-                        "sched_peer=%d open=%d mif_tx=%u\n",
+                        "[airdropd] peers=%u ok=%u fail=%u announced=%lluB sent=%u "
+                        "sched_peer=%d open=%d mif_tx=%u "
+                        "ble=%d rxany=%llu rxact=%llu tx=%llu txfail=%llu rxdrop=%u wakes=%u\n",
                         st.peers_seen, st.transfers_ok, st.transfers_failed,
                         (unsigned long long)st.bytes_received,
                         st.transfers_sent,
                         radio && awdl_sched_has_peer(now_us) ? 1 : 0,
-                        last_open ? 1 : 0, mif_tx_count);
+                        last_open ? 1 : 0, mif_tx_count,
+                        (int)airdrop_ble_phase(),
+                        (unsigned long long)g_rx_any_frames,
+                        (unsigned long long)g_rx_action_frames,
+                        (unsigned long long)g_tx_frames, (unsigned long long)g_tx_fail,
+                        radio ? rtl8822cu_dev_rx_dropped(radio) : 0, wakes);
                 if (verbose && radio) {
                     static struct rtl8822cu_dev_rx_timing prev_rt;
                     static bool have_prev_rt;
                     static uint64_t prev_poll_calls, prev_poll_frames, prev_poll_us;
                     static uint64_t prev_bridge_calls, prev_bridge_ok, prev_bridge_fail;
                     static uint64_t prev_bridge_us, prev_tap_us, prev_tap_tx;
-                    static uint64_t prev_txqw_sum, prev_txqw_max, prev_txqw_n;
                     static unsigned long long prev_report_ms;
                     unsigned long long dt_ms = prev_report_ms ?
                         now - prev_report_ms : stats_interval_ms;
@@ -1053,8 +891,7 @@ int main(int argc, char **argv)
                     fprintf(stderr,
                             "[airdropd] AWDL ch=%u pinned=%d rxdata=%llu agg=%llu "
                             "rxbytes=%llu rate=0x%x/0x%x bw=%u tx=%llu fail=%llu "
-                            "txavg=%.1fus txcallavg=%.1fus txcalls=%llu txbatch=%.2f "
-                            "coalesced=%llu openms=%llu\n",
+                            "openms=%llu\n",
                             current_channel, pin_channel,
                             (unsigned long long)g_rx_data_frames,
                             (unsigned long long)g_rx_agg_frames,
@@ -1062,14 +899,6 @@ int main(int argc, char **argv)
                             r1, r2, g_rx_last_bw,
                             (unsigned long long)g_tx_frames,
                             (unsigned long long)g_tx_fail,
-                            g_tx_frames ?
-                                (double)g_tx_us / (double)g_tx_frames : 0.0,
-                            g_tx_calls ?
-                                (double)g_tx_us / (double)g_tx_calls : 0.0,
-                            (unsigned long long)g_tx_calls,
-                            g_tx_calls ?
-                                (double)g_tx_frames / (double)g_tx_calls : 0.0,
-                            (unsigned long long)g_tx_coalesced,
                             (unsigned long long)(g_open_us / 1000ull));
                     uint64_t txsub = 0, txfail = 0;
                     uint32_t txinfl = 0;
@@ -1124,14 +953,10 @@ int main(int argc, char **argv)
                         uint64_t d_bridge_ok = g_bridge_ok - prev_bridge_ok;
                         uint64_t d_bridge_fail = g_bridge_fail - prev_bridge_fail;
                         uint64_t d_bridge_us = g_bridge_us - prev_bridge_us;
-                        uint64_t d_txqw_n = g_txq_wait_count - prev_txqw_n;
-                        uint64_t d_txqw_sum = g_txq_wait_sum_us - prev_txqw_sum;
                         double poll_avg = d_poll_frames ?
                             (double)d_poll_delay / (double)d_poll_frames : 0.0;
                         double bridge_avg = d_bridge ?
                             (double)d_bridge_us / (double)d_bridge : 0.0;
-                        double txq_avg = d_txqw_n ?
-                            (double)d_txqw_sum / (double)d_txqw_n : 0.0;
                         double gap_avg = d_gaps ?
                             (double)d_gap_sum / (double)d_gaps : 0.0;
                         double tsf_gap_avg = d_tsf_gaps ?
@@ -1140,8 +965,7 @@ int main(int argc, char **argv)
                                 "[airdropd] seg dt=%llums poll_calls=%llu "
                                 "poll_frames=%llu poll_us=%llu rxq_wait_avg=%.1fus "
                                 "rxq_wait_max=%llu bridge=%llu ok=%llu fail=%llu "
-                                "b_us=%llu b_avg=%.1fus tap_us=%llu tap_tx=%llu "
-                                "txqw_avg=%.1fus txqw_max=%llu\n",
+                                "b_us=%llu b_avg=%.1fus tap_us=%llu tap_tx=%llu\n",
                                 (unsigned long long)dt_ms,
                                 (unsigned long long)(g_poll_calls - prev_poll_calls),
                                 (unsigned long long)d_poll_frames,
@@ -1153,9 +977,7 @@ int main(int argc, char **argv)
                                 (unsigned long long)d_bridge_fail,
                                 (unsigned long long)d_bridge_us, bridge_avg,
                                 (unsigned long long)(g_tap_poll_us - prev_tap_us),
-                                (unsigned long long)(g_tap_tx_frames - prev_tap_tx),
-                                txq_avg,
-                                (unsigned long long)g_txq_wait_max_us);
+                                (unsigned long long)(g_tap_tx_frames - prev_tap_tx));
                         fprintf(stderr,
                                 "[airdropd] rxseg data=%llu bytes=%llu rate=%.2fMB/s "
                                 "gaps=%llu gap_avg=%.1fus gap_max=%llu hist="
@@ -1199,9 +1021,6 @@ int main(int argc, char **argv)
                     prev_bridge_us = g_bridge_us;
                     prev_tap_us = g_tap_poll_us;
                     prev_tap_tx = g_tap_tx_frames;
-                    prev_txqw_n = g_txq_wait_count;
-                    prev_txqw_sum = g_txq_wait_sum_us;
-                    prev_txqw_max = g_txq_wait_max_us;
                     struct awdl_sched_peer ps[AWDL_SCHED_PEERS];
                     int pn = awdl_sched_snapshot(ps, AWDL_SCHED_PEERS, now_us);
                     for (int pi = 0; pi < pn; pi++) {
@@ -1228,22 +1047,19 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (host_mono_us() >= g_busy_until_us) {
-            platform_sleep_ms(1);
+        /* Coalesce RX batches and lwIP output, including TCP ACKs. One tick is
+         * only an idle fallback for MIF, channel scheduling and housekeeping. */
+        if (event_ready) {
+            rt_uint32_t bits;
+            if (rt_event_recv(&g_io_ready, 1u, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
+                              1, &bits) == RT_EOK)
+                wakes++;
         } else {
-            rt_thread_yield();
+            platform_sleep_ms(1);
         }
     }
 
     fprintf(stderr, "[airdropd] shutting down\n");
-    pthread_mutex_lock(&g_tx_mu);
-    g_tx_stop = true;
-    g_tx_window_open = false;
-    pthread_cond_broadcast(&g_tx_cv);
-    pthread_mutex_unlock(&g_tx_mu);
-    for (int i = 0; i < g_tx_threads_started; i++)
-        pthread_join(g_tx_threads[i], NULL);
-    g_tx_threads_started = 0;
     airdrop_stop();
     if (g_mdns) {
         mdns_responder_stop(g_mdns);
