@@ -2,7 +2,7 @@
 
 > 最后更新：2026-12-16 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
 >
-> 当前阶段：事件版首次双端确认成功：iPhone 进度条走完并显示「已发送」，板端确认 HTTP 200、对端 TLS 正常关闭及 SD 卡正式文件。耗时 98.12 秒，性能待优化（见 5.7）。
+> 当前阶段：实验 69（拒绝 RX ADDBA、单帧路径）同图 1.72 秒 ≈ 1.117 MB/s，双端确认成功（§5.11）；见 [10 MB/s 瓶颈与实验计划](docs/07-performance.md)。
 
 ## 1. 物理连接
 
@@ -214,6 +214,47 @@ lwIP-2.1.0 initialized!
 `-30848` 为 mbedTLS 对端正常关闭通知。`ll /mnt/E/airdrop` 显示 `IMG_4253.JPG`（1875 KB）与 `._IMG_4253.JPG`（1 KB），无 `.part`。`ok=2` 为照片与元数据两个条目；`fail=0 txfail=0 rxdrop=0`。堆峰值 15,751,744 B，结束后 15,295,360 B。未做原图哈希比对。
 
 本次约 19.6 kB/s，耗时与旧版最快一次接近。正文达到 1,841,044 B 时，累计读取 40.42 s，解压与写入路径 53.68 s，最长单次读取 1.04 s。两项均为墙钟时间，含线程等待。下一步分开统计解压、文件写入及线程等待，保持本版作对照，不能据此单独归因于 SD 卡或 10 ms tick。
+
+### 5.8 10 MB/s 优化实验 1：合并文件写入
+
+基线主仓库 `b346110`、SDK `1ce544f1`。目标按接收文件字节数 / 上传到提交完成的秒数计算（十进制 MB/s），大文件持续传输另测。基线同图 98.12 s。实验版仅为非追加文件设置独立 64 KiB stdio 全缓冲，直至 `fclose` 后释放；分配失败沿用默认缓冲。写入或关闭失败不提交 `.part`。保持原 ACK、无线与内核参数便于对照。
+
+`make -C tests check` 通过（含跨缓冲上传和撤销覆盖），`make -j$(nproc)`、`pack -a sdcard` 通过。串口首次在块 119 中断，重试三处写入均成功，`SFW_DONE crc=91486a77`，`tx=direct servers=2`，唤醒计数正常增长。对照同图 `[storage]` 的字节数、应用写调用次数、累计/最长 fwrite 耗时及关闭重命名耗时；这些计时含调度，调用次数不等于 SD 物理请求数。结合 `/Upload` 总时间、手机完成提示与文件校验判定收益。
+
+同图实测：`IMG_4253.JPG` 1,920,963 B，20.58 s（约 93.3 kB/s，基线的 4.77 倍），HTTP 200、TLS peer close_notify、手机确认完成。主图 314 次 fwrite 合计 4.00 s，最长 194.7 ms，关闭及重命名 461 ms。正文约 1.84 MB 时读取累计 14.75 s，解压及写入 4.06 s，读取最长 1.2 s。单次数据受 AWDL 时隙影响。
+
+### 5.9 实验 2：有界异步 SD 写入
+
+SDK 工程启用 `AIRDROP_ASYNC_SD`，共享 8×64 KiB 数据块，一个 `drop_sd` 线程按 FIFO 写入。仅一个非追加文件占用队列，其余写入回退同步；队列满等待回收，关闭和撤销均先等已提交块完成，写入或关闭失败不发布文件。`drain_us` 是关闭前排空耗时，`fwrite_us` 可与网络读取重叠，不可直接相加。`socket_ms` 是 `body_read_ms` 中 recv 的子集，两者差值还包含 TLS 处理及调度。宿主 `make -C tests check` 验证同步路径；SDK 编译、打包和串口三份写入成功，`SFW_DONE crc=3ac07151`，已观察 `async SD: 8 x 64 KiB`。
+
+实验 2 已实测：主图 1,920,963 B / 5.15 s = 0.373 MB/s，HTTP 200、TLS peer close_notify、用户确认发送完成，正式照片与元数据均在。读取 3530 ms（其中 socket 3290 ms），feed 1610 ms；主图 30 次 fwrite 合计 3891.6 ms，排空 470 ms，关闭改名 461 ms；元数据关闭改名 260 ms。写盘与读取重叠。`rxdrop=0 txfail=0`，堆峰值 16,305,304 B。未做哈希校验。
+
+### 5.10 实验 3：SD ready 快速返回已上板验证
+
+实验 3（CRC `cd9edb55`）经 FEL `--pkg-only` 写入三处成功，冷启动确认 `async SD: 8 x 64 KiB`、`tx=direct servers=2`。同图实测 `/Upload -> HTTP/1.1 200 read=1918607 elapsed_ms=4990 write_rc=0`，TLS peer close_notify，用户确认已发送；正式文件 `IMG_4253.JPG` 1875 KB 和 `._IMG_4253.JPG` 1 KB 均在，`ok=2`、`fail=0`、`txfail=0`、`rxdrop=0`。主图字节数 1,920,963 / 4.99 s ≈ 0.385 MB/s（实验 2 为 0.373 MB/s）。
+
+主图 `fwrite_us=1885101`（30 次），`drain_us=87434`，`close_rename_us=130134`；元数据 `drain_us=17`、`close_rename_us=110036`。读取 `body_read_ms=4570`，其中 `socket_ms=4320`、`max_read_ms=1470`，`feed_ms=410`。与实验 2 相比写盘服务时间显著降低，但网络读取等待上升并成为主耗时；单样本不能严格归因为代码收益。堆峰值 16,348,568 B，未做原图哈希校验。
+
+
+### 5.11 实验 4–69：吞吐排查与拒绝 RX ADDBA 对照（2026-12-19）
+
+所有版本继续使用同一张 `IMG_4253.JPG`（1,920,963 B）和同一台 iPhone；每次均以 `/Upload -> HTTP/1.1 200`、`write_rc=0`、TLS peer close_notify、手机端发送完成和 SD 卡正式文件为准。下列为单次样本，未控制手机侧时隙占比。
+
+| 实验 / CRC | 主要变化 | `/Upload` 耗时 | 有效吞吐 | 备注 |
+|---|---|---:|---:|---|
+| 10 / `f45aa0a9` | 恢复 CCA；移除 FAT `MS_NODIRATIME \| MS_SYNCHRONOUS`，`fclose`/rename 显式 `fsync_dev` | 3.52 s | 0.546 MB/s | FAT 同步元数据瓶颈解除 |
+| 13 / `4ff673f4` | 128 KiB×8 异步 SD；事件唤醒与队列优化 | 2.06 s | 0.933 MB/s | 15/16 时隙，`open_pct=93%` |
+| 67 / `11e41d67` | 接受 ADDBA + TCP 大窗口 / ACK 合并 | 5.78 s | 0.332 MB/s | 9/16 时隙，`open_pct=56%` |
+| 68 / `bad6d235` | `[perf]` 500 ms 采样、TCP/USB/重排诊断 | 4.82 s | 0.398 MB/s | 接受 ADDBA；`slots=5–15`、`open_pct=88%`；`rxreorder timeouts=10`、`oos=502`、`usb max_len=14684` |
+| 69 / `e44e2d4b` | `--no-rxba` 拒绝 RX ADDBA（`status=37`），修复 reorder 超时 flush 残留 `slot->present` | **1.72 s** | **1.117 MB/s** | 当前最佳；`slots=5–9`、`open_pct=49%`、`body_read_ms=1630` |
+
+关键结论：
+
+1. **拒绝 RX ADDBA 明显改善上传**：实验 68 接受 iPhone 的 ADDBA（TID0/TID1，window=64、amsdu=1），但 devourer 的 `RtlJaguar3Device` 只有硬件立即 ACK responder，没有实现 `AcceptBlockAck()`/硬件 RX Block Ack。A-MPDU 后缺少硬件 BA 响应/重排，链路出现 10 次重排缺口超时并引发大量 TCP 乱序（`oos=502`）、重复 ACK 与停顿。实验 69 回复 ADDBA status=37 后，iPhone 改走非聚合单帧路径，`rxreorder` 无重排事件，TCP `oos=16`、`dup=179`，耗时从 4.82 s 降到 1.72 s（即使本次 `open_pct` 仅 49%，也超过此前 93% 占空比的 2.06 s）。
+2. **CPU/存储/USB 当前不是主瓶颈**：实验 69 中 `fwrite_us=279 ms`（15 次）、`close_rename_us=38 ms`，USB `rx_ok=363`、`timeouts=0`、`errs=0`、`foreign=0`、`max_len=13714`；`poll_us≈126 ms`、`bridge_us≈96 ms`、`tap_us≈132 ms`，合计约 0.35 s。`body_read_ms=1630` 中 `socket_ms=1320`，说明主要等待仍在网络供数/TCP 等待而非解密后处理（`feed_ms=80`）。
+3. **当前 USB RX 实际并发仅 4**：`MelisTransport::rx_loop` 将 `workers` 截断为 4，`AIRDROP_RX_URBS=16` 未启用；4 个 worker 同步 `usb_bulk_msg` 每次平均约 4 KiB、最大约 14 KB。后续可在低占空比下验证 8 worker/预提交 URB 对供数的影响。
+4. **低占空比下的主要剩余问题**：实验 69 `slots=5–9`、`open_pct=49%`、`total_MBps=1.35`、`open_MBps=2.75`。单帧路径下窗口内净值仍是下一步重点；可考虑实现/复用 Jaguar3 硬件 RX BA（再配合 A-MPDU/amsdu=0）或继续优化构非聚合路径的 USB 并发与 ACK 节奏。
+5. **诊断开关**：`main.c` 已支持 `--no-rxba`（拒绝 RX ADDBA）与 `--no-amsdu`（接受但关闭 A-MSDU）；`env_get()` 恒 NULL，环境变量方式不可用，当前通过 `airdrop_run.cpp` 传参。`make -C tests check` 在实验 69 前通过（含 reorder 单测更新）。
 
 ## 6. 常用检查命令
 

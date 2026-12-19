@@ -44,11 +44,18 @@ static void test_storage_and_crypto(void)
     assert(storage_write_file("a.txt", "hello", 5) == 0);
     assert(storage_append_file("a.txt", "world", 5) == 0);
 
-    FILE *f = fopen("/tmp/airdrop-test-file", "rb");
-    (void)f;
+    /* Cancel after at least one buffer flush; preserve the committed file. */
+    storage_writer *writer = NULL;
+    assert(storage_open("a.txt", false, &writer) == 0);
+    uint8_t chunk[4097] = {0};
+    for (int i = 0; i < 17; ++i)
+        assert(storage_write(writer, chunk, sizeof(chunk)) == 0);
+    assert(storage_close(writer, false) == 0);
     char path[512];
+    snprintf(path, sizeof(path), "%s/a.txt.part", dir);
+    assert(access(path, F_OK) != 0);
     snprintf(path, sizeof(path), "%s/a.txt", dir);
-    f = fopen(path, "rb");
+    FILE *f = fopen(path, "rb");
     assert(f != NULL);
     char got[16] = {0};
     assert(fread(got, 1, 10, f) == 10);

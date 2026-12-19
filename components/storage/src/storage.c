@@ -5,11 +5,33 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef AIRDROP_ASYNC_SD
+#include <rtthread.h>
+#endif
 #ifdef __linux__
 #include <sys/statvfs.h>
 #endif
+#ifdef AIRDROP_STORAGE_TIMING
+#include <ktimer.h>
+extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
+#endif
 
 #define STORAGE_PATH_MAX 512
+#define STORAGE_BUFFER_SIZE (128u * 1024u)
+
+#ifdef AIRDROP_ASYNC_SD
+#define SD_BLOCKS 8
+struct sd_block {
+    storage_writer *owner;
+    size_t len;
+    uint8_t data[STORAGE_BUFFER_SIZE];
+};
+static rt_mailbox_t pending;
+static rt_sem_t completed;
+static unsigned sd_idle, staging_id;
+static struct sd_block *pool;
+static void sd_worker(void *arg);
+#endif
 
 struct storage_writer {
     FILE *fp;
@@ -17,6 +39,17 @@ struct storage_writer {
     char temp_path[STORAGE_PATH_MAX];
     bool append;
     bool failed;
+    char *buffer;
+#ifdef AIRDROP_ASYNC_SD
+    struct sd_block *partial;
+    bool async;
+    unsigned next, outstanding, io_failed;
+#endif
+#ifdef AIRDROP_STORAGE_TIMING
+    uint64_t bytes, write_us, max_write_us;
+    unsigned calls;
+    uint64_t fat_w0, fat_s0;
+#endif
 };
 
 static struct {
@@ -79,8 +112,25 @@ int storage_init(const struct storage_config *cfg)
         return -1;
     snprintf(g_storage.mount, sizeof(g_storage.mount), "%s", cfg->mount_point);
     g_storage.reserve_mb = cfg->reserve_mb;
-    g_storage.inited = true;
     make_dirs(g_storage.mount);
+#ifdef AIRDROP_ASYNC_SD
+    if (!pool) {
+        pool = malloc(SD_BLOCKS * sizeof(*pool));
+        completed = rt_sem_create("sddone", 0, RT_IPC_FLAG_FIFO);
+        pending = rt_mb_create("sdwrite", SD_BLOCKS, RT_IPC_FLAG_FIFO);
+        rt_thread_t task = pool && completed && pending ?
+            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 21, 5) : NULL;
+        if (!task || rt_thread_startup(task) != RT_EOK) {
+            if (task) rt_thread_delete(task);
+            if (completed) rt_sem_delete(completed);
+            if (pending) rt_mb_delete(pending);
+            free(pool);
+            pool = NULL;
+            printf("[storage] using synchronous writes\n");
+        }
+    }
+#endif
+    g_storage.inited = true;
     return 0;
 }
 
@@ -101,30 +151,151 @@ int storage_open(const char *name, bool append, storage_writer **out)
         snprintf(w->temp_path, sizeof(w->temp_path), "%s", w->final_path);
         w->fp = fopen(w->final_path, "ab");
     } else {
-        size_t n = strlen(w->final_path);
-        if (n + sizeof(".part") > sizeof(w->temp_path)) {
+        /* Concurrent uploads of the same name must not share a staging file. */
+#ifdef AIRDROP_ASYNC_SD
+        unsigned id = __atomic_add_fetch(&staging_id, 1, __ATOMIC_RELAXED);
+        int n = snprintf(w->temp_path, sizeof(w->temp_path), "%s.%u.part",
+                         w->final_path, id);
+#else
+        int n = snprintf(w->temp_path, sizeof(w->temp_path), "%s.part", w->final_path);
+#endif
+        if (n < 0 || (size_t)n >= sizeof(w->temp_path)) {
             free(w);
             return -1;
         }
-        memcpy(w->temp_path, w->final_path, n);
-        memcpy(&w->temp_path[n], ".part", sizeof(".part"));
         w->fp = fopen(w->temp_path, "wb");
     }
     if (!w->fp) {
         free(w);
         return -1;
     }
+    /* Coalesce small archive fragments into multi-sector writes. The stream
+     * owns the use of this allocation until fclose, including its final flush. */
+    if (!append) {
+#ifdef AIRDROP_ASYNC_SD
+        /* One producer owns the ring until close. Other files use stdio
+         * directly, so an idle partial writer cannot block another open. */
+        w->async = __atomic_exchange_n(&sd_idle, 0, __ATOMIC_ACQUIRE);
+#endif
+        w->buffer = malloc(STORAGE_BUFFER_SIZE);
+        if (w->buffer && setvbuf(w->fp, w->buffer, _IOFBF, STORAGE_BUFFER_SIZE) != 0) {
+            free(w->buffer);
+            w->buffer = NULL;
+        }
+    }
+#ifdef AIRDROP_STORAGE_TIMING
+    w->fat_w0 = fsys_pwrite_calls;
+    w->fat_s0 = fsys_pwrite_sectors;
+#endif
     *out = w;
     return 0;
 }
+
+static int write_block(storage_writer *w, const void *data, size_t len)
+{
+#ifdef AIRDROP_STORAGE_TIMING
+    uint64_t start = ktime_get_ns();
+#endif
+    size_t written = fwrite(data, 1, len, w->fp);
+#ifdef AIRDROP_STORAGE_TIMING
+    uint64_t us = (ktime_get_ns() - start) / 1000;
+    w->write_us += us;
+    if (us > w->max_write_us)
+        w->max_write_us = us;
+    w->bytes += written;
+    w->calls++;
+#endif
+    return written == len && !ferror(w->fp) ? 0 : -1;
+}
+
+#ifdef AIRDROP_ASYNC_SD
+static void sd_worker(void *arg)
+{
+    (void)arg;
+    printf("[storage] async SD: %u x %u KiB\n", SD_BLOCKS,
+           (unsigned)(STORAGE_BUFFER_SIZE / 1024u));
+    __atomic_store_n(&sd_idle, 1, __ATOMIC_RELEASE);
+    for (;;) {
+        rt_ubase_t value;
+        if (rt_mb_recv(pending, &value, RT_WAITING_FOREVER) != RT_EOK) {
+            rt_thread_delay(1);
+            continue;
+        }
+        struct sd_block *block = (struct sd_block *)value;
+        storage_writer *w = block->owner;
+        if (!__atomic_load_n(&w->io_failed, __ATOMIC_RELAXED) &&
+            write_block(w, block->data, block->len))
+            __atomic_store_n(&w->io_failed, 1, __ATOMIC_RELEASE);
+        /* Last access to the writer and block precedes this acknowledgement. */
+        rt_sem_release(completed);
+    }
+}
+
+static void wait_block(storage_writer *w)
+{
+    /* An interrupted wait does not transfer ownership back to the caller. */
+    while (rt_sem_take(completed, RT_WAITING_FOREVER) != RT_EOK) {
+        w->failed = true;
+        rt_thread_delay(1);
+    }
+    --w->outstanding;
+    if (__atomic_load_n(&w->io_failed, __ATOMIC_ACQUIRE))
+        w->failed = true;
+}
+
+static void submit_block(storage_writer *w)
+{
+    if (rt_mb_send(pending, (rt_ubase_t)w->partial) == RT_EOK)
+        ++w->outstanding;
+    else
+        w->failed = true;
+    w->partial = NULL;
+}
+#endif
 
 int storage_write(storage_writer *w, const void *data, size_t len)
 {
     if (!w || !w->fp || w->failed)
         return -1;
-    if (len == 0)
+    if (!len)
         return 0;
-    if (fwrite(data, 1, len, w->fp) != len) {
+    if (!data) {
+        w->failed = true;
+        return -1;
+    }
+#ifdef AIRDROP_ASYNC_SD
+    if (w->async) {
+        const uint8_t *src = data;
+        while (len) {
+            if (w->outstanding == SD_BLOCKS)
+                wait_block(w);
+            if (w->failed || __atomic_load_n(&w->io_failed, __ATOMIC_ACQUIRE)) {
+                w->failed = true;
+                return -1;
+            }
+            if (!w->partial) {
+                w->partial = &pool[w->next];
+                w->next = (w->next + 1) % SD_BLOCKS;
+                w->partial->owner = w;
+                w->partial->len = 0;
+            }
+            struct sd_block *block = w->partial;
+            size_t n = sizeof(block->data) - block->len;
+            if (n > len) n = len;
+            memcpy(block->data + block->len, src, n);
+            block->len += n;
+            src += n;
+            len -= n;
+            if (block->len == sizeof(block->data)) {
+                submit_block(w);
+                if (w->failed)
+                    return -1;
+            }
+        }
+        return 0;
+    }
+#endif
+    if (write_block(w, data, len)) {
         w->failed = true;
         return -1;
     }
@@ -135,16 +306,48 @@ int storage_close(storage_writer *w, bool commit)
 {
     if (!w)
         return -1;
-    int rc = 0;
+#ifdef AIRDROP_ASYNC_SD
+    if (w->async) {
+#ifdef AIRDROP_STORAGE_TIMING
+        uint64_t drain_start = ktime_get_ns();
+#endif
+        if (commit && !w->failed && w->partial)
+            submit_block(w);
+        while (w->outstanding)
+            wait_block(w);
+        __atomic_store_n(&sd_idle, 1, __ATOMIC_RELEASE);
+#ifdef AIRDROP_STORAGE_TIMING
+        fprintf(stderr, "[storage] drain_us=%llu\n",
+                (unsigned long long)((ktime_get_ns() - drain_start) / 1000));
+#endif
+    }
+#endif
+    int rc = w->failed ? -1 : 0;
+#ifdef AIRDROP_STORAGE_TIMING
+    uint64_t start = ktime_get_ns();
+#endif
     if (w->fp && fclose(w->fp) != 0)
         rc = -1;
     w->fp = NULL;
+    free(w->buffer);
     if (!w->append) {
-        if (commit && !w->failed)
-            rc |= rename(w->temp_path, w->final_path) == 0 ? 0 : -1;
-        else
-            (void)remove(w->temp_path);
+        if (commit && rc == 0 && rename(w->temp_path, w->final_path) != 0)
+            rc = -1;
+        if ((!commit || rc != 0) && remove(w->temp_path) != 0 && errno != ENOENT) {
+            fprintf(stderr, "[storage] cleanup failed: %s errno=%d\n", w->temp_path, errno);
+            rc = -1;
+        }
     }
+#ifdef AIRDROP_STORAGE_TIMING
+    fprintf(stderr, "[storage] bytes=%llu calls=%u fwrite_us=%llu max_us=%llu "
+            "close_rename_us=%llu fat_writes=%llu fat_sectors=%llu commit=%d rc=%d\n",
+            (unsigned long long)w->bytes, w->calls, (unsigned long long)w->write_us,
+            (unsigned long long)w->max_write_us,
+            (unsigned long long)((ktime_get_ns() - start) / 1000),
+            (unsigned long long)(fsys_pwrite_calls - w->fat_w0),
+            (unsigned long long)(fsys_pwrite_sectors - w->fat_s0),
+            commit, rc);
+#endif
     free(w);
     return rc;
 }

@@ -26,6 +26,7 @@
 #include "RxPacket.h"
 #include "SelectedChannel.h"
 #include "TxMode.h"
+#include "TxReport.h"
 #include "RtlAdapter.h"
 #include "Transport.h"
 #include "jaguar3/RtlJaguar3Device.h"
@@ -102,11 +103,17 @@ class MelisTransport final : public ITransport {
   Logger_t logger_;
   rtl_melis_usb_info info_{};
   void (*rx_notify_)();
+  std::mutex rx_parse_mu;
   std::atomic<uint64_t> ctrl_xfers_{0};
   std::atomic<uint64_t> tx_submitted_{0};
   std::atomic<uint64_t> tx_failed_{0};
   std::atomic<int> tx_last_rc_{0};
   std::atomic<bool> tx_last_timeout_{false};
+  std::atomic<uint64_t> rx_ok_calls_{0};
+  std::atomic<uint64_t> rx_bytes_{0};
+  std::atomic<uint64_t> rx_timeouts_{0};
+  std::atomic<uint64_t> rx_errs_{0};
+  std::atomic<uint32_t> rx_max_len_{0};
 
   int ctrl(uint8_t rtype, uint8_t req, uint16_t val, uint16_t idx, void *data, uint16_t len) {
     ctrl_xfers_.fetch_add(1, std::memory_order_relaxed);
@@ -162,20 +169,47 @@ public:
   }
   void rx_loop(int buf_size, int n_xfers, const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override {
-    (void)n_xfers;
+    unsigned workers = n_xfers > 0 ? (unsigned)n_xfers : 1U;
+    if (workers > 4U)
+      workers = 4U;
     if (buf_size < 512) buf_size = 512;
-    std::vector<uint8_t> buf((size_t)buf_size);
-    while (!should_stop()) {
-      uint32_t act = 0;
-      int rc = rtl8822cu_usb_wifi_bulk_in(info_.ep_in, buf.data(), (uint32_t)buf_size,
-                                          100, &act);
-      if (rc == 0 && act > 0) {
-        on_data(buf.data(), (int)act);
-        if (rx_notify_) rx_notify_();
-      } else if (rc != 0 && rc != -110) {
-        usleep(2000);
+    auto worker = [&]() {
+      std::vector<uint8_t> buf((size_t)buf_size);
+      while (!should_stop()) {
+        uint32_t act = 0;
+        int rc = rtl8822cu_usb_wifi_bulk_in(info_.ep_in, buf.data(),
+                                            (uint32_t)buf_size, 500, &act);
+        if (rc == 0 && act > 0) {
+          rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
+          rx_bytes_.fetch_add(act, std::memory_order_relaxed);
+          uint32_t prev = rx_max_len_.load(std::memory_order_relaxed);
+          while (act > prev &&
+                 !rx_max_len_.compare_exchange_weak(prev, act,
+                                                    std::memory_order_relaxed))
+            ;
+          {
+            std::lock_guard<std::mutex> lk(rx_parse_mu);
+            on_data(buf.data(), (int)act);
+          }
+          if (rx_notify_) rx_notify_();
+        } else if (rc == -110) {
+          rx_timeouts_.fetch_add(1, std::memory_order_relaxed);
+        } else if (rc != 0) {
+          rx_errs_.fetch_add(1, std::memory_order_relaxed);
+          usleep(2000);
+        }
       }
+    };
+    if (workers == 1U) {
+      worker();
+      return;
     }
+    std::vector<std::thread> threads;
+    threads.reserve(workers);
+    for (unsigned i = 0; i < workers; ++i)
+      threads.emplace_back(worker);
+    for (auto &t : threads)
+      t.join();
   }
   int rx_raw(uint8_t *buf, int len, int timeout_ms) override {
     uint32_t act = 0;
@@ -194,6 +228,14 @@ public:
     for (int n = 0; n < info_.n_bulk_out; n++) i.bulk_out_eps.push_back(info_.bulk_out[n]);
     return i;
   }
+  void rx_usb_stats(uint64_t *ok, uint64_t *bytes, uint32_t *max_len,
+                    uint64_t *timeouts, uint64_t *errs) const {
+    if (ok) *ok = rx_ok_calls_.load(std::memory_order_relaxed);
+    if (bytes) *bytes = rx_bytes_.load(std::memory_order_relaxed);
+    if (max_len) *max_len = rx_max_len_.load(std::memory_order_relaxed);
+    if (timeouts) *timeouts = rx_timeouts_.load(std::memory_order_relaxed);
+    if (errs) *errs = rx_errs_.load(std::memory_order_relaxed);
+  }
   TxStats tx_stats() const override {
     TxStats st;
     st.submitted = tx_submitted_.load(std::memory_order_relaxed);
@@ -209,6 +251,7 @@ public:
 struct rtl8822cu_dev {
     Logger_t logger;
     IRtlRadio *radio = nullptr;
+    std::shared_ptr<devourer::MelisTransport> transport;
     devourer::TxMode tx_mode;
     devourer::TxMode data_tx_mode;
     bool data_tx_mode_enabled = false;
@@ -221,6 +264,21 @@ struct rtl8822cu_dev {
     std::thread rx_thread;
     bool threads_started = false;
     bool raw_bound = false;
+
+    std::mutex txr_mu;
+    uint64_t txr_reports = 0;
+    uint64_t txr_ok = 0;
+    uint64_t txr_drop = 0;
+    uint64_t txr_retries_sum = 0;
+    uint64_t txr_retries_max = 0;
+    uint64_t txr_rate_hist[128] = {};
+    uint64_t txr_ok_rate_hist[128] = {};
+    uint64_t txr_drop_rate_hist[128] = {};
+    uint64_t txr_submit_us[256] = {};
+    uint64_t txr_lat_count = 0;
+    uint64_t txr_lat_sum_us = 0;
+    uint64_t txr_lat_max_us = 0;
+    uint64_t txr_lat_hist[5] = {};
 
     std::mutex rx_mu;
     using RxRing = MelisRxRing<RxSlot, kRxQueueDepth, kRxQueueBytes>;
@@ -477,6 +535,12 @@ rtw_err_t raw_tx_frame(void *priv, const void *frame, uint32_t len,
         std::vector<uint8_t> packet = devourer::build_stream_radiotap(mode, false);
         const uint8_t *p = static_cast<const uint8_t *>(frame);
         packet.insert(packet.end(), p, p + len);
+        auto tag = dev->radio->NextTxReportTag();
+        uint64_t submit_us = host_monotonic_us();
+        if (tag) {
+            std::lock_guard<std::mutex> lk(dev->txr_mu);
+            dev->txr_submit_us[*tag] = submit_us;
+        }
         if (!dev->radio->send_packet(packet.data(), packet.size()))
             return RTW_EIO;
     } catch (const std::exception &e) {
@@ -559,8 +623,9 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     const char *repenv = getenv("AIRDROP_TX_REPORT");
     if (repenv)
         tx_report = atoi(repenv);
-    if (tx_report <= 0)
-        logger->events().disable();
+    /* Diagnostics consume reports through the sink below; keep the JSON
+     * event stream off the serial console. */
+    logger->events().disable();
     auto *dev = new rtl8822cu_dev(logger);
     if (cfg->enable_rx) {
         dev->rxq.reset(new (std::nothrow) rtl8822cu_dev::RxRing);
@@ -600,6 +665,7 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     try {
         printf("[wifi] create transport\n");
         auto transport = std::make_shared<devourer::MelisTransport>(logger, cfg->rx_notify);
+        dev->transport = transport;
         printf("[wifi] create adapter\n");
         RtlAdapter adapter(transport, logger, dcfg);
         printf("[wifi] create radio\n");
@@ -611,6 +677,35 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
         printf("[wifi] InitWrite ch=%u bw=%u\n", channel, width_mhz);
         dev->radio->InitWrite(SelectedChannel{
             channel, 0, width_from_mhz(width_mhz), 0 });
+        dev->radio->SetTxReportSink([dev](const devourer::TxReport &r) {
+            if (!r.valid)
+                return;
+            std::lock_guard<std::mutex> lk(dev->txr_mu);
+            dev->txr_reports++;
+            if (r.state == 0) {
+                dev->txr_ok++;
+                dev->txr_ok_rate_hist[r.final_rate & 0x7f]++;
+            } else {
+                dev->txr_drop++;
+                dev->txr_drop_rate_hist[r.final_rate & 0x7f]++;
+            }
+            dev->txr_retries_sum += r.data_retries;
+            if (r.data_retries > dev->txr_retries_max)
+                dev->txr_retries_max = r.data_retries;
+            dev->txr_rate_hist[r.final_rate & 0x7f]++;
+            uint64_t sub = dev->txr_submit_us[r.sw_define];
+            uint64_t now = host_monotonic_us();
+            if (sub && now >= sub) {
+                uint64_t d = now - sub;
+                dev->txr_lat_count++;
+                dev->txr_lat_sum_us += d;
+                if (d > dev->txr_lat_max_us)
+                    dev->txr_lat_max_us = d;
+                unsigned lb = d <= 1000 ? 0 : d <= 5000 ? 1 :
+                              d <= 20000 ? 2 : d <= 65000 ? 3 : 4;
+                dev->txr_lat_hist[lb]++;
+            }
+        });
         printf("[wifi] InitWrite done\n");
     } catch (const std::exception &e) {
         char msg[256];
@@ -811,6 +906,30 @@ extern "C" int rtl8822cu_dev_tx_frames(struct rtl8822cu_dev *dev,
     }
 }
 
+extern "C" int rtl8822cu_dev_tx_report_stats(
+    struct rtl8822cu_dev *dev, struct rtl8822cu_dev_tx_report_stats *out) {
+    if (!dev || !out)
+        return -1;
+    std::lock_guard<std::mutex> lk(dev->txr_mu);
+    std::memset(out, 0, sizeof(*out));
+    out->reports = dev->txr_reports;
+    out->ok = dev->txr_ok;
+    out->drop = dev->txr_drop;
+    out->retries_sum = dev->txr_retries_sum;
+    out->retries_max = dev->txr_retries_max;
+    std::memcpy(out->final_rate_hist, dev->txr_rate_hist,
+                sizeof(out->final_rate_hist));
+    std::memcpy(out->ok_rate_hist, dev->txr_ok_rate_hist,
+                sizeof(out->ok_rate_hist));
+    std::memcpy(out->drop_rate_hist, dev->txr_drop_rate_hist,
+                sizeof(out->drop_rate_hist));
+    out->lat_count = dev->txr_lat_count;
+    out->lat_sum_us = dev->txr_lat_sum_us;
+    out->lat_max_us = dev->txr_lat_max_us;
+    std::memcpy(out->lat_hist, dev->txr_lat_hist, sizeof(out->lat_hist));
+    return 0;
+}
+
 extern "C" int rtl8822cu_dev_rx_agg_stats(struct rtl8822cu_dev *dev,
                                           uint64_t *frames, uint64_t *paggr,
                                           uint64_t *ppdus, uint32_t *max_run) {
@@ -856,6 +975,10 @@ extern "C" int rtl8822cu_dev_rx_timing_stats(
     out->poll_delay_max_us = dev->poll_delay_max_us;
     out->q_drops = dev->rx_dropped;
     out->q_max_depth = dev->rxq_max_depth;
+    if (dev->transport)
+        dev->transport->rx_usb_stats(&out->usb_rx_ok, &out->usb_rx_bytes,
+                                     &out->usb_rx_max_len, &out->usb_rx_timeouts,
+                                     &out->usb_rx_errs);
     return 0;
 }
 

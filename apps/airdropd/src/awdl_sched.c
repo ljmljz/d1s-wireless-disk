@@ -400,6 +400,18 @@ int awdl_sched_rx_slot(uint32_t now_us)
     return (int)((p->aw / 4u + elapsed / duration) & 15u);
 }
 
+int awdl_sched_peer_slots(uint32_t now_us, uint8_t ch)
+{
+    const struct awdl_sched_peer *p = best_peer(now_us);
+    if (!p)
+        return -1;
+    int n = 0;
+    for (int i = 0; i < AWDL_SCHED_SLOTS; i++)
+        if (p->channels[i] == ch)
+            n++;
+    return n;
+}
+
 bool awdl_sched_has_peer(uint32_t now_us)
 {
     return best_peer(now_us) != NULL;

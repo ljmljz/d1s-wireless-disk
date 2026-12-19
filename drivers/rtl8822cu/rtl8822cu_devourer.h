@@ -72,6 +72,22 @@ int rtl8822cu_dev_tx_inflight(struct rtl8822cu_dev *dev, uint32_t *out);
 int rtl8822cu_dev_tx_stats(struct rtl8822cu_dev *dev,
                            uint64_t *submitted, uint64_t *failed,
                            uint32_t *inflight);
+struct rtl8822cu_dev_tx_report_stats {
+    uint64_t reports;
+    uint64_t ok;
+    uint64_t drop;
+    uint64_t retries_sum;
+    uint64_t retries_max;
+    uint64_t final_rate_hist[128];
+    uint64_t ok_rate_hist[128];
+    uint64_t drop_rate_hist[128];
+    uint64_t lat_count;
+    uint64_t lat_sum_us;
+    uint64_t lat_max_us;
+    uint64_t lat_hist[5];
+};
+int rtl8822cu_dev_tx_report_stats(struct rtl8822cu_dev *dev,
+                                  struct rtl8822cu_dev_tx_report_stats *out);
 int rtl8822cu_dev_rx_agg_stats(struct rtl8822cu_dev *dev,
                                uint64_t *frames, uint64_t *paggr,
                                uint64_t *ppdus, uint32_t *max_run);
@@ -92,6 +108,11 @@ struct rtl8822cu_dev_rx_timing {
     uint64_t poll_delay_max_us;
     uint64_t q_drops;
     uint32_t q_max_depth;
+    uint64_t usb_rx_ok;
+    uint64_t usb_rx_bytes;
+    uint64_t usb_rx_timeouts;
+    uint64_t usb_rx_errs;
+    uint32_t usb_rx_max_len;
 };
 int rtl8822cu_dev_rx_timing_stats(struct rtl8822cu_dev *dev,
                                   struct rtl8822cu_dev_rx_timing *out);

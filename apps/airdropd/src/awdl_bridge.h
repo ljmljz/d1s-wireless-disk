@@ -42,6 +42,27 @@ void awdl_bridge_report_tx(struct awdl_bridge *b);
 int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
                          uint32_t len);
 
+struct awdl_bridge_rx_stats {
+    uint64_t rx_calls;
+    uint64_t rx_forwarded;
+    uint64_t eth_frames;
+    uint64_t eth_bytes;
+    uint64_t amsdu_frames;
+    uint64_t amsdu_subframes;
+    uint64_t amsdu_bad_subframes;
+};
+void awdl_bridge_get_rx_stats(const struct awdl_bridge *b,
+                              struct awdl_bridge_rx_stats *out);
+
+struct awdl_bridge_tx_stats {
+    uint64_t sent;
+    uint64_t dropped;
+    uint64_t coalesced;
+    uint64_t pending;
+};
+void awdl_bridge_get_tx_stats(const struct awdl_bridge *b,
+                              struct awdl_bridge_tx_stats *out);
+
 /* Add a permanent IPv6 neighbor (RFC4291 link-local derived from peer MAC). */
 int awdl_bridge_add_neighbor(struct awdl_bridge *b, const uint8_t peer_mac[6]);
 

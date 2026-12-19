@@ -47,6 +47,7 @@ uint8_t awdl_sched_peer_channel(uint32_t now_us);
 void awdl_sched_prefer(const uint8_t mac[6]);
 int awdl_sched_snapshot(struct awdl_sched_peer *out, int max, uint32_t now_us);
 int awdl_sched_rx_slot(uint32_t now_us);
+int awdl_sched_peer_slots(uint32_t now_us, uint8_t ch);
 
 #ifdef __cplusplus
 }

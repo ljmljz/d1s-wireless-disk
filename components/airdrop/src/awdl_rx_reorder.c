@@ -307,6 +307,10 @@ void awdl_rx_reorder_flush(uint64_t now_us, awdl_rx_reorder_emit_fn emit,
             g_rx.stats.timeouts++;
             drain_in_order(s, now_us, emit, ctx);
         } else {
+            /* No buffered slot ahead of the gap: drop stale entries rather
+             * than leaving slot->present set for a later window reuse. */
+            for (unsigned k = 0; k < AWDL_RX_REORDER_WINDOW; k++)
+                s->slots[k].present = false;
             s->buffered = 0;
             s->oldest_us = 0;
         }

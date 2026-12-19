@@ -51,10 +51,15 @@ struct srv_conn {
     int fd;
     void *tls;
     bool upload_replied;
+    uint64_t recv_us;
 };
 
 static int g_srv_verbose;
 void opendrop_server_set_verbose(int on) { g_srv_verbose = on; }
+static int g_upload_active;
+int opendrop_server_upload_active(void) {
+    return __atomic_load_n(&g_upload_active, __ATOMIC_RELAXED);
+}
 
 static uint64_t srv_now_us(void)
 {
@@ -98,6 +103,16 @@ static int header_has_continue(const uint8_t *buf, size_t hdr_len)
     return 0;
 }
 
+#ifndef _WIN32
+static int socket_read(struct srv_conn *c, void *buf, size_t cap)
+{
+    uint64_t start = srv_now_us();
+    ssize_t n = recv(c->fd, buf, cap, 0);
+    c->recv_us += srv_now_us() - start;
+    return (int)n;
+}
+#endif
+
 static int conn_read(struct srv_conn *c, void *buf, size_t cap)
 {
 #ifdef AIRDROP_USE_MBEDTLS
@@ -113,7 +128,7 @@ static int conn_read(struct srv_conn *c, void *buf, size_t cap)
     }
 #endif
 #ifndef _WIN32
-    return (int)recv(c->fd, buf, cap, 0);
+    return socket_read(c, buf, cap);
 #else
     (void)c;
     (void)buf;
@@ -161,7 +176,7 @@ static int conn_write_all(struct srv_conn *c, const void *data, size_t len)
 #ifdef AIRDROP_USE_MBEDTLS
 static int srv_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
-    int fd = (int)(intptr_t)ctx;
+    int fd = ((struct srv_conn *)ctx)->fd;
 #ifndef _WIN32
     ssize_t n = send(fd, buf, len, 0);
     return n < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : (int)n;
@@ -173,12 +188,12 @@ static int srv_bio_send(void *ctx, const unsigned char *buf, size_t len)
 
 static int srv_bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    int fd = (int)(intptr_t)ctx;
+    struct srv_conn *conn = ctx;
 #ifndef _WIN32
-    ssize_t n = recv(fd, buf, len, 0);
-    return n < 0 ? MBEDTLS_ERR_NET_RECV_FAILED : (int)n;
+    int n = socket_read(conn, buf, len);
+    return n < 0 ? MBEDTLS_ERR_NET_RECV_FAILED : n;
 #else
-    (void)fd; (void)buf; (void)len;
+    (void)conn; (void)buf; (void)len;
     return MBEDTLS_ERR_NET_RECV_FAILED;
 #endif
 }
@@ -520,9 +535,16 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
                 "initial=%zu\n",
                 chunked ? 1 : 0, (unsigned long long)clen, hdr_len, len);
     size_t leftover = len > hdr_len ? len - hdr_len : 0;
-    if (leftover && ub_feed(&body, buf + hdr_len, leftover) != 0)
-        rc = -1;
-    uint64_t read_us = 0, feed_us = 0, max_wait = 0, next_log = 256 * 1024;
+    uint64_t read_us = 0, feed_us = 0, max_wait = 0, next_log = 4 * 1024 * 1024;
+    __atomic_store_n(&g_upload_active, 1, __ATOMIC_RELAXED);
+    if (leftover) {
+        uint64_t start = srv_now_us();
+        rc = ub_feed(&body, buf + hdr_len, leftover);
+        feed_us += srv_now_us() - start;
+    }
+    /* socket_ms is the recv subset of body_read_ms, excluding handshake
+     * and header reads, including when TLS buffers multiple records. */
+    uint64_t recv_start = c->recv_us;
     while (rc == 0 && !body.done && !body.failed) {
         /* Headers and the initial body have been consumed; reuse their buffer. */
         uint64_t before = srv_now_us();
@@ -535,16 +557,15 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
             if (!*first_us)
                 *first_us = srv_now_us();
             *total_read += (uint64_t)n;
-            if (ub_feed(&body, buf, (size_t)n) != 0) {
-                rc = -1;
-                break;
-            }
+            rc = ub_feed(&body, buf, (size_t)n);
             feed_us += srv_now_us() - after;
+            if (rc != 0)
+                break;
             if (body.raw_seen >= next_log) {
                 fprintf(stderr, "[opendrop] upload body=%llu read_ms=%llu decode_io_ms=%llu max_read_ms=%llu\n",
                         (unsigned long long)body.raw_seen, (unsigned long long)(read_us / 1000),
                         (unsigned long long)(feed_us / 1000), (unsigned long long)(max_wait / 1000));
-                next_log += 256 * 1024;
+                next_log += 4 * 1024 * 1024;
             }
         } else {
             const bool complete = opendrop_upload_stream_complete(up);
@@ -569,17 +590,14 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
             break;
         }
     }
-    bool ended = false;
-    int end_rc = -1;
-    if (rc == 0 && body.done && !body.failed) {
-        end_rc = opendrop_upload_stream_end(up, 0);
-        ended = true;
-    }
-    bool ok = ended && end_rc == 0;
-    if (!ended)
-        (void)opendrop_upload_stream_end(up, 1);
-    if (!ok && rc == 0)
-        rc = -1;
+    fprintf(stderr, "[opendrop] body_read_ms=%llu socket_ms=%llu feed_ms=%llu\n",
+            (unsigned long long)(read_us / 1000),
+            (unsigned long long)((c->recv_us - recv_start) / 1000),
+            (unsigned long long)(feed_us / 1000));
+    /* Finalization propagates storage_close errors and owns cancellation. */
+    bool commit = rc == 0 && body.done && !body.failed;
+    int end_rc = opendrop_upload_stream_end(up, commit ? 0 : 1);
+    bool ok = commit && end_rc == 0;
     static const char resp200[] =
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
         "Content-Length: 0\r\nConnection: close\r\n\r\n";
@@ -590,15 +608,14 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
     size_t rlen = ok ? sizeof(resp200) - 1 : sizeof(resp400) - 1;
     int write_rc = conn_write_all(c, resp, rlen);
     c->upload_replied = ok && write_rc == 0;
-    if (write_rc != 0)
-        rc = -1;
     uint64_t t_end = srv_now_us();
     fprintf(stderr, "[opendrop] /Upload -> %.12s read=%llu elapsed_ms=%llu write_rc=%d\n",
             resp, (unsigned long long)*total_read,
             (unsigned long long)(*first_us && t_end > *first_us ?
                                  (t_end - *first_us) / 1000 : 0), write_rc);
+    __atomic_store_n(&g_upload_active, 0, __ATOMIC_RELAXED);
     free(buf);
-    return ok ? 0 : (rc ? rc : -1);
+    return c->upload_replied ? 0 : -1;
 }
 
 static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
@@ -770,7 +787,7 @@ static int setup_tls(struct opendrop_server *s, struct srv_conn *c)
         rc = mbedtls_ssl_setup(&st->ssl, &st->conf);
     }
     if (rc == 0) {
-        mbedtls_ssl_set_bio(&st->ssl, (void *)(intptr_t)c->fd, srv_bio_send,
+        mbedtls_ssl_set_bio(&st->ssl, c, srv_bio_send,
                             srv_bio_recv, NULL);
         stage = "handshake";
         do {

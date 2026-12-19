@@ -22,7 +22,11 @@ extern "C" void airdrop_run(void)
 {
     cxx_runtime_init();
     try {
-        (void)main(0, nullptr);
+        char arg0[] = "airdropd";
+        char arg1[] = "--diag";
+        char arg2[] = "--no-rxba";
+        char *args[] = { arg0, arg1, arg2, nullptr };
+        (void)main(3, args);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[airdropd] fatal exception: %s\n", e.what());
     } catch (...) {

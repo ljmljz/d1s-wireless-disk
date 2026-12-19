@@ -94,7 +94,7 @@ static uint8_t g_rx_last_bw;
 static uint16_t g_ba_seq;
 static uint64_t g_tx_frames, g_tx_fail;
 static uint64_t g_rx_active_until_us;
-static uint64_t g_open_us, g_loop_last_us;
+static uint64_t g_open_us, g_sched_open_us, g_active_ext_us, g_loop_last_us;
 static bool g_rx_ba_enable = true;
 static bool g_rx_amsdu_enable = true;
 static uint64_t g_rx_amsdu_frames;
@@ -103,7 +103,240 @@ static uint64_t g_rx_open_frames, g_rx_closed_frames, g_rx_slot_hist[16];
 static uint64_t g_poll_calls, g_poll_frames, g_poll_us;
 static uint64_t g_bridge_calls, g_bridge_ok, g_bridge_fail, g_bridge_us;
 static uint64_t g_tap_poll_us, g_tap_tx_frames;
+static uint64_t g_rx_foreign;
 static uint64_t host_mono_us(void);
+
+extern volatile uint32_t lwip_ack_wnd_count;
+extern volatile uint32_t lwip_ack_wnd_min;
+extern volatile uint32_t lwip_ack_wnd_max;
+extern volatile uint32_t lwip_ack_wnd_last;
+extern volatile uint64_t lwip_ack_wnd_sum;
+extern void lwip_tcp_ack_wnd_reset(void);
+extern volatile uint32_t lwip_tcp_rx_segs;
+extern volatile uint64_t lwip_tcp_rx_bytes;
+extern volatile uint32_t lwip_tcp_rx_dup;
+extern volatile uint32_t lwip_tcp_rx_oos;
+extern volatile uint32_t lwip_tcp_rx_drop;
+extern volatile uint32_t lwip_tcp_ack_delay_set;
+extern volatile uint32_t lwip_tcp_ack_delay_flush;
+extern void lwip_tcp_diag_reset(void);
+
+#define PERF_SAMPLES 64
+struct perf_snap {
+    unsigned long long ms;
+    uint64_t open_us, sched_us, ext_us;
+    uint64_t rx_frames, rx_bytes;
+    uint64_t brx_calls, brx_fwd, brx_bytes, eth_frames, eth_bytes, eth_bad;
+    uint64_t tx, tx_drop, tx_coal, tx_pending;
+    uint64_t poll_calls, poll_us, bridge_calls, bridge_us, tap_us;
+    uint64_t usb_rx_ok, usb_rx_bytes, usb_rx_timeouts, usb_rx_errs;
+    uint32_t usb_rx_max_len;
+    uint64_t foreign;
+    unsigned wakes;
+};
+
+struct perf_sample {
+    uint32_t dt_ms, open_ms, sched_ms, ext_ms;
+    int16_t slots;
+    uint16_t tx, drop, coal;
+    uint32_t rx_frames, rx_bytes, eth_bytes, eth_frames;
+    uint32_t poll_calls, wakes;
+};
+
+static struct {
+    bool active;
+    unsigned long long start_ms;
+    unsigned long long next_sample_ms;
+    int n;
+    struct perf_snap start;
+    struct perf_snap prev;
+    struct perf_sample samples[PERF_SAMPLES];
+} g_perf;
+
+static void perf_take(struct perf_snap *s, unsigned long long now_ms,
+                      unsigned wakes)
+{
+    memset(s, 0, sizeof(*s));
+    s->ms = now_ms;
+    s->open_us = g_open_us;
+    s->sched_us = g_sched_open_us;
+    s->ext_us = g_active_ext_us;
+    s->rx_frames = g_rx_data_frames;
+    s->rx_bytes = g_rx_data_bytes;
+    if (g_bridge) {
+        struct awdl_bridge_rx_stats brx;
+        struct awdl_bridge_tx_stats btx;
+        awdl_bridge_get_rx_stats(g_bridge, &brx);
+        awdl_bridge_get_tx_stats(g_bridge, &btx);
+        s->brx_calls = brx.rx_calls;
+        s->brx_fwd = brx.rx_forwarded;
+        s->brx_bytes = brx.eth_bytes;
+        s->eth_frames = brx.eth_frames;
+        s->eth_bytes = brx.eth_bytes;
+        s->eth_bad = brx.amsdu_bad_subframes;
+        s->tx_drop = btx.dropped;
+        s->tx_coal = btx.coalesced;
+        s->tx_pending = btx.pending;
+    }
+    s->tx = g_tx_frames;
+    s->poll_calls = g_poll_calls;
+    s->poll_us = g_poll_us;
+    s->bridge_calls = g_bridge_calls;
+    s->bridge_us = g_bridge_us;
+    s->tap_us = g_tap_poll_us;
+    s->wakes = wakes;
+    s->foreign = g_rx_foreign;
+    if (g_radio) {
+        struct rtl8822cu_dev_rx_timing rt;
+        if (rtl8822cu_dev_rx_timing_stats(g_radio, &rt) == 0) {
+            s->usb_rx_ok = rt.usb_rx_ok;
+            s->usb_rx_bytes = rt.usb_rx_bytes;
+            s->usb_rx_timeouts = rt.usb_rx_timeouts;
+            s->usb_rx_errs = rt.usb_rx_errs;
+            s->usb_rx_max_len = rt.usb_rx_max_len;
+        }
+    }
+}
+
+static void perf_begin(unsigned long long now_ms, unsigned wakes)
+{
+    memset(&g_perf, 0, sizeof(g_perf));
+    g_perf.active = true;
+    g_perf.start_ms = now_ms;
+    g_perf.next_sample_ms = now_ms + 500;
+    perf_take(&g_perf.start, now_ms, wakes);
+    g_perf.prev = g_perf.start;
+    lwip_tcp_ack_wnd_reset();
+    lwip_tcp_diag_reset();
+}
+
+static void perf_record(unsigned long long now_ms, unsigned wakes,
+                        uint32_t now_us)
+{
+    if (!g_perf.active)
+        return;
+    struct perf_snap cur;
+    perf_take(&cur, now_ms, wakes);
+    unsigned long long dt_ms = now_ms - g_perf.prev.ms;
+    if (dt_ms == 0)
+        dt_ms = 1;
+    if (g_perf.n < PERF_SAMPLES) {
+        struct perf_sample *ps = &g_perf.samples[g_perf.n++];
+        memset(ps, 0, sizeof(*ps));
+        ps->dt_ms = (uint32_t)dt_ms;
+        ps->open_ms = (uint32_t)((cur.open_us - g_perf.prev.open_us) / 1000);
+        ps->sched_ms = (uint32_t)((cur.sched_us - g_perf.prev.sched_us) / 1000);
+        ps->ext_ms = (uint32_t)((cur.ext_us - g_perf.prev.ext_us) / 1000);
+        ps->slots = (int16_t)awdl_sched_peer_slots(now_us, awdl_sched_channel());
+        ps->tx = (uint16_t)(cur.tx - g_perf.prev.tx);
+        ps->drop = (uint16_t)(cur.tx_drop - g_perf.prev.tx_drop);
+        ps->coal = (uint16_t)(cur.tx_coal - g_perf.prev.tx_coal);
+        ps->rx_frames = (uint32_t)(cur.rx_frames - g_perf.prev.rx_frames);
+        ps->rx_bytes = (uint32_t)(cur.rx_bytes - g_perf.prev.rx_bytes);
+        ps->eth_bytes = (uint32_t)(cur.eth_bytes - g_perf.prev.eth_bytes);
+        ps->eth_frames = (uint32_t)(cur.eth_frames - g_perf.prev.eth_frames);
+        ps->poll_calls = (uint32_t)(cur.poll_calls - g_perf.prev.poll_calls);
+        ps->wakes = (uint32_t)(cur.wakes - g_perf.prev.wakes);
+    }
+    g_perf.prev = cur;
+}
+
+static void perf_finish(unsigned long long now_ms, unsigned wakes,
+                        uint32_t now_us)
+{
+    if (!g_perf.active)
+        return;
+    g_perf.active = false;
+    struct perf_snap cur;
+    perf_take(&cur, now_ms, wakes);
+    unsigned long long dur_ms = now_ms - g_perf.start_ms;
+    if (!dur_ms) dur_ms = 1;
+    uint64_t open_ms = (cur.open_us - g_perf.start.open_us) / 1000;
+    uint64_t sched_ms = (cur.sched_us - g_perf.start.sched_us) / 1000;
+    uint64_t ext_ms = (cur.ext_us - g_perf.start.ext_us) / 1000;
+    uint64_t rx_frames = cur.rx_frames - g_perf.start.rx_frames;
+    uint64_t rx_bytes = cur.rx_bytes - g_perf.start.rx_bytes;
+    uint64_t tx = cur.tx - g_perf.start.tx;
+    uint64_t drop = cur.tx_drop - g_perf.start.tx_drop;
+    uint64_t coal = cur.tx_coal - g_perf.start.tx_coal;
+    int slots_min = 99, slots_max = -1;
+    for (int i = 0; i < g_perf.n; i++) {
+        int sl = g_perf.samples[i].slots;
+        if (sl >= 0 && sl < slots_min) slots_min = sl;
+        if (sl > slots_max) slots_max = sl;
+        fprintf(stderr,
+                "[perf] s%d dt=%u open=%u sched=%u ext=%u slots=%d "
+                "rx=%u/%u eth=%u/%u tx=%u drop=%u coal=%u poll=%u wakes=%u\n",
+                i, g_perf.samples[i].dt_ms, g_perf.samples[i].open_ms,
+                g_perf.samples[i].sched_ms, g_perf.samples[i].ext_ms,
+                sl, g_perf.samples[i].rx_frames, g_perf.samples[i].rx_bytes,
+                g_perf.samples[i].eth_frames, g_perf.samples[i].eth_bytes,
+                g_perf.samples[i].tx, g_perf.samples[i].drop,
+                g_perf.samples[i].coal, g_perf.samples[i].poll_calls,
+                g_perf.samples[i].wakes);
+    }
+    if (slots_max < 0) slots_max = 0;
+    uint64_t total_bps = dur_ms ? (rx_bytes * 1000ull) / dur_ms : 0;
+    uint64_t open_bps = open_ms ? (rx_bytes * 1000ull) / open_ms : 0;
+    uint64_t brx_bytes = cur.eth_bytes - g_perf.start.eth_bytes;
+    uint64_t eth_frames = cur.eth_frames - g_perf.start.eth_frames;
+    uint64_t eth_bad = cur.eth_bad - g_perf.start.eth_bad;
+    uint64_t poll_calls = cur.poll_calls - g_perf.start.poll_calls;
+    uint64_t poll_us = cur.poll_us - g_perf.start.poll_us;
+    uint64_t bridge_us = cur.bridge_us - g_perf.start.bridge_us;
+    uint64_t tap_us = cur.tap_us - g_perf.start.tap_us;
+    unsigned wakes_d = cur.wakes - g_perf.start.wakes;
+    uint32_t wcnt = lwip_ack_wnd_count;
+    uint32_t wavg = wcnt ? (uint32_t)(lwip_ack_wnd_sum / wcnt) : 0;
+    fprintf(stderr,
+            "[perf] summary dur_ms=%llu open_ms=%llu open_pct=%llu "
+            "sched_pct=%llu ext_ms=%llu slots_min=%d slots_max=%d "
+            "rxdata=%llu rxbytes=%llu total_MBps=%llu.%02llu "
+            "open_MBps=%llu.%02llu\n",
+            dur_ms, (unsigned long long)open_ms,
+            (unsigned long long)(open_ms * 100 / dur_ms),
+            (unsigned long long)(sched_ms * 100 / dur_ms),
+            (unsigned long long)ext_ms, slots_min, slots_max,
+            (unsigned long long)rx_frames, (unsigned long long)rx_bytes,
+            (unsigned long long)(total_bps / 1000000),
+            (unsigned long long)((total_bps % 1000000) / 10000),
+            (unsigned long long)(open_bps / 1000000),
+            (unsigned long long)((open_bps % 1000000) / 10000));
+    fprintf(stderr,
+            "[perf] net eth_frames=%llu eth_bytes=%llu eth_bad=%llu "
+            "tx=%llu tx_drop=%llu tx_coal=%llu tx_pending=%llu "
+            "poll_calls=%llu poll_us=%llu bridge_us=%llu tap_us=%llu "
+            "wakes=%u wakes_s=%llu\n",
+            (unsigned long long)eth_frames, (unsigned long long)brx_bytes,
+            (unsigned long long)eth_bad, (unsigned long long)tx,
+            (unsigned long long)drop, (unsigned long long)coal,
+            (unsigned long long)cur.tx_pending,
+            (unsigned long long)poll_calls, (unsigned long long)poll_us,
+            (unsigned long long)bridge_us, (unsigned long long)tap_us,
+            wakes, (unsigned long long)(wakes_d * 1000ull / dur_ms));
+    fprintf(stderr,
+            "[perf] tcpwnd cnt=%u avg=%u min=%u max=%u last=%u\n",
+            wcnt, wavg, (unsigned)lwip_ack_wnd_min, (unsigned)lwip_ack_wnd_max,
+            (unsigned)lwip_ack_wnd_last);
+    fprintf(stderr,
+            "[perf] tcpdiag rx_segs=%u rx_bytes=%llu dup=%u oos=%u drop=%u "
+            "ack_delay=%u ack_flush=%u\n",
+            (unsigned)lwip_tcp_rx_segs,
+            (unsigned long long)lwip_tcp_rx_bytes,
+            (unsigned)lwip_tcp_rx_dup, (unsigned)lwip_tcp_rx_oos,
+            (unsigned)lwip_tcp_rx_drop,
+            (unsigned)lwip_tcp_ack_delay_set,
+            (unsigned)lwip_tcp_ack_delay_flush);
+    fprintf(stderr,
+            "[perf] usb rx_ok=%llu rx_bytes=%llu max_len=%u timeouts=%llu "
+            "errs=%llu foreign=%llu\n",
+            (unsigned long long)(cur.usb_rx_ok - g_perf.start.usb_rx_ok),
+            (unsigned long long)(cur.usb_rx_bytes - g_perf.start.usb_rx_bytes),
+            (unsigned)cur.usb_rx_max_len,
+            (unsigned long long)(cur.usb_rx_timeouts - g_perf.start.usb_rx_timeouts),
+            (unsigned long long)(cur.usb_rx_errs - g_perf.start.usb_rx_errs),
+            (unsigned long long)(cur.foreign - g_perf.start.foreign));
+}
 
 static int spawn_pthread(pthread_t *tid, void *(*fn)(void *), void *arg,
                          size_t stack_size)
@@ -162,7 +395,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     if (len >= 24 && memcmp(f + 10, k_awdl_self_mac, 6) != 0) {
         const uint8_t *pm = awdl_sched_peer_mac(tsfl);
         if (pm && memcmp(pm, f + 10, 6) == 0)
-            g_rx_active_until_us = host_mono_us() + 3000;
+            g_rx_active_until_us = host_mono_us() + 12000;
     }
     if (len >= 24 && (f[0] & 0x0c) == 0x08 &&
         memcmp(f + 4, k_awdl_self_mac, 6) == 0) {
@@ -192,6 +425,10 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         return;
     bool data = (f[0] & 0x0c) == 0x08;
     if (data) {
+        if (memcmp(f + 4, k_awdl_self_mac, 6) != 0 && !(f[4] & 1)) {
+            g_rx_foreign++;
+            return;
+        }
         if (memcmp(f + 4, k_awdl_self_mac, 6) == 0 &&
             memcmp(f + 10, k_awdl_self_mac, 6) != 0)
             awdl_sched_prefer(f + 10);
@@ -356,6 +593,10 @@ static void usage(const char *argv0)
         "  --bt-fw PATH         RTL8822CU BT firmware path\n"
         "  --cert PATH --key PATH  TLS identity (default DIR/airdrop_{cert,key}.pem)\n"
         "  --verbose            verbose driver logging\n"
+        "  --diag               short-interval throughput diagnostics\n"
+        "  --no-cca             disable primary-CCA and EDCCA TX gates\n"
+        "  --no-rxba            decline RX ADDBA (single-frame RX path)\n"
+        "  --no-amsdu           accept RX BA but advertise no A-MSDU\n"
         "  --dump-rx            log received 802.11 frames\n"
         "  --no-bridge          do not create the awdl0 TAP IPv6 bridge\n"
         "  --help\n",
@@ -389,8 +630,9 @@ int main(int argc, char **argv)
     int airdrop_port = 8770;
     const char *rate = "6M";
     bool no_radio = false, no_bt = false, require_bt = false;
-    bool skip_reset = false, verbose = false, dump_rx = false;
-    bool no_bridge = false;
+    bool skip_reset = false, verbose = false, dump_rx = false, diag = false;
+    bool no_bridge = false, no_cca = false;
+    bool no_rxba = false, no_amsdu = false;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -440,10 +682,18 @@ int main(int argc, char **argv)
             key = argv[i];
         } else if (strcmp(a, "--verbose") == 0) {
             verbose = true;
+        } else if (strcmp(a, "--diag") == 0) {
+            diag = true;
         } else if (strcmp(a, "--dump-rx") == 0) {
             dump_rx = true;
         } else if (strcmp(a, "--no-bridge") == 0) {
             no_bridge = true;
+        } else if (strcmp(a, "--no-cca") == 0) {
+            no_cca = true;
+        } else if (strcmp(a, "--no-rxba") == 0) {
+            no_rxba = true;
+        } else if (strcmp(a, "--no-amsdu") == 0) {
+            no_amsdu = true;
         } else {
             fprintf(stderr, "unknown/incomplete option: %s\n", a);
             usage(argv[0]);
@@ -477,6 +727,14 @@ int main(int argc, char **argv)
     const char *rto_env = env_get("AIRDROP_RX_REORDER_TIMEOUT_MS");
     if (rto_env && atoi(rto_env) >= 1)
         awdl_rx_reorder_set_timeout_us((uint64_t)atoi(rto_env) * 1000ull);
+    if (no_rxba)
+        g_rx_ba_enable = false;
+    if (no_amsdu)
+        g_rx_amsdu_enable = false;
+    fprintf(stderr, "[airdropd] RX policy: ba=%s amsdu=%s timeout_ms=%llu\n",
+            g_rx_ba_enable ? "accept" : "decline",
+            g_rx_amsdu_enable ? "on" : "off",
+            (unsigned long long)(AWDL_RX_REORDER_TIMEOUT_US / 1000ull));
 
     struct storage_config scfg = {
         .mount_point = cfg.save_dir,
@@ -542,7 +800,10 @@ int main(int argc, char **argv)
                         "[airdropd] CCA gates primary=%s edcca=%s\n",
                         cca_p ? "OFF" : "on", cca_e ? "OFF" : "on");
                 const char *cca_env = env_get("AIRDROP_CCA");
-                if (!cca_env || atoi(cca_env) != 0) {
+                if (no_cca || (cca_env && atoi(cca_env) == 0)) {
+                    if (rtl8822cu_dev_set_cca(radio, true, true) == 0)
+                        fprintf(stderr, "[airdropd] CCA gates disabled\n");
+                } else if (!cca_env || atoi(cca_env) != 0) {
                     if (cca_p || cca_e) {
                         if (rtl8822cu_dev_set_cca(radio, false, false) == 0)
                             fprintf(stderr, "[airdropd] CCA gates enabled\n");
@@ -813,11 +1074,19 @@ int main(int argc, char **argv)
             if (mlen && rtl8822cu_dev_tx_frame(radio, mif, (uint32_t)mlen) == 0)
                 mif_tx_count++;
             uint64_t mono_now = host_mono_us();
-            bool open = awdl_sched_window_open(now_us);
+            bool sched_open = awdl_sched_window_open(now_us);
+            bool open = sched_open;
             if (!open && g_rx_active_until_us > mono_now)
                 open = true;
-            if (g_loop_last_us && mono_now > g_loop_last_us && open)
-                g_open_us += mono_now - g_loop_last_us;
+            if (g_loop_last_us && mono_now > g_loop_last_us) {
+                uint64_t dt = mono_now - g_loop_last_us;
+                if (sched_open)
+                    g_sched_open_us += dt;
+                if (open && !sched_open)
+                    g_active_ext_us += dt;
+                if (open)
+                    g_open_us += dt;
+            }
             g_loop_last_us = mono_now;
             if (open != last_open) {
                 if (verbose)
@@ -844,7 +1113,25 @@ int main(int argc, char **argv)
         if (web.fd >= 0)
             (void)webui_server_poll(&web);
         unsigned long long now = platform_uptime_ms();
-        if (now >= next_report) {
+        int upload_active = opendrop_server_upload_active();
+        static int was_upload_active;
+        if (upload_active && !was_upload_active) {
+            perf_begin(now, wakes);
+            next_report = now + stats_interval_ms;
+        }
+        if (upload_active) {
+            unsigned long long sample_interval = 500;
+            if (now >= g_perf.next_sample_ms) {
+                perf_record(now, wakes, now_us);
+                g_perf.next_sample_ms = now + sample_interval;
+            }
+        }
+        if (was_upload_active && !upload_active) {
+            perf_finish(now, wakes, now_us);
+            next_report = now;
+        }
+        was_upload_active = upload_active;
+        if (now >= next_report && !upload_active) {
             next_report = now + stats_interval_ms;
             struct airdrop_stats st;
             airdrop_get_stats(&st);
@@ -866,12 +1153,14 @@ int main(int argc, char **argv)
                         (unsigned long long)g_rx_action_frames,
                         (unsigned long long)g_tx_frames, (unsigned long long)g_tx_fail,
                         radio ? rtl8822cu_dev_rx_dropped(radio) : 0, wakes);
-                if (verbose && radio) {
+                if ((verbose || diag) && radio) {
                     static struct rtl8822cu_dev_rx_timing prev_rt;
                     static bool have_prev_rt;
                     static uint64_t prev_poll_calls, prev_poll_frames, prev_poll_us;
                     static uint64_t prev_bridge_calls, prev_bridge_ok, prev_bridge_fail;
                     static uint64_t prev_bridge_us, prev_tap_us, prev_tap_tx;
+                    static struct awdl_bridge_rx_stats prev_brx;
+                    static struct rtl8822cu_dev_tx_report_stats prev_txr;
                     static unsigned long long prev_report_ms;
                     unsigned long long dt_ms = prev_report_ms ?
                         now - prev_report_ms : stats_interval_ms;
@@ -891,7 +1180,7 @@ int main(int argc, char **argv)
                     fprintf(stderr,
                             "[airdropd] AWDL ch=%u pinned=%d rxdata=%llu agg=%llu "
                             "rxbytes=%llu rate=0x%x/0x%x bw=%u tx=%llu fail=%llu "
-                            "openms=%llu\n",
+                            "openms=%llu schedms=%llu extms=%llu dt=%llums\n",
                             current_channel, pin_channel,
                             (unsigned long long)g_rx_data_frames,
                             (unsigned long long)g_rx_agg_frames,
@@ -899,7 +1188,10 @@ int main(int argc, char **argv)
                             r1, r2, g_rx_last_bw,
                             (unsigned long long)g_tx_frames,
                             (unsigned long long)g_tx_fail,
-                            (unsigned long long)(g_open_us / 1000ull));
+                            (unsigned long long)(g_open_us / 1000ull),
+                            (unsigned long long)(g_sched_open_us / 1000ull),
+                            (unsigned long long)(g_active_ext_us / 1000ull),
+                            (unsigned long long)dt_ms);
                     uint64_t txsub = 0, txfail = 0;
                     uint32_t txinfl = 0;
                     (void)rtl8822cu_dev_tx_stats(g_radio, &txsub, &txfail,
@@ -909,6 +1201,69 @@ int main(int argc, char **argv)
                             "inflight=%u\n",
                             (unsigned long long)txsub,
                             (unsigned long long)txfail, txinfl);
+                    struct rtl8822cu_dev_tx_report_stats txr;
+                    if (rtl8822cu_dev_tx_report_stats(g_radio, &txr) == 0) {
+                        unsigned rr1 = 0, rr2 = 0;
+                        for (unsigned r = 1; r < 128; r++) {
+                            if (txr.final_rate_hist[r] > txr.final_rate_hist[rr1]) {
+                                rr2 = rr1;
+                                rr1 = r;
+                            } else if (r != rr1 &&
+                                       txr.final_rate_hist[r] > txr.final_rate_hist[rr2]) {
+                                rr2 = r;
+                            }
+                        }
+                        uint64_t dr = txr.reports - prev_txr.reports;
+                        uint64_t drs = txr.retries_sum - prev_txr.retries_sum;
+                        uint64_t dlc = txr.lat_count - prev_txr.lat_count;
+                        uint64_t dls = txr.lat_sum_us - prev_txr.lat_sum_us;
+                        fprintf(stderr,
+                                "[airdropd] txrep reports=%llu ok=%llu drop=%llu "
+                                "retries_avg=%llu retries_max=%llu rate=0x%x/0x%x "
+                                "r1=%llu r2=%llu ok35=%llu drop35=%llu "
+                                "ok4=%llu drop4=%llu lat_cnt=%llu lat_avg_us=%llu "
+                                "lat_max_us=%llu lhist=%llu,%llu,%llu,%llu,%llu\n",
+                                (unsigned long long)dr,
+                                (unsigned long long)(txr.ok - prev_txr.ok),
+                                (unsigned long long)(txr.drop - prev_txr.drop),
+                                (unsigned long long)(dr ? drs / dr : 0),
+                                (unsigned long long)txr.retries_max,
+                                rr1, rr2,
+                                (unsigned long long)txr.final_rate_hist[rr1],
+                                (unsigned long long)txr.final_rate_hist[rr2],
+                                (unsigned long long)(txr.ok_rate_hist[0x35] -
+                                                      prev_txr.ok_rate_hist[0x35]),
+                                (unsigned long long)(txr.drop_rate_hist[0x35] -
+                                                      prev_txr.drop_rate_hist[0x35]),
+                                (unsigned long long)(txr.ok_rate_hist[0x4] -
+                                                      prev_txr.ok_rate_hist[0x4]),
+                                (unsigned long long)(txr.drop_rate_hist[0x4] -
+                                                      prev_txr.drop_rate_hist[0x4]),
+                                (unsigned long long)dlc,
+                                (unsigned long long)(dlc ? dls / dlc : 0),
+                                (unsigned long long)txr.lat_max_us,
+                                (unsigned long long)(txr.lat_hist[0] - prev_txr.lat_hist[0]),
+                                (unsigned long long)(txr.lat_hist[1] - prev_txr.lat_hist[1]),
+                                (unsigned long long)(txr.lat_hist[2] - prev_txr.lat_hist[2]),
+                                (unsigned long long)(txr.lat_hist[3] - prev_txr.lat_hist[3]),
+                                (unsigned long long)(txr.lat_hist[4] - prev_txr.lat_hist[4]));
+                        prev_txr = txr;
+                    }
+                    if (g_bridge) {
+                        struct awdl_bridge_rx_stats brx;
+                        awdl_bridge_get_rx_stats(g_bridge, &brx);
+                        fprintf(stderr,
+                                "[airdropd] brx calls=%llu fwd=%llu eth=%llu "
+                                "bytes=%llu amsdu=%llu subs=%llu badsub=%llu\n",
+                                (unsigned long long)(brx.rx_calls - prev_brx.rx_calls),
+                                (unsigned long long)(brx.rx_forwarded - prev_brx.rx_forwarded),
+                                (unsigned long long)(brx.eth_frames - prev_brx.eth_frames),
+                                (unsigned long long)(brx.eth_bytes - prev_brx.eth_bytes),
+                                (unsigned long long)(brx.amsdu_frames - prev_brx.amsdu_frames),
+                                (unsigned long long)(brx.amsdu_subframes - prev_brx.amsdu_subframes),
+                                (unsigned long long)(brx.amsdu_bad_subframes - prev_brx.amsdu_bad_subframes));
+                        prev_brx = brx;
+                    }
                     struct awdl_rx_reorder_stats rs;
                     awdl_rx_reorder_get_stats(&rs);
                     fprintf(stderr,
@@ -953,39 +1308,39 @@ int main(int argc, char **argv)
                         uint64_t d_bridge_ok = g_bridge_ok - prev_bridge_ok;
                         uint64_t d_bridge_fail = g_bridge_fail - prev_bridge_fail;
                         uint64_t d_bridge_us = g_bridge_us - prev_bridge_us;
-                        double poll_avg = d_poll_frames ?
-                            (double)d_poll_delay / (double)d_poll_frames : 0.0;
-                        double bridge_avg = d_bridge ?
-                            (double)d_bridge_us / (double)d_bridge : 0.0;
-                        double gap_avg = d_gaps ?
-                            (double)d_gap_sum / (double)d_gaps : 0.0;
-                        double tsf_gap_avg = d_tsf_gaps ?
-                            (double)d_tsf_sum / (double)d_tsf_gaps : 0.0;
+                        uint64_t poll_avg = d_poll_frames ?
+                            d_poll_delay / d_poll_frames : 0;
+                        uint64_t bridge_avg = d_bridge ?
+                            d_bridge_us / d_bridge : 0;
+                        uint64_t gap_avg = d_gaps ? d_gap_sum / d_gaps : 0;
+                        uint64_t tsf_gap_avg = d_tsf_gaps ?
+                            d_tsf_sum / d_tsf_gaps : 0;
                         fprintf(stderr,
                                 "[airdropd] seg dt=%llums poll_calls=%llu "
-                                "poll_frames=%llu poll_us=%llu rxq_wait_avg=%.1fus "
+                                "poll_frames=%llu poll_us=%llu rxq_wait_avg_us=%llu "
                                 "rxq_wait_max=%llu bridge=%llu ok=%llu fail=%llu "
-                                "b_us=%llu b_avg=%.1fus tap_us=%llu tap_tx=%llu\n",
+                                "b_us=%llu b_avg_us=%llu tap_us=%llu tap_tx=%llu\n",
                                 (unsigned long long)dt_ms,
                                 (unsigned long long)(g_poll_calls - prev_poll_calls),
                                 (unsigned long long)d_poll_frames,
                                 (unsigned long long)(g_poll_us - prev_poll_us),
-                                poll_avg,
+                                (unsigned long long)poll_avg,
                                 (unsigned long long)rt.poll_delay_max_us,
                                 (unsigned long long)d_bridge,
                                 (unsigned long long)d_bridge_ok,
                                 (unsigned long long)d_bridge_fail,
-                                (unsigned long long)d_bridge_us, bridge_avg,
+                                (unsigned long long)d_bridge_us,
+                                (unsigned long long)bridge_avg,
                                 (unsigned long long)(g_tap_poll_us - prev_tap_us),
                                 (unsigned long long)(g_tap_tx_frames - prev_tap_tx));
                         fprintf(stderr,
-                                "[airdropd] rxseg data=%llu bytes=%llu rate=%.2fMB/s "
-                                "gaps=%llu gap_avg=%.1fus gap_max=%llu hist="
+                                "[airdropd] rxseg data=%llu bytes=%llu "
+                                "gaps=%llu gap_avg_us=%llu gap_max=%llu hist="
                                 "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                                 (unsigned long long)d_data,
                                 (unsigned long long)d_bytes,
-                                dt_ms ? (double)d_bytes / ((double)dt_ms * 1000.0) : 0.0,
-                                (unsigned long long)d_gaps, gap_avg,
+                                (unsigned long long)d_gaps,
+                                (unsigned long long)gap_avg,
                                 (unsigned long long)rt.gap_max_us,
                                 (unsigned long long)(rt.gap_hist[0] - prev_rt.gap_hist[0]),
                                 (unsigned long long)(rt.gap_hist[1] - prev_rt.gap_hist[1]),
@@ -996,10 +1351,11 @@ int main(int argc, char **argv)
                                 (unsigned long long)(rt.gap_hist[6] - prev_rt.gap_hist[6]),
                                 (unsigned long long)(rt.gap_hist[7] - prev_rt.gap_hist[7]));
                         fprintf(stderr,
-                                "[airdropd] rxseg_tsf gaps=%llu gap_avg=%.1fus "
+                                "[airdropd] rxseg_tsf gaps=%llu gap_avg_us=%llu "
                                 "gap_max=%llu hist="
                                 "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
-                                (unsigned long long)d_tsf_gaps, tsf_gap_avg,
+                                (unsigned long long)d_tsf_gaps,
+                                (unsigned long long)tsf_gap_avg,
                                 (unsigned long long)rt.tsf_gap_max_us,
                                 (unsigned long long)(rt.tsf_gap_hist[0] - prev_rt.tsf_gap_hist[0]),
                                 (unsigned long long)(rt.tsf_gap_hist[1] - prev_rt.tsf_gap_hist[1]),

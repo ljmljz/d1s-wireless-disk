@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-16 · 阶段：**iPhone 单张照片发送及 SD 卡落盘双端确认成功；待优化吞吐和验证稳定性**
+> 最后更新：2026-12-19 · 阶段：**实验 69（拒绝 RX ADDBA 单帧路径）同图 1.72 秒 ≈ 1.117 MB/s；继续优化低占空比供数，见 [10 MB/s 优化计划](docs/07-performance.md)**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -113,7 +113,16 @@
 - [x] 固定 RX 环版本 `/Upload` 返回 200，SD 卡生成正式照片和元数据，`rxdrop=0`，堆占用恢复
 - [x] 应用层 USB RX/lwIP TX 事件唤醒替代固定轮询休眠，已烧录并观察到唤醒计数增长
 - [x] 事件版同图复测 98.12 秒，收到 TLS close_notify，手机进度条走完并显示「已发送」，SD 卡正式文件已确认（DEBUG.md §5.7）
-- [ ] 分离解压、写盘及调度等待耗时，复测多次传输并与原图比对哈希
+- [x] 64 KiB 写缓冲：同图 98.12 → 20.58 秒，约 93.3 kB/s
+- [x] 异步 SD 版同图 5.15 秒，约 0.373 MB/s，双端确认成功
+- [x] 实验 3 SD ready 快速返回已通过 FEL 上板：同图 4.99 秒（0.385 MB/s），写盘/排空下降，网络等待成为主耗时
+- [x] FAT `MS_SYNCHRONOUS` 根因修复 + 128 KiB×8 异步 SD：实验 13 同图 2.06 s ≈ 0.933 MB/s（15/16 时隙）
+- [x] TCP 接收窗口扩至约 1.02 MB（`TCP_RCV_SCALE=4`，`ws=4`），ACK 合并/诊断与 `[perf]` 500 ms 采样
+- [x] 确认 devourer Jaguar3 无 RX Block Ack：接受 ADDBA（实验 68）出现 reorder 超时与 TCP 502 乱序
+- [x] 实验 69 `--no-rxba` 拒绝 RX ADDBA（status=37）：同图 **1.72 s ≈ 1.117 MB/s**，当前最佳；修复 reorder 超时 flush 残留槽位
+- [ ] 隔离测量 FAT 持续写、SD 扇区请求与不落盘接收上限
+- [ ] 评估接受 RX BA + `--no-amsdu`、Jaguar3 硬件 RX BA 或提升 USB RX worker 并发，按有效时隙占比分组复测
+- [ ] 100 MB × 5 次验证 10 MB/s、SHA-256、无 `.part` 与资源水位
 - [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
 - [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（18 组）
 - [x] HTTPS + TLS 传输实现（mbedTLS client/server transport；host 明文 loopback 测试）
