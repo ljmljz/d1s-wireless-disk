@@ -170,8 +170,8 @@ public:
   void rx_loop(int buf_size, int n_xfers, const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override {
     unsigned workers = n_xfers > 0 ? (unsigned)n_xfers : 1U;
-    if (workers > 4U)
-      workers = 4U;
+    if (workers > 16U)
+      workers = 16U;
     if (buf_size < 512) buf_size = 512;
     auto worker = [&]() {
       std::vector<uint8_t> buf((size_t)buf_size);
@@ -656,7 +656,7 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     dcfg.tx.ep = 0x05;
     dcfg.debug.tx_qsel = 0x12;
     dcfg.tx.report = tx_report;
-    int rx_urbs = 16;
+    int rx_urbs = (cfg->rx_urbs >= 1 && cfg->rx_urbs <= 64) ? cfg->rx_urbs : 16;
     const char *urbenv = getenv("AIRDROP_RX_URBS");
     if (urbenv && atoi(urbenv) >= 1 && atoi(urbenv) <= 64)
         rx_urbs = atoi(urbenv);

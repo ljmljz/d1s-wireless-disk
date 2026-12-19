@@ -75,6 +75,9 @@ struct awdl_bridge {
     uint64_t ack2rx_count;
     int ifindex;
     struct awdl_bridge_rx_stats rx_stats;
+    uint16_t seen_seq[64];
+    uint8_t seen_seq_valid[64];
+    uint32_t seen_seq_pos;
 };
 
 static void set_err(char *err, size_t cap, const char *msg)
@@ -604,6 +607,25 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
     if (len < hdr + 16)
         return 0;
     qosc = rd16le(&frame[24]);
+    if (frame[1] & 0x08)
+        b->rx_stats.rx_retry++;
+    {
+        uint16_t seqno = (uint16_t)(rd16le(&frame[22]) >> 4);
+        uint8_t tid = qos ? (uint8_t)(frame[24] & 0x0fu) : 0;
+        uint16_t key = (uint16_t)((seqno << 4) | tid);
+        bool dup = false;
+        for (unsigned i = 0; i < 64; i++) {
+            if (b->seen_seq_valid[i] && b->seen_seq[i] == key) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            b->rx_stats.rx_seq_dup++;
+        b->seen_seq[b->seen_seq_pos] = key;
+        b->seen_seq_valid[b->seen_seq_pos] = 1;
+        b->seen_seq_pos = (b->seen_seq_pos + 1) & 63u;
+    }
     const uint8_t *dst = &frame[4];
     const uint8_t *src = &frame[10];
     const uint8_t *payload = frame + hdr;

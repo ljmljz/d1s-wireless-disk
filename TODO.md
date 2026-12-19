@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-19 · 阶段：**实验 69（拒绝 RX ADDBA 单帧路径）同图 1.72 秒 ≈ 1.117 MB/s；继续优化低占空比供数，见 [10 MB/s 优化计划](docs/07-performance.md)**
+> 最后更新：2026-12-19 · 阶段：**实验 70（拒绝 RX ADDBA + 立即 TCP ACK + 4 USB RX worker）同图 1.55 秒 ≈ 1.24 MB/s；实验 71（8 worker）退化到 1.66 秒 ≈ 1.16 MB/s。下一步验证延迟 ACK 并诊断 TCP 乱序/空口重传，见 [10 MB/s 优化计划](docs/07-performance.md)**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -119,9 +119,12 @@
 - [x] FAT `MS_SYNCHRONOUS` 根因修复 + 128 KiB×8 异步 SD：实验 13 同图 2.06 s ≈ 0.933 MB/s（15/16 时隙）
 - [x] TCP 接收窗口扩至约 1.02 MB（`TCP_RCV_SCALE=4`，`ws=4`），ACK 合并/诊断与 `[perf]` 500 ms 采样
 - [x] 确认 devourer Jaguar3 无 RX Block Ack：接受 ADDBA（实验 68）出现 reorder 超时与 TCP 502 乱序
-- [x] 实验 69 `--no-rxba` 拒绝 RX ADDBA（status=37）：同图 **1.72 s ≈ 1.117 MB/s**，当前最佳；修复 reorder 超时 flush 残留槽位
+- [x] 实验 69 `--no-rxba` 拒绝 RX ADDBA（status=37）：同图 **1.72 s ≈ 1.117 MB/s**；修复 reorder 超时 flush 残留槽位
+- [x] 实验 70 `--ack-now`（4 worker）：同图 **1.55 s ≈ 1.24 MB/s**（`open_pct=66%`、`slots=9`、`tcpdiag oos=620`）
+- [x] 实验 71 `--rx-workers 8`：同图 1.66 s ≈ 1.16 MB/s（`open_pct=64%`、`oos=350`）；8 worker 无收益，USB 并发不是瓶颈
+- [ ] 定位 `rx_retry=129–153`、`tcpdiag oos=350–620` 的根因：统计 CRC/ICV 丢弃、USB/TSF 乱序、802.11 seq gap；验证延迟 ACK（去掉 `--ack-now`）
 - [ ] 隔离测量 FAT 持续写、SD 扇区请求与不落盘接收上限
-- [ ] 评估接受 RX BA + `--no-amsdu`、Jaguar3 硬件 RX BA 或提升 USB RX worker 并发，按有效时隙占比分组复测
+- [ ] 评估 Jaguar3 硬件 RX BA / 继续优化非聚合单帧路径（ACK 节奏、空口重传、USB/TCP 供数），按有效时隙占比分组复测
 - [ ] 100 MB × 5 次验证 10 MB/s、SHA-256、无 `.part` 与资源水位
 - [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
 - [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（18 组）

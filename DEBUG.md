@@ -1,8 +1,8 @@
 # DEBUG / 板卡调试手册
 
-> 最后更新：2026-12-16 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
+> 最后更新：2026-12-19 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
 >
-> 当前阶段：实验 69（拒绝 RX ADDBA、单帧路径）同图 1.72 秒 ≈ 1.117 MB/s，双端确认成功（§5.11）；见 [10 MB/s 瓶颈与实验计划](docs/07-performance.md)。
+> 当前阶段：实验 70（拒绝 RX ADDBA、单帧路径、`--ack-now`、4 RX worker）同图 1.55 秒 ≈ 1.24 MB/s，双端确认成功（§5.11）；实验 71（8 worker）1.66 秒 ≈ 1.16 MB/s 退化。见 [10 MB/s 瓶颈与实验计划](docs/07-performance.md)。
 
 ## 1. 物理连接
 
@@ -246,7 +246,9 @@ SDK 工程启用 `AIRDROP_ASYNC_SD`，共享 8×64 KiB 数据块，一个 `drop_
 | 13 / `4ff673f4` | 128 KiB×8 异步 SD；事件唤醒与队列优化 | 2.06 s | 0.933 MB/s | 15/16 时隙，`open_pct=93%` |
 | 67 / `11e41d67` | 接受 ADDBA + TCP 大窗口 / ACK 合并 | 5.78 s | 0.332 MB/s | 9/16 时隙，`open_pct=56%` |
 | 68 / `bad6d235` | `[perf]` 500 ms 采样、TCP/USB/重排诊断 | 4.82 s | 0.398 MB/s | 接受 ADDBA；`slots=5–15`、`open_pct=88%`；`rxreorder timeouts=10`、`oos=502`、`usb max_len=14684` |
-| 69 / `e44e2d4b` | `--no-rxba` 拒绝 RX ADDBA（`status=37`），修复 reorder 超时 flush 残留 `slot->present` | **1.72 s** | **1.117 MB/s** | 当前最佳；`slots=5–9`、`open_pct=49%`、`body_read_ms=1630` |
+| 69 / `e44e2d4b` | `--no-rxba` 拒绝 RX ADDBA（`status=37`），修复 reorder 超时 flush 残留 `slot->present` | **1.72 s** | **1.117 MB/s** | `slots=5–9`、`open_pct=49%`、`body_read_ms=1630` |
+| 70 / `e44e2d4b` + `--ack-now` | 立即 TCP ACK、4 USB RX worker、`rx_retry/seq_dup` 诊断；日志 `out/perf/upload70.log` | **1.55 s** | **1.24 MB/s** | `slots=9`、`open_pct=66%`、`open_MBps=2.09`、`tx=1339`、`oos=620`、`dup=59` |
+| 71 / `0273ff96` | `--rx-workers 8`（并发 bulk-IN worker 4→8）；日志 `out/perf/upload71.log` | 1.66 s | 1.16 MB/s | `slots=9`、`open_pct=64%`、`open_MBps=1.93`、`tx=1362`、`oos=350`、`dup=16`；8 worker 无收益 |
 
 关键结论：
 
@@ -255,6 +257,9 @@ SDK 工程启用 `AIRDROP_ASYNC_SD`，共享 8×64 KiB 数据块，一个 `drop_
 3. **当前 USB RX 实际并发仅 4**：`MelisTransport::rx_loop` 将 `workers` 截断为 4，`AIRDROP_RX_URBS=16` 未启用；4 个 worker 同步 `usb_bulk_msg` 每次平均约 4 KiB、最大约 14 KB。后续可在低占空比下验证 8 worker/预提交 URB 对供数的影响。
 4. **低占空比下的主要剩余问题**：实验 69 `slots=5–9`、`open_pct=49%`、`total_MBps=1.35`、`open_MBps=2.75`。单帧路径下窗口内净值仍是下一步重点；可考虑实现/复用 Jaguar3 硬件 RX BA（再配合 A-MPDU/amsdu=0）或继续优化构非聚合路径的 USB 并发与 ACK 节奏。
 5. **诊断开关**：`main.c` 已支持 `--no-rxba`（拒绝 RX ADDBA）与 `--no-amsdu`（接受但关闭 A-MSDU）；`env_get()` 恒 NULL，环境变量方式不可用，当前通过 `airdrop_run.cpp` 传参。`make -C tests check` 在实验 69 前通过（含 reorder 单测更新）。
+6. **实验 70（立即 ACK，4 worker）**：`out/perf/upload70.log` 显示 `/Upload -> 200 elapsed_ms=1550`（1.24 MB/s），`open_ms=1035 (66%)`、`sched_pct=58%`、`slots=9`、`rxdata=1400`、`total_MBps=1.38`、`open_MBps=2.09`。`eth_frames=1401 eth_bytes=2118310 rx_retry=129 seq_dup=17`；`tcpwnd avg=1001398 min=140980`；`tcpdiag rx_segs=720 rx_bytes=1036800 dup=59 oos=620 drop=59 ack_flush=720`。USB `rx_ok=416 rx_bytes=2368150 max_len=13786`；存储 `fwrite_us=244924 (15 次) max=26733`、`close_rename_us=41712`；`body_read_ms=1420 socket_ms=1060 feed_ms=130`。`tx=1339 coal=65`，`poll_us=266257`、`bridge_us=236794`、`tap_us=192807`、`wakes=3674`。
+7. **实验 71（8 worker）**：`out/perf/upload71.log` 显示 `/Upload -> 200 elapsed_ms=1660`（1.16 MB/s），`open_ms=1085 (64%)`、`rxdata=1359`、`total_MBps=1.26`、`open_MBps=1.93`。`rx_retry=132 seq_dup=23 tx=1362 coal=0`；`tcpdiag rx_segs=992 dup=16 oos=350 drop=16`；USB `rx_ok=483 rx_bytes=2306247`；`body_read_ms=1500 socket_ms=1170 feed_ms=150`；`fwrite_us=295749 max=54675`、`close_rename_us=32278`。worker 并发增加只增加 USB 完成次数（416→483），未提升 eth/空口吞吐，反而变慢。
+8. **当前关键疑点**：两次日志中 TCP 乱序 `oos=350–620` 远高于实验 69 的 `oos=16`（实验 69 使用延迟 ACK、无 `--ack-now`）；且 `rx_retry=129–153`（约 9% 帧带 Retry 位），说明大量空口重传/丢帧或接收乱序。`--ack-now` 使设备回发约 1 个 TCP ACK/数据帧（`tx≈rxdata`），可能加剧半双工冲突/空口丢失；下一轮去掉 `--ack-now` 对照延迟 ACK，并增加 CRC/ICV 丢弃、802.11 seq gap、USB/TSF 反向乱序计数以区分空口丢帧与并发 worker 乱序。`bridge_us` 在实验 71 日志中出现无符号下溢（`b_us`/`bridge_avg` 异常大），是统计差值/打印问题，需加饱和保护，不代表真实耗时。
 
 ## 6. 常用检查命令
 

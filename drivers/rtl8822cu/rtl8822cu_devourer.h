@@ -20,6 +20,7 @@ struct rtl8822cu_dev_config {
     int retry_limit;            /* 0 -> default 7 */
     bool skip_reset;            /* skip libusb_reset_device on open */
     bool enable_rx;             /* start bulk-IN RX loop (default true) */
+    int rx_urbs;                /* concurrent bulk-IN workers (0/1..64, default 16) */
     int log_level;              /* 0 trace .. 5 silent; -1 = default Warn */
     const char *lock_dir;       /* exclusive adapter lock directory, NULL=/tmp */
     void (*rx_notify)(void);    /* optional wake after parsing a USB batch */

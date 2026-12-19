@@ -1,6 +1,6 @@
 # 07 · D1s AirDrop 接收吞吐：从 0.385 到 10 MB/s
 
-> 2026-12-19。方向为 iPhone → RTL8822CU → D1s/Melis → SD 卡 FAT 文件。当前板上为实验 69（`e44e2d4b`，拒绝 RX ADDBA 单帧路径），同图 `/Upload` 1.72 s ≈ **1.117 MB/s**。下列 §2–§3 中的措施仍为后续计划，不是已达成的指标。
+> 2026-12-19。方向为 iPhone → RTL8822CU → D1s/Melis → SD 卡 FAT 文件。当前板上为实验 71（`0273ff96`，`--no-rxba --ack-now --rx-workers 8`），同图 `/Upload` 1.66 s ≈ **1.16 MB/s**；当前最佳为实验 70（`--no-rxba --ack-now`，4 worker），1.55 s ≈ **1.24 MB/s**。下列 §2–§3 中的措施仍为后续计划，不是已达成的指标。
 
 **先测 SD 持续写和不落盘接收两条独立上限，再决定改哪一层。** 异步 SD 写已把大部分写盘时间藏在收包过程中；实验 69 已把瓶颈定位到无线/TCP 供数（`socket_ms=1320 / 1630 ms`）而非存储、TLS 后处理或 CPU 拷贝。现有结果距离 10 MB/s 仍差约 9 倍，仍需解决低 AWDL 占空比下的空口聚合/供数。
 
@@ -18,8 +18,10 @@
 | 实验 13 `4ff673f4` | 128 KiB×8 异步 SD、事件唤醒与队列优化（15/16 时隙） | 2.06 s | 0.933 MB/s | 1.71× |
 | 实验 68 `bad6d235` | 接受 ADDBA、`[perf]` 分段诊断（5–15 时隙，88% 开窗） | 4.82 s | 0.398 MB/s | 0.43× |
 | 实验 69 `e44e2d4b` | 拒绝 RX ADDBA（`--no-rxba`）走非聚合单帧，修复 reorder flush（49% 开窗） | **1.72 s** | **1.117 MB/s** | **2.81×** |
+| 实验 70 `e44e2d4b`+`--ack-now` | 立即 TCP ACK、4 USB RX worker（9 时隙，66% 开窗，TCP oos=620） | **1.55 s** | **1.24 MB/s** | **1.11×** |
+| 实验 71 `0273ff96` | `--rx-workers 8`（9 时隙，64% 开窗，TCP oos=350） | 1.66 s | 1.16 MB/s | 0.93× |
 
-相对基线累计约 57×；相对实验 3 约 2.9×，距离 10 MB/s 目标仍差约 **9.0×**。各版本均有手机完成反馈，`HTTP 200`、对端 TLS `close_notify` 与 SD 正式文件均已确认；文件字节级校验尚未做。实验 69 详情见 [DEBUG.md §5.11](../DEBUG.md)。
+相对基线累计约 63×；相对实验 3 约 3.2×，距离 10 MB/s 目标仍差约 **8.1×**。各版本均有手机完成反馈，`HTTP 200`、对端 TLS `close_notify` 与 SD 正式文件均已确认；文件字节级校验尚未做。实验 70/71 详情见 [DEBUG.md §5.11](../DEBUG.md)。
 
 ### 拆解实验 2 的 5.15 秒
 
@@ -40,8 +42,9 @@
 - **TCP 窗口已扩大**：`TCP_RCV_SCALE=4`，接收窗口约 1.02 MB；实验 69 `tcpwnd avg=1014899`，`ws=4` 协商成功，窗口不再是 46 KB 时代的主要上限。
 - **RX ADDBA 是实验 68 的倒退根因**：`RtlJaguar3Device` 没有 `AcceptBlockAck()`/硬件 RX Block Ack，接受 ADDBA 后出现 10 次 reorder 缺口超时、502 个 TCP 乱序段和周期停顿；实验 69 拒绝 ADDBA（status=37）后重排事件归零、`oos=16`，同图耗时 4.82→1.72 s。
 - **CPU 路径非瓶颈**：实验 69 `poll_us≈126 ms`、`bridge_us≈96 ms`、`tap_us≈132 ms`（总 1.73 s 内）；`body_read_ms=1630` 中 `socket_ms=1320`，`feed_ms=80`。
-- **USB 与低占空比供数仍是下一步**：USB RX 实际只有 4 个同步 bulk-IN worker（`rx_loop` 截断上限 4），每次平均约 4 KiB、最大 14 KB，`timeouts=0`；实验 69 仅 49% 开窗时 `total_MBps=1.35`、`open_MBps=2.75`。后续实验：`--no-amsdu` 对照、USB worker 并发、或实现 Jaguar3 硬件 RX BA 后重新启用 A-MPDU。
-- **诊断开关**：`--no-rxba` / `--no-amsdu` 已接入 `main.c`，`airdrop_run.cpp` 当前传 `--diag --no-rxba`；`env_get()` 恒为 NULL，不能用环境变量切换。
+- **USB 与并发不是主瓶颈**：实验 71 把同步 bulk-IN worker 从 4 提到 8 后，USB 完成次数 416→483，但 eth 帧数 1401→1359、耗时 1.55→1.66 s、`open_MBps` 2.09→1.93，说明继续加 worker 无收益；瓶颈在空口/ACK/重传或 TCP 供数。实验 69 仅 49% 开窗时 `total_MBps=1.35`、`open_MBps=2.75`，按开窗效率反而优于实验 70/71。
+- **下一步关键假设：立即 ACK 导致空口冲突/重传与 TCP 乱序**：实验 70/71 在 `--ack-now` 下设备每收 ~1 数据帧就回 1 个 TCP ACK（`tx≈rxdata`），同时 `tcpdiag oos=350–620`、`rx_retry=129–132`（约 9% 帧带 Retry 位），而实验 69（延迟 ACK）`oos=16`。下一轮去掉 `--ack-now` 对照延迟 ACK，并增加 CRC/ICV 丢弃、802.11 seq gap、USB/TSF 反向乱序统计，区分空口丢帧与多 worker 乱序。
+- **诊断开关**：`--no-rxba` / `--no-amsdu` / `--ack-now` / `--rx-workers N` 已接入 `main.c`，`airdrop_run.cpp` 当前传参；`env_get()` 恒为 NULL，不能用环境变量切换。
 
 ## 2. 10 MB/s 的硬约束
 

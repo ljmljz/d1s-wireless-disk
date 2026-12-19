@@ -50,6 +50,8 @@ struct awdl_bridge_rx_stats {
     uint64_t amsdu_frames;
     uint64_t amsdu_subframes;
     uint64_t amsdu_bad_subframes;
+    uint64_t rx_retry;
+    uint64_t rx_seq_dup;
 };
 void awdl_bridge_get_rx_stats(const struct awdl_bridge *b,
                               struct awdl_bridge_rx_stats *out);

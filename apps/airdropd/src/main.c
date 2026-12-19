@@ -119,6 +119,7 @@ extern volatile uint32_t lwip_tcp_rx_oos;
 extern volatile uint32_t lwip_tcp_rx_drop;
 extern volatile uint32_t lwip_tcp_ack_delay_set;
 extern volatile uint32_t lwip_tcp_ack_delay_flush;
+extern volatile int lwip_tcp_ack_immediate;
 extern void lwip_tcp_diag_reset(void);
 
 #define PERF_SAMPLES 64
@@ -127,6 +128,7 @@ struct perf_snap {
     uint64_t open_us, sched_us, ext_us;
     uint64_t rx_frames, rx_bytes;
     uint64_t brx_calls, brx_fwd, brx_bytes, eth_frames, eth_bytes, eth_bad;
+    uint64_t rx_retry, rx_seq_dup;
     uint64_t tx, tx_drop, tx_coal, tx_pending;
     uint64_t poll_calls, poll_us, bridge_calls, bridge_us, tap_us;
     uint64_t usb_rx_ok, usb_rx_bytes, usb_rx_timeouts, usb_rx_errs;
@@ -174,6 +176,8 @@ static void perf_take(struct perf_snap *s, unsigned long long now_ms,
         s->eth_frames = brx.eth_frames;
         s->eth_bytes = brx.eth_bytes;
         s->eth_bad = brx.amsdu_bad_subframes;
+        s->rx_retry = brx.rx_retry;
+        s->rx_seq_dup = brx.rx_seq_dup;
         s->tx_drop = btx.dropped;
         s->tx_coal = btx.coalesced;
         s->tx_pending = btx.pending;
@@ -281,6 +285,8 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
     uint64_t brx_bytes = cur.eth_bytes - g_perf.start.eth_bytes;
     uint64_t eth_frames = cur.eth_frames - g_perf.start.eth_frames;
     uint64_t eth_bad = cur.eth_bad - g_perf.start.eth_bad;
+    uint64_t rx_retry = cur.rx_retry - g_perf.start.rx_retry;
+    uint64_t rx_seq_dup = cur.rx_seq_dup - g_perf.start.rx_seq_dup;
     uint64_t poll_calls = cur.poll_calls - g_perf.start.poll_calls;
     uint64_t poll_us = cur.poll_us - g_perf.start.poll_us;
     uint64_t bridge_us = cur.bridge_us - g_perf.start.bridge_us;
@@ -304,11 +310,14 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             (unsigned long long)((open_bps % 1000000) / 10000));
     fprintf(stderr,
             "[perf] net eth_frames=%llu eth_bytes=%llu eth_bad=%llu "
+            "rx_retry=%llu seq_dup=%llu "
             "tx=%llu tx_drop=%llu tx_coal=%llu tx_pending=%llu "
             "poll_calls=%llu poll_us=%llu bridge_us=%llu tap_us=%llu "
             "wakes=%u wakes_s=%llu\n",
             (unsigned long long)eth_frames, (unsigned long long)brx_bytes,
-            (unsigned long long)eth_bad, (unsigned long long)tx,
+            (unsigned long long)eth_bad,
+            (unsigned long long)rx_retry, (unsigned long long)rx_seq_dup,
+            (unsigned long long)tx,
             (unsigned long long)drop, (unsigned long long)coal,
             (unsigned long long)cur.tx_pending,
             (unsigned long long)poll_calls, (unsigned long long)poll_us,
@@ -597,6 +606,8 @@ static void usage(const char *argv0)
         "  --no-cca             disable primary-CCA and EDCCA TX gates\n"
         "  --no-rxba            decline RX ADDBA (single-frame RX path)\n"
         "  --no-amsdu           accept RX BA but advertise no A-MSDU\n"
+        "  --ack-now            send TCP ACK immediately for every data segment\n"
+        "  --rx-workers N       concurrent USB bulk-IN workers (1..16, default 4)\n"
         "  --dump-rx            log received 802.11 frames\n"
         "  --no-bridge          do not create the awdl0 TAP IPv6 bridge\n"
         "  --help\n",
@@ -632,7 +643,8 @@ int main(int argc, char **argv)
     bool no_radio = false, no_bt = false, require_bt = false;
     bool skip_reset = false, verbose = false, dump_rx = false, diag = false;
     bool no_bridge = false, no_cca = false;
-    bool no_rxba = false, no_amsdu = false;
+    bool no_rxba = false, no_amsdu = false, ack_now = false;
+    int rx_workers = 4;
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -694,6 +706,12 @@ int main(int argc, char **argv)
             no_rxba = true;
         } else if (strcmp(a, "--no-amsdu") == 0) {
             no_amsdu = true;
+        } else if (strcmp(a, "--ack-now") == 0) {
+            ack_now = true;
+        } else if (strcmp(a, "--rx-workers") == 0 && NEXT()) {
+            rx_workers = atoi(argv[i]);
+            if (rx_workers < 1 || rx_workers > 16)
+                rx_workers = 4;
         } else {
             fprintf(stderr, "unknown/incomplete option: %s\n", a);
             usage(argv[0]);
@@ -731,9 +749,13 @@ int main(int argc, char **argv)
         g_rx_ba_enable = false;
     if (no_amsdu)
         g_rx_amsdu_enable = false;
-    fprintf(stderr, "[airdropd] RX policy: ba=%s amsdu=%s timeout_ms=%llu\n",
+    if (ack_now)
+        lwip_tcp_ack_immediate = 1;
+    fprintf(stderr, "[airdropd] RX policy: ba=%s amsdu=%s ack=%s workers=%d timeout_ms=%llu\n",
             g_rx_ba_enable ? "accept" : "decline",
             g_rx_amsdu_enable ? "on" : "off",
+            lwip_tcp_ack_immediate ? "immediate" : "delayed",
+            rx_workers,
             (unsigned long long)(AWDL_RX_REORDER_TIMEOUT_US / 1000ull));
 
     struct storage_config scfg = {
@@ -769,6 +791,7 @@ int main(int argc, char **argv)
         rcfg.retry_limit = retry;
         rcfg.skip_reset = skip_reset;
         rcfg.enable_rx = true;
+        rcfg.rx_urbs = rx_workers;
         rcfg.rx_notify = event_ready ? notify_io : NULL;
         rcfg.log_level = env_get("AIRDROP_DRIVER_LOG") ? 2 : 3;
         char err[256] = {0};
@@ -1254,14 +1277,17 @@ int main(int argc, char **argv)
                         awdl_bridge_get_rx_stats(g_bridge, &brx);
                         fprintf(stderr,
                                 "[airdropd] brx calls=%llu fwd=%llu eth=%llu "
-                                "bytes=%llu amsdu=%llu subs=%llu badsub=%llu\n",
+                                "bytes=%llu amsdu=%llu subs=%llu badsub=%llu "
+                                "retry=%llu seqdup=%llu\n",
                                 (unsigned long long)(brx.rx_calls - prev_brx.rx_calls),
                                 (unsigned long long)(brx.rx_forwarded - prev_brx.rx_forwarded),
                                 (unsigned long long)(brx.eth_frames - prev_brx.eth_frames),
                                 (unsigned long long)(brx.eth_bytes - prev_brx.eth_bytes),
                                 (unsigned long long)(brx.amsdu_frames - prev_brx.amsdu_frames),
                                 (unsigned long long)(brx.amsdu_subframes - prev_brx.amsdu_subframes),
-                                (unsigned long long)(brx.amsdu_bad_subframes - prev_brx.amsdu_bad_subframes));
+                                (unsigned long long)(brx.amsdu_bad_subframes - prev_brx.amsdu_bad_subframes),
+                                (unsigned long long)(brx.rx_retry - prev_brx.rx_retry),
+                                (unsigned long long)(brx.rx_seq_dup - prev_brx.rx_seq_dup));
                         prev_brx = brx;
                     }
                     struct awdl_rx_reorder_stats rs;
