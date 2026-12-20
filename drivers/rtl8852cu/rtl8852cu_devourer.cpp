@@ -923,6 +923,10 @@ extern "C" struct rtl8852cu_dev *rtl8852cu_dev_open(
             }
         });
         printf("[wifi] InitWrite done\n");
+        /* Bring-up leaves tx.report C2H enabled, whose Info log fires every
+         * report interval; drop to Warn unless driver logging was requested. */
+        if (!getenv("AIRDROP_DRIVER_LOG"))
+            dev->logger->set_level(Logger::Level::Warn);
     } catch (const std::exception &e) {
         char msg[256];
         std::snprintf(msg, sizeof(msg), "RTL8852CU bring-up failed: %s", e.what());

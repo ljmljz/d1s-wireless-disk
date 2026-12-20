@@ -281,6 +281,20 @@ int rtl8852cu_usb_bt_intr_in(uint8_t ep, void *data, uint32_t len,
                           data, len, timeout_ms, actual, 0);
 }
 
+int rtl8852cu_usb_bt_clear_halt(uint8_t ep)
+{
+    unsigned int pipe;
+    if (!g_bt.ready || !g_bt.udev)
+        return -19;
+    if (ep & 0x80)
+        pipe = (ep & 0x0f) == g_bt.ep_intr
+                   ? usb_rcvintpipe(g_bt.udev, ep & 0x0f)
+                   : usb_rcvbulkpipe(g_bt.udev, ep & 0x0f);
+    else
+        pipe = usb_sndbulkpipe(g_bt.udev, ep & 0x0f);
+    return usb_clear_halt(g_bt.udev, pipe);
+}
+
 int rtl8852cu_usb_melis_get_wifi(struct rtl8852cu_melis_usb_info *out)
 {
     if (!out)

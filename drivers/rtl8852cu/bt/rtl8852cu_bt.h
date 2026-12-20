@@ -42,6 +42,7 @@ int rtl8852cu_bt_prepare_fw(const void *fw, size_t len, uint8_t rom_version,
                             uint8_t key_id, uint8_t **out, size_t *out_len);
 int rtl8852cu_bt_download_fw(struct rtl8852cu_bt *bt, const void *fw, size_t len);
 int rtl8852cu_bt_load_fw_file(struct rtl8852cu_bt *bt, const char *path);
+int rtl8852cu_bt_load_builtin_fw(struct rtl8852cu_bt *bt);
 int rtl8852cu_bt_load_fw_file_cfg(struct rtl8852cu_bt *bt, const char *fw_path,
                                   const char *cfg_path);
 const struct bt_hci_ops *rtl8852cu_bt_hci_ops(struct rtl8852cu_bt *bt);

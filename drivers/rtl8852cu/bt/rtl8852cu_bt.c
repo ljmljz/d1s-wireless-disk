@@ -6,6 +6,7 @@
  * firmware itself is not vendored; see scripts/fetch-bt-firmware.sh.
  */
 #include "rtl8852cu_bt.h"
+#include "rtl8852cu_bt_fw_data.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -562,6 +563,37 @@ int rtl8852cu_bt_load_fw_file(struct rtl8852cu_bt *bt, const char *path)
     }
     return rtl8852cu_bt_load_fw_file_cfg(bt, path,
                                          cfg_path[0] ? cfg_path : NULL);
+}
+
+int rtl8852cu_bt_load_builtin_fw(struct rtl8852cu_bt *bt)
+{
+    if (!bt || !bt->ready || !rtl8852cu_bt_fw_v2_len)
+        return RTW_EINVAL;
+    uint8_t *patch = NULL;
+    size_t patch_len = 0;
+    int rc = rtl8852cu_bt_prepare_fw(rtl8852cu_bt_fw_v2_data,
+                                     rtl8852cu_bt_fw_v2_len,
+                                     bt->cfg.rom_version, bt->cfg.key_id,
+                                     &patch, &patch_len);
+    if (rc != RTW_OK)
+        return rc;
+    size_t cfg_len = (bt->cfg.key_id == 0) ? rtl8852cu_bt_cfg_len : 0;
+    if (!cfg_len) {
+        rc = bt_download_raw(bt, patch, patch_len);
+        free(patch);
+        return rc;
+    }
+    uint8_t *joined = (uint8_t *)malloc(patch_len + cfg_len);
+    if (!joined) {
+        free(patch);
+        return RTW_ENOMEM;
+    }
+    memcpy(joined, patch, patch_len);
+    memcpy(joined + patch_len, rtl8852cu_bt_cfg_data, cfg_len);
+    free(patch);
+    rc = bt_download_raw(bt, joined, patch_len + cfg_len);
+    free(joined);
+    return rc;
 }
 
 const struct bt_hci_ops *rtl8852cu_bt_hci_ops(struct rtl8852cu_bt *bt)

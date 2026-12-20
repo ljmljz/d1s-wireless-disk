@@ -52,31 +52,70 @@ class TTY:
                 self.buf = self.buf[-100000:]
         return None
 
-    def read_byte(self, timeout=2.0):
-        end = time.time() + timeout
+    def drain_quiet(self, quiet=0.005, max_wait=0.05):
+        """Discard asynchronous console log lines until the UART is quiet.
+
+        Meanwhile firmware keeps printing [airdropd]/devourer logs on the same
+        UART; those bytes can otherwise collide with the single-byte SFW
+        ACK/H/N protocol characters and desync the transfer. Returns True if
+        any bytes were drained.
+        """
+        saw = bool(self.buf)
+        self.buf = b''
+        end = time.time() + max_wait
+        last = time.time()
         while time.time() < end:
-            if self.buf:
-                c = self.buf[:1]
-                self.buf = self.buf[1:]
-                return c
-            d = self.read_some(0.02)
+            d = self.read_some(quiet)
             if d:
-                self.buf += d
+                saw = True
+                last = time.time()
+                continue
+            if time.time() - last >= quiet:
+                break
+        self.buf = b''
+        return saw
+
+    def wait_for_burst(self, timeout=6.0, quiet=0.02):
+        """Wait for an asynchronous log burst to finish; return its end time."""
+        self.buf = b''
+        end = time.time() + timeout
+        saw = False
+        last = time.time()
+        while time.time() < end:
+            d = self.read_some(0.005)
+            if d:
+                saw = True
+                last = time.time()
+            elif saw and time.time() - last >= quiet:
+                return time.time(), True
+        return time.time(), saw
+
+    def read_ack(self, timeout=5.0, valid=(b'A', b'N')):
+        end = time.time() + timeout
+        in_line = False
+        while time.time() < end:
+            if not self.buf:
+                d = self.read_some(0.02)
+                if d:
+                    self.buf += d
+                continue
+            c = self.buf[:1]
+            self.buf = self.buf[1:]
+            if in_line:
+                if c == b'\n':
+                    in_line = False
+                continue
+            if c in valid:
+                return c
+            if c in (b'\r', b'\n'):
+                continue
+            # Start of an asynchronous log line (e.g. ANSI '[' or 'd'...):
+            # skip it until newline so embedded A/N letters are ignored.
+            in_line = True
         return None
 
-    def read_ack(self, timeout=5.0):
-        end = time.time() + timeout
-        while time.time() < end:
-            if self.buf:
-                c = self.buf[:1]
-                self.buf = self.buf[1:]
-                if c in (b'A', b'N'):
-                    return c
-                continue
-            d = self.read_some(0.02)
-            if d:
-                self.buf += d
-        return None
+    def read_byte(self, timeout=2.0):
+        return self.read_ack(timeout, valid=(b'H',))
 
     def write(self, data):
         os.write(self.fd, data)
@@ -106,19 +145,23 @@ def main():
         # prefer existing default if present
         dev = '/dev/ttyACM0' if '/dev/ttyACM0' in cands else cands[0]
     t = TTY(dev, 115200)
+    # Observe one periodic log burst so the 1.5 Mbaud data phase can be
+    # scheduled between 5 s stats bursts (which otherwise corrupt ACKs).
+    burst_end, saw_burst = t.wait_for_burst(6.0, 0.02)
+    if not saw_burst:
+        burst_end = time.time()
     # Try to get a prompt and issue sfw.
     t.write(b'\n')
-    time.sleep(0.3)
+    time.sleep(0.05)
     t.buf = b''
-    # drain
-    while t.read_some(0.02):
-        pass
+    t.drain_quiet(0.005, 0.02)
     t.write(b'sfw\n')
     if not t.wait_for('SFW_READY', 2.0):
         die('no SFW_READY from board (firmware has no sfw command, or serial port busy)')
     time.sleep(0.15)
 
     t.set_baud(args.baud)
+    t.drain_quiet()
     t.write(b'SFW1' + struct.pack('<II', len(data), crc))
     r = t.read_byte(5.0)
     if r != b'H':
@@ -127,7 +170,16 @@ def main():
     seq = 0
     off = 0
     t0 = time.time()
+    period = 5.1
+    next_pause = burst_end + period - 1.2
     while off < len(data):
+        now = time.time()
+        if now >= next_pause:
+            burst_end, _saw = t.wait_for_burst(1.8, 0.015)
+            next_pause = burst_end + period - 1.2
+        elif t.drain_quiet(0.003, 0.02):
+            burst_end = time.time()
+            next_pause = burst_end + period - 1.2
         part = data[off:off + 1024]
         padded = part + b'\x00' * (1024 - len(part))
         seq_le = struct.pack('<I', seq)

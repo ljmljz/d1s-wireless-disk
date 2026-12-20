@@ -169,6 +169,11 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
     self->usb.hcd_priv = self;
 
     rt_thread_mdelay(300);
+    /* Same as rtl-wireless-disk BT open: the combo's BT endpoints can be
+     * left halted by a prior probe/reset; clear all three before HCI. */
+    (void)rtl8852cu_usb_bt_clear_halt(info.ep_out);
+    (void)rtl8852cu_usb_bt_clear_halt(info.ep_in);
+    (void)rtl8852cu_usb_bt_clear_halt(info.ep_intr);
     struct rtl8852cu_bt_config bcfg;
     memset(&bcfg, 0, sizeof(bcfg));
     bcfg.ep_cmd = info.ep_out;
@@ -195,20 +200,25 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
     const char *candidates[3] = {
         fw, "/mnt/D/rtl8852cu_fw_v2.bin", "/mnt/D/rtl8852cu_fw.bin"
     };
-    int n_cand = fw ? 1 : 3;
     self->fw_status = RTW_EINVAL;
-    for (int i = 0; i < n_cand; i++) {
-        if (!candidates[i] || !*candidates[i])
+    for (int i = 0; i < 3; i++) {
+        const char *path = candidates[i];
+        if (!path || !*path)
             continue;
-        self->fw_status = rtl8852cu_bt_load_fw_file(&self->bt, candidates[i]);
+        if (i > 0 && fw && strcmp(path, fw) == 0)
+            continue;
+        self->fw_status = rtl8852cu_bt_load_fw_file(&self->bt, path);
         if (self->fw_status == RTW_OK) {
             printf("[bt] loaded RTL8852CU BT firmware: %s (rom=%u)\n",
-                   candidates[i], self->bt.cfg.rom_version);
+                   path, self->bt.cfg.rom_version);
             break;
         }
-        if (i + 1 < n_cand)
-            printf("[bt] BT firmware load failed: %s (rc=%d)\n",
-                   candidates[i], self->fw_status);
+    }
+    if (self->fw_status != RTW_OK) {
+        self->fw_status = rtl8852cu_bt_load_builtin_fw(&self->bt);
+        if (self->fw_status == RTW_OK)
+            printf("[bt] loaded built-in RTL8852CU BT firmware (rom=%u)\n",
+                   self->bt.cfg.rom_version);
     }
     if (self->fw_status != RTW_OK) {
         set_err(err, err_cap, "RTL8852CU BT firmware not loaded");
@@ -216,7 +226,7 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
         free(self);
         return NULL;
     }
-    rt_thread_mdelay(50);
+    rt_thread_mdelay(200);
     return self;
 }
 

@@ -41,6 +41,7 @@ int rtl8852cu_usb_bt_bulk_in(uint8_t ep, void *data, uint32_t len,
                              uint32_t timeout_ms, uint32_t *actual);
 int rtl8852cu_usb_bt_intr_in(uint8_t ep, void *data, uint32_t len,
                              uint32_t timeout_ms, uint32_t *actual);
+int rtl8852cu_usb_bt_clear_halt(uint8_t ep);
 
 #ifdef __cplusplus
 }
