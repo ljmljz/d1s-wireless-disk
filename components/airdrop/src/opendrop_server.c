@@ -644,6 +644,9 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
         }
         int n = conn_read(c, buf + len, cap - len);
         if (n > 0) {
+            struct timeval active_tv = { .tv_sec = 5, .tv_usec = 0 };
+            setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &active_tv,
+                       sizeof(active_tv));
             if (!t_first)
                 t_first = srv_now_us();
             total_read += (uint64_t)n;
@@ -715,6 +718,13 @@ static int handle_conn(struct opendrop_server *s, struct srv_conn *c)
             memmove(buf, buf + end, len - end);
             len -= end;
             sent_continue = false;
+            /* Every response says Connection: close. Wait only briefly for an
+             * optional pipelined next request (our loopback client uses one
+             * connection), then close so the sender sees FIN immediately
+             * instead of blocking this single-connection server for 5s. */
+            struct timeval idle_tv = { .tv_sec = 0, .tv_usec = 50000 };
+            setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &idle_tv,
+                       sizeof(idle_tv));
         }
         if (rc != 0)
             break;

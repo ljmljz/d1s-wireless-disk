@@ -70,6 +70,9 @@ struct awdl_bridge {
     uint64_t ackgen_max_us;
     uint64_t ackgen_count;
     uint64_t last_ack_tx_us;
+    uint64_t last_pure_ack_tx_us;
+    uint32_t ack_interval_us;
+    uint64_t ack_paced_skips;
     uint64_t ack2rx_sum_us;
     uint64_t ack2rx_max_us;
     uint64_t ack2rx_count;
@@ -78,6 +81,8 @@ struct awdl_bridge {
     uint16_t seen_seq[64];
     uint8_t seen_seq_valid[64];
     uint32_t seen_seq_pos;
+    uint16_t last_seq[16];
+    uint8_t last_seq_valid[16];
 };
 
 static void set_err(char *err, size_t cap, const char *msg)
@@ -625,6 +630,21 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
         b->seen_seq[b->seen_seq_pos] = key;
         b->seen_seq_valid[b->seen_seq_pos] = 1;
         b->seen_seq_pos = (b->seen_seq_pos + 1) & 63u;
+        if (!(frame[1] & 0x08) && tid < 16) {
+            if (b->last_seq_valid[tid]) {
+                uint16_t d = (uint16_t)((seqno - b->last_seq[tid]) & 0x0fffu);
+                if (d > 0 && d < 2048) {
+                    if (d > 1)
+                        b->rx_stats.rx_seq_gap += (uint64_t)(d - 1);
+                    b->last_seq[tid] = seqno;
+                } else {
+                    b->rx_stats.rx_seq_ooo++;
+                }
+            } else {
+                b->last_seq_valid[tid] = 1;
+                b->last_seq[tid] = seqno;
+            }
+        }
     }
     const uint8_t *dst = &frame[4];
     const uint8_t *src = &frame[10];
@@ -704,6 +724,16 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             break;
         }
         uint64_t now_us = (uint64_t)ktime_get() / 1000;
+        bool is_tcp_ack = b->txq[b->tx_head].tcp_ack;
+        if (b->ack_interval_us && is_tcp_ack &&
+            b->last_pure_ack_tx_us &&
+            now_us >= b->last_pure_ack_tx_us &&
+            now_us - b->last_pure_ack_tx_us < b->ack_interval_us) {
+            b->ack_paced_skips++;
+            if (b->lock)
+                rt_mutex_release(b->lock);
+            break;
+        }
         uint64_t queued_us = b->txq[b->tx_head].queued_us;
         uint64_t wait = now_us >= queued_us ? now_us - queued_us : 0;
         if (wait > b->max_wait_us)
@@ -735,6 +765,8 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             break;
         if (len <= 160)
             b->last_ack_tx_us = (uint64_t)ktime_get() / 1000;
+        if (is_tcp_ack)
+            b->last_pure_ack_tx_us = now_us;
         b->tx_sent_total++;
         b->tx_sent_cum++;
         sent++;
@@ -747,6 +779,17 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             b->tx_notify();
     }
     return sent;
+}
+
+void awdl_bridge_set_ack_interval_us(struct awdl_bridge *b, uint32_t interval_us)
+{
+    if (!b)
+        return;
+    if (b->lock)
+        rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+    b->ack_interval_us = interval_us;
+    if (b->lock)
+        rt_mutex_release(b->lock);
 }
 
 void awdl_bridge_report_tx(struct awdl_bridge *b)
@@ -771,6 +814,7 @@ void awdl_bridge_report_tx(struct awdl_bridge *b)
     uint64_t a2rcnt = b->ack2rx_count;
     uint64_t a2rsum = b->ack2rx_sum_us;
     uint64_t a2rmax = b->ack2rx_max_us;
+    uint64_t paced = b->ack_paced_skips;
     bool syn_seen = b->synack_seen;
     uint8_t syn_ws = b->synack_ws;
     uint16_t syn_wnd = b->synack_wnd;
@@ -792,13 +836,15 @@ void awdl_bridge_report_tx(struct awdl_bridge *b)
     b->ack2rx_count = 0;
     b->ack2rx_sum_us = 0;
     b->ack2rx_max_us = 0;
+    b->ack_paced_skips = 0;
     rt_mutex_release(b->lock);
     if (wait || pending || sent || wcnt)
         fprintf(stderr,
                 "[awdl] pending=%u drops=%u coal=%llu max_queue_us=%llu sent=%llu "
                 "wait_cnt=%llu wait_avg_us=%llu small=%llu small_avg_us=%llu "
                 "small_max_us=%llu hist=%llu,%llu,%llu,%llu,%llu "
-                "ackgen_cnt=%llu ackgen_avg_us=%llu ackgen_max_us=%llu\n",
+                "ackgen_cnt=%llu ackgen_avg_us=%llu ackgen_max_us=%llu "
+                "paced=%llu\n",
                 pending, dropped, (unsigned long long)coalesced,
                 (unsigned long long)wait,
                 (unsigned long long)sent, (unsigned long long)wcnt,
@@ -811,7 +857,8 @@ void awdl_bridge_report_tx(struct awdl_bridge *b)
                 (unsigned long long)wh4,
                 (unsigned long long)agcnt,
                 (unsigned long long)(agcnt ? agsum / agcnt : 0),
-                (unsigned long long)agmax);
+                (unsigned long long)agmax,
+                (unsigned long long)paced);
     if (a2rcnt)
         fprintf(stderr,
                 "[awdl] ack2rx_cnt=%llu ack2rx_avg_us=%llu ack2rx_max_us=%llu\n",

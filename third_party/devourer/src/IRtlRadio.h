@@ -209,6 +209,9 @@ public:
    * nothing - where not ported (the default; only Jaguar3 implements it). A
    * failed register read throws, like every register read, mid-dump. */
   virtual bool DumpMacRegisters() { return false; }
+  /* Raw MAC register read for bring-up/runtime diagnostics (serialized by the
+   * backend against its register writer). 0xffffffff when unsupported. */
+  virtual uint32_t ReadMacReg32(uint16_t reg) { (void)reg; return 0xffffffffu; }
   /* Read the chip's internal packet memory through the debug window
    * (REG_PKTBUF_DBG_CTRL + 0x8000..0x8FFF), a port of halmac read_buf_88xx.
    * `sel` 0 = TX FIFO, 1 = the LLT (the linked list that chains TX pages).

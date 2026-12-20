@@ -2922,6 +2922,15 @@ bool RtlJaguar3Device::WriteTsf(uint64_t tsf) {
   return devourer::write_tsftr(_device, tsf);
 }
 
+uint32_t RtlJaguar3Device::ReadMacReg32(uint16_t reg) {
+  try {
+    std::lock_guard<std::mutex> lk(_reg_mu);
+    return _device.rtw_read<uint32_t>(reg);
+  } catch (...) {
+    return 0xffffffffu;
+  }
+}
+
 bool RtlJaguar3Device::SetAckResponder(const devourer::MacAddr &mac) {
   if (!devourer::ack::is_unicast(mac.data())) {
     /* A station cannot ACK-target a group address, so this arm could never

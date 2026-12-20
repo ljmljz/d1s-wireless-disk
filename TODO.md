@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-19 · 阶段：**实验 70（拒绝 RX ADDBA + 立即 TCP ACK + 4 USB RX worker）同图 1.55 秒 ≈ 1.24 MB/s；实验 71（8 worker）退化到 1.66 秒 ≈ 1.16 MB/s。下一步验证延迟 ACK 并诊断 TCP 乱序/空口重传，见 [10 MB/s 优化计划](docs/07-performance.md)**
+> 最后更新：2026-12-20 · 阶段：**实验 82（接受 RX ADDBA + A-MSDU、立即 ACK、1 worker、绕过主机重排、主线程 3 帧批量 TX）同图 1.30 秒 ≈ 1.48 MB/s（9/16 时隙、open_MBps=2.52）为当前最佳。实验 88/89 证实 iPhone 自行切换 15/9/5/3 时隙，D1s 即使被接受为 root 也无法强制其保持高占空比；当前板卡为实验 90（CRC `1379d887`，回退直收与 force-master，master=follow），待测。见 [10 MB/s 优化计划](docs/07-performance.md)**
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -122,7 +122,22 @@
 - [x] 实验 69 `--no-rxba` 拒绝 RX ADDBA（status=37）：同图 **1.72 s ≈ 1.117 MB/s**；修复 reorder 超时 flush 残留槽位
 - [x] 实验 70 `--ack-now`（4 worker）：同图 **1.55 s ≈ 1.24 MB/s**（`open_pct=66%`、`slots=9`、`tcpdiag oos=620`）
 - [x] 实验 71 `--rx-workers 8`：同图 1.66 s ≈ 1.16 MB/s（`open_pct=64%`、`oos=350`）；8 worker 无收益，USB 并发不是瓶颈
-- [ ] 定位 `rx_retry=129–153`、`tcpdiag oos=350–620` 的根因：统计 CRC/ICV 丢弃、USB/TSF 乱序、802.11 seq gap；验证延迟 ACK（去掉 `--ack-now`）
+- [x] 实验 72 去掉 `--ack-now` 延迟 ACK：同图 2.13 s ≈ **0.90 MB/s**，`tx=1088`、`tcpdiag oos=721 dup=54 ack_delay=323`、`seq_ooo=1108`、`crc=icv=0`、`tsfback=7`；延迟 ACK 更慢
+- [x] 实验 73 `--ack-now --rx-workers 1`：同图 **1.52 s ≈ 1.26 MB/s**（`open_pct=61%`、`open_MBps=2.24`、`tsfback=0`、`tcpdiag oos=360 dup=31`、`tx=1356`）；1 worker 减少乱序并略快，USB 并发不是吞吐主因
+- [x] 实验 74–76：接受 ADDBA/A-MPDU + A-MSDU 可工作（`maxrun` 达 20–33），但主机 50 ms 重排严重拖慢；绕过重排改善到 0.88 MB/s，确认 `RXPKT_OVF=0`、少量 CRC 数据错误
+- [x] 实验 77 固定 4 ms ACK pacing 退化到 0.40 MB/s，确认默认 `ack_pace_us=0`
+- [x] 实验 79/81 单核 TX worker 线程/busy-spin 导致饿死与 `rt_sem_take` 断言，FEL 恢复后改为主线程 3 帧批量 TX；不再使用 TX worker/busy-spin
+- [x] 实验 82 当前最佳：ADDBA + A-MSDU、立即 ACK、1 worker、绕过重排、主线程批量 TX，**1.30 s ≈ 1.48 MB/s**（9/16、`open_MBps=2.52`、`amsdu=589`）
+- [x] 实验 83 修复非 Upload 响应等待 FIN 导致手机“等待中”；1.75 s ≈ 1.10 MB/s，响应与 `close_notify` 正常
+- [x] 实验 84 重开主机重排退化到 3.82 s；实验 85 延迟 ACK 1.81 s ≈ 1.06 MB/s（`tx=815`）未超越立即 ACK
+- [x] 实验 86/87 lwIP `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 直收降低 `poll_us/bridge_us`，但 1.72/2.07 s 未超过实验 82，已回退
+- [x] 实验 88 镜像 iPhone TLV18 无效（全程 5/16、0.60 MB/s）；`[diag] seqchg/tlv*` 证实上传时 iPhone 仅 TLV18 槽数在 15/9/5/3 间切换
+- [x] 实验 89 `--force-master`：iPhone 接受 D1s 为 root（`depth=1 metric=65535`）但仍只给 9/16，总速 0.59 MB/s；确认无法强制 iPhone 提高占空比，已回退
+- [x] 当前板卡实验 90（CRC `1379d887`）：回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`；抓包 `out/perf/upload90.log`，待复测
+- [ ] 继续在 9/5 时隙下提高窗口内每时隙效率（当前最佳 `open_MBps=2.52`，9/16 要达 10 MB/s 需约 17.8 MB/s）：统计空口 MPDU/重传/ACK 周转时间线，评估 USB RX/OUT 隔离基准、TX ACK 批量与聚合、减少窗口边界丢帧；主机 CPU 统计约 0.3–0.4 s/1.3 s 而非唯一瓶颈
+- [ ] 评估硬件 RX BA/更高 MPDU 聚合与 Jaguar3 BA CAM 配置，按 9/5/15 时隙分组复测（不要依赖强制 iPhone 占空比）
+- [ ] 隔离基准 USB bulk-IN/OUT 持续带宽与延迟；实测 USB2 HS 端点上限
+- [ ] 根据实验 73 结果优化 ACK 合并/超发与单帧路径；评估 Jaguar3 RX BA/硬件 BA CAM 配置
 - [ ] 隔离测量 FAT 持续写、SD 扇区请求与不落盘接收上限
 - [ ] 评估 Jaguar3 硬件 RX BA / 继续优化非聚合单帧路径（ACK 节奏、空口重传、USB/TCP 供数），按有效时隙占比分组复测
 - [ ] 100 MB × 5 次验证 10 MB/s、SHA-256、无 `.part` 与资源水位

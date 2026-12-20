@@ -461,6 +461,10 @@ void HalmacJaguar3MacInit::init_usb_cfg() {
   _device.rtw_write8(kTxdmaPqMap, agg_enable);
   _device.rtw_write8(kRxdmaAggPgTh + 3, dma_usb_agg);
   unsigned rxagg_size = 0x03, rxagg_timeout = 0x20;
+  if (_rxagg_size_override)
+    rxagg_size = static_cast<unsigned>(_rxagg_size_override);
+  if (_rxagg_timeout_override)
+    rxagg_timeout = static_cast<unsigned>(_rxagg_timeout_override);
   if (const char *s = std::getenv("DEVOURER_RX_AGG_SIZE")) {
     int x = std::atoi(s);
     if (x >= 1 && x <= 5)

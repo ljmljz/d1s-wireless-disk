@@ -63,7 +63,10 @@ HalJaguar3::HalJaguar3(RtlAdapter device, Logger_t logger,
     : _device{device}, _cfg{cfg}, _logger{logger},
       _fw{device, logger, variant}, _macinit{device, logger},
       _cal{make_jaguar3_calibration(variant, device, logger, cfg)},
-      _tables{make_jaguar3_phy_tables(variant)}, _variant{variant} {}
+      _tables{make_jaguar3_phy_tables(variant)}, _variant{variant} {
+  _macinit.set_usb_rx_agg(cfg.rx.rxagg_size.value_or(0),
+                          cfg.rx.rxagg_timeout.value_or(0));
+}
 
 /* Run the ported IQK calibration (halrf_iqk_8822c). Called after the channel is
  * tuned. Replaces the captured hardcoded IQK gain registers with a real per-boot

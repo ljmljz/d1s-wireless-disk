@@ -34,6 +34,7 @@ typedef int (*awdl_bridge_tx_cb)(const void *frame, uint32_t len, void *ctx);
 /* Read pending Ethernet frames from the TAP and encode them as AWDL 802.11
  * data frames (LLC SNAP 00:17:f2/0800 + awdl_data head 0x0403 + ethertype). */
 int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx, void *ctx);
+void awdl_bridge_set_ack_interval_us(struct awdl_bridge *b, uint32_t interval_us);
 void awdl_bridge_report_tx(struct awdl_bridge *b);
 
 /* Feed one received 802.11 frame (no FCS) into the bridge. Data frames are
@@ -52,6 +53,8 @@ struct awdl_bridge_rx_stats {
     uint64_t amsdu_bad_subframes;
     uint64_t rx_retry;
     uint64_t rx_seq_dup;
+    uint64_t rx_seq_gap;
+    uint64_t rx_seq_ooo;
 };
 void awdl_bridge_get_rx_stats(const struct awdl_bridge *b,
                               struct awdl_bridge_rx_stats *out);

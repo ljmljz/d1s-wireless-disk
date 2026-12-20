@@ -35,6 +35,13 @@ public:
   /* init_usb_cfg_88xx: USB RX-DMA mode + burst (REG_RXDMA_MODE) + TX drop-data.
    * Required for the chip to push RX frames to the bulk-IN endpoint. */
   void init_usb_cfg();
+  /* Optional overrides for the USB RX aggregation threshold/timeout (0 keeps
+   * the compiled default). Must be called before init_usb_cfg(). */
+  void set_usb_rx_agg(int size, int timeout) {
+    if (size >= 1 && size <= 5) _rxagg_size_override = size;
+    if (timeout >= 1 && timeout <= 0x20)
+      _rxagg_timeout_override = timeout;
+  }
 
   /* init_mac_cfg_88xx: trx -> protocol -> edca -> wmac. Returns false on the
    * LLT auto-init timeout (the only failure path in the ported flow). */
@@ -58,6 +65,8 @@ private:
   void cfg_mac_clk();
 
   uint16_t _rsvd_boundary = 0;
+  int _rxagg_size_override = 0;
+  int _rxagg_timeout_override = 0;
   RtlAdapter _device;
   Logger_t _logger;
 };

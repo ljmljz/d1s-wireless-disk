@@ -151,6 +151,10 @@ struct DeviceConfig {
      * fills past 16 KB anyway. Kestrel ignores this knob: the 8852C RXAGG
      * LEN_TH is ~20 KB and its ring must hold a full aggregate (32 KB). */
     std::optional<int> urb_bytes;
+    /* Jaguar3 USB RX-DMA aggregation threshold/timeout (0x0280 low/high
+     * bytes). Unset keeps the Jaguar3 default (size 0x03, timeout 0x20). */
+    std::optional<int> rxagg_size;
+    std::optional<int> rxagg_timeout;
     /* env: DEVOURER_RX_MODE — USB RX-ring servicing strategy (RxMode above).
      * Default async = the current inline-consume-then-resubmit ring. The other
      * modes are A/B / fix vehicles for the burst-starvation study. */

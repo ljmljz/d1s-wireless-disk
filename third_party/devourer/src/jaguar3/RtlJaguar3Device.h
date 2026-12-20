@@ -90,6 +90,7 @@ public:
    * (~1024 register reads, so it holds the tick off that long - a diagnostic
    * cost). */
   bool DumpMacRegisters() override;
+  uint32_t ReadMacReg32(uint16_t reg) override;
   bool ReadPacketBuffer(int sel, uint32_t offset, uint8_t *out,
                         size_t n) override;
   void ClearAckResponder() override;

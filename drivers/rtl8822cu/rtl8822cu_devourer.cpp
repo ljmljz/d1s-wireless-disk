@@ -285,6 +285,14 @@ struct rtl8822cu_dev {
     std::unique_ptr<RxRing> rxq;
     uint32_t rx_dropped = 0;
     uint64_t rx_frames_total = 0;
+    uint64_t rx_crc_errs = 0;
+    uint64_t rx_icv_errs = 0;
+    uint64_t rx_crc_data = 0;
+    uint64_t rx_crc_self = 0;
+    uint64_t rx_crc_long = 0;
+    uint64_t rx_tsf_regress = 0;
+    uint32_t rx_last_any_tsfl = 0;
+    bool rx_have_any_tsfl = false;
     uint64_t rx_paggr_total = 0;
     uint64_t rx_ppdu_total = 0;
     uint32_t rx_ppdu_run = 0;
@@ -328,9 +336,26 @@ void event_loop(rtl8822cu_dev *dev) { (void)dev; }
 void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
     if (packet.RxAtrib.pkt_rpt_type != RX_PACKET_TYPE::NORMAL_RX)
         return;
-    if (!dev->keep_corrupted &&
-        (packet.RxAtrib.crc_err || packet.RxAtrib.icv_err))
-        return;
+    bool crc_err = packet.RxAtrib.crc_err;
+    bool icv_err = packet.RxAtrib.icv_err;
+    if (crc_err || icv_err) {
+        if (crc_err) {
+            __atomic_add_fetch(&dev->rx_crc_errs, 1, __ATOMIC_RELAXED);
+            const uint8_t *raw = packet.Data.data();
+            size_t rlen = packet.Data.size();
+            if (rlen >= 24 && (raw[0] & 0x0c) == 0x08)
+                __atomic_add_fetch(&dev->rx_crc_data, 1, __ATOMIC_RELAXED);
+            if (rlen >= 10 && dev->rx_data_filter_set &&
+                memcmp(raw + 4, dev->rx_data_filter, 6) == 0)
+                __atomic_add_fetch(&dev->rx_crc_self, 1, __ATOMIC_RELAXED);
+            if (rlen > 200)
+                __atomic_add_fetch(&dev->rx_crc_long, 1, __ATOMIC_RELAXED);
+        }
+        if (icv_err)
+            __atomic_add_fetch(&dev->rx_icv_errs, 1, __ATOMIC_RELAXED);
+        if (!dev->keep_corrupted)
+            return;
+    }
     size_t len = packet.Data.size();
     if (packet.RxAtrib.fcs_present && len > 4)
         len -= 4;
@@ -362,6 +387,11 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
     slot.bw = packet.RxAtrib.bw;
     slot.ampdu = packet.RxAtrib.paggr;
     slot.enq_us = host_monotonic_us();
+    if (dev->rx_have_any_tsfl &&
+        (int32_t)(slot.tsfl - dev->rx_last_any_tsfl) < 0)
+        dev->rx_tsf_regress++;
+    dev->rx_last_any_tsfl = slot.tsfl;
+    dev->rx_have_any_tsfl = true;
     const uint8_t *data = packet.Data.data();
     bool is_data = (data[0] & 0x0c) == 0x08;
     if (is_data && dev->rx_data_filter_set &&
@@ -649,7 +679,14 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     devourer::DeviceConfig dcfg;
     dev->keep_corrupted = getenv("AIRDROP_RX_KEEP_CORRUPTED") != nullptr;
     dcfg.rx.enable_with_tx = cfg->enable_rx;
-    dcfg.rx.keep_corrupted = dev->keep_corrupted;
+    /* Let FCS/ICV-failed frames reach the host so enqueue_rx can count and
+     * drop them; without the RCR ACRC32/AICV bits the WMAC silently discards
+     * them and diagnostic counters always read zero. */
+    dcfg.rx.keep_corrupted = true;
+    if (cfg->rx_agg_size >= 1 && cfg->rx_agg_size <= 5)
+        dcfg.rx.rxagg_size = cfg->rx_agg_size;
+    if (cfg->rx_agg_timeout >= 1 && cfg->rx_agg_timeout <= 0x20)
+        dcfg.rx.rxagg_timeout = cfg->rx_agg_timeout;
     dcfg.tx.retry_limit = retry_limit;
     dcfg.tx.timeout_ms = 50;
     dcfg.tx.usb_agg_max = 4;
@@ -975,6 +1012,12 @@ extern "C" int rtl8822cu_dev_rx_timing_stats(
     out->poll_delay_max_us = dev->poll_delay_max_us;
     out->q_drops = dev->rx_dropped;
     out->q_max_depth = dev->rxq_max_depth;
+    out->crc_errs = dev->rx_crc_errs;
+    out->icv_errs = dev->rx_icv_errs;
+    out->crc_data = dev->rx_crc_data;
+    out->crc_self = dev->rx_crc_self;
+    out->crc_long = dev->rx_crc_long;
+    out->tsf_regress = dev->rx_tsf_regress;
     if (dev->transport)
         dev->transport->rx_usb_stats(&out->usb_rx_ok, &out->usb_rx_bytes,
                                      &out->usb_rx_max_len, &out->usb_rx_timeouts,
@@ -1047,6 +1090,21 @@ extern "C" int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
     std::memcpy(m.bytes.data(), mac, 6);
     try {
         return dev->radio->SetAckResponder(m) ? 0 : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
+extern "C" int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev,
+                                        uint16_t reg, uint32_t *out) {
+    if (!dev || !dev->radio || !out)
+        return -1;
+    try {
+        uint32_t v = dev->radio->ReadMacReg32(reg);
+        if (v == 0xffffffffu)
+            return -1;
+        *out = v;
+        return 0;
     } catch (...) {
         return -1;
     }

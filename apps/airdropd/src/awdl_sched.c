@@ -49,6 +49,7 @@ struct sched_state {
     uint32_t mif_count;
     uint32_t last_peer_mif;
     bool have_last_mif;
+    bool force_master;
 };
 
 static struct sched_state g;
@@ -443,6 +444,11 @@ void awdl_sched_set_width(uint8_t width_mhz)
     g.width = width_mhz;
 }
 
+void awdl_sched_set_force_master(bool force)
+{
+    g.force_master = force;
+}
+
 uint8_t awdl_sched_peer_channel(uint32_t now_us)
 {
     const struct awdl_sched_peer *p = best_peer(now_us);
@@ -744,17 +750,24 @@ size_t awdl_sched_step(uint32_t now_us, uint8_t *out, size_t cap)
         post = open && epoch != g.last_slot;
         if (post)
             g.last_slot = epoch;
-        m.master = picked->root;
-        m.metric = picked->metric;
-        m.master_counter = picked->counter;
-        m.self_master = false;
+        if (g.force_master) {
+            m.master = g.local;
+            m.metric = 0xffffu;
+            m.master_counter = picked->counter + 1u;
+            m.self_master = true;
+        } else {
+            m.master = picked->root;
+            m.metric = picked->metric;
+            m.master_counter = picked->counter;
+            m.self_master = false;
+        }
         m.phase_us = phase;
         m.cur_aw_seq = awseq;
     } else if (!picked) {
         if (!g.have_last_mif || now_us - g.last_mif_us >= 256000u)
             post = true;
         m.master = g.local;
-        m.metric = 60;
+        m.metric = g.force_master ? 0xffffu : 60u;
         m.master_counter = now_us / 1048576u;
         m.self_master = true;
         m.phase_us = 0;

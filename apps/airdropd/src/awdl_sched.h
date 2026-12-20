@@ -43,6 +43,7 @@ const uint8_t *awdl_sched_peer_mac(uint32_t now_us);
 uint8_t awdl_sched_channel(void);
 void awdl_sched_set_channel(uint8_t channel);
 void awdl_sched_set_width(uint8_t width_mhz);
+void awdl_sched_set_force_master(bool force);
 uint8_t awdl_sched_peer_channel(uint32_t now_us);
 void awdl_sched_prefer(const uint8_t mac[6]);
 int awdl_sched_snapshot(struct awdl_sched_peer *out, int max, uint32_t now_us);

@@ -1,8 +1,8 @@
 # DEBUG / 板卡调试手册
 
-> 最后更新：2026-12-19 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
+> 最后更新：2026-12-20 · 适用于 LCPI-PC-F133（D1s/F133）+ RTL8822CU + SD 卡
 >
-> 当前阶段：实验 70（拒绝 RX ADDBA、单帧路径、`--ack-now`、4 RX worker）同图 1.55 秒 ≈ 1.24 MB/s，双端确认成功（§5.11）；实验 71（8 worker）1.66 秒 ≈ 1.16 MB/s 退化。见 [10 MB/s 瓶颈与实验计划](docs/07-performance.md)。
+> 当前阶段：实验 82（接受 RX ADDBA + A-MSDU、立即 ACK、1 worker、绕过主机重排、主线程 3 帧批量 TX）同图 `/Upload` 1.30 秒 ≈ **1.48 MB/s**（9/16 时隙、`open_MBps=2.52`），为当前最佳。实验 85 延迟 ACK（`tx=815`）1.81 秒 ≈ 1.06 MB/s，实验 86/87 lwIP 直收无继续提速；实验 88 镜像 iPhone TLV18 无效；实验 89 让 iPhone 接受 D1s 为 root（`depth=1 metric=65535`）后 iPhone 仍只给 9/16 时隙，确认占空比由 iPhone 调度决定。当前板上为实验 90（CRC `1379d887`，回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`，`master=follow`），抓包日志 `out/perf/upload90.log`。见 [10 MB/s 瓶颈与实验计划](docs/07-performance.md)。
 
 ## 1. 物理连接
 
@@ -249,6 +249,24 @@ SDK 工程启用 `AIRDROP_ASYNC_SD`，共享 8×64 KiB 数据块，一个 `drop_
 | 69 / `e44e2d4b` | `--no-rxba` 拒绝 RX ADDBA（`status=37`），修复 reorder 超时 flush 残留 `slot->present` | **1.72 s** | **1.117 MB/s** | `slots=5–9`、`open_pct=49%`、`body_read_ms=1630` |
 | 70 / `e44e2d4b` + `--ack-now` | 立即 TCP ACK、4 USB RX worker、`rx_retry/seq_dup` 诊断；日志 `out/perf/upload70.log` | **1.55 s** | **1.24 MB/s** | `slots=9`、`open_pct=66%`、`open_MBps=2.09`、`tx=1339`、`oos=620`、`dup=59` |
 | 71 / `0273ff96` | `--rx-workers 8`（并发 bulk-IN worker 4→8）；日志 `out/perf/upload71.log` | 1.66 s | 1.16 MB/s | `slots=9`、`open_pct=64%`、`open_MBps=1.93`、`tx=1362`、`oos=350`、`dup=16`；8 worker 无收益 |
+| 72 / `ff5ed5a7` | 去掉 `--ack-now` 回到 delayed ACK + CRC/ICV/seqgap/TSF 反向序诊断；日志 `out/perf/upload72.log` | 2.13 s | 0.90 MB/s | `slots=9`、`open_pct=60%`、`open_MBps=1.67`、`tx=1088`、`tcpdiag oos=721 dup=54 ack_delay=323`、`seq_ooo=1108`、`crc=icv=0`、`tsfback=7` |
+| 73 / `c0da36df` | `--ack-now --rx-workers 1`（单 USB RX worker 修正顺序）；日志 `out/perf/upload73.log` | **1.52 s** | **1.26 MB/s** | `slots=9`、`open_pct=61%`、`open_MBps=2.24`、`tx=1356`、`tcpdiag oos=360 dup=31`、`tsfback=0`；当前最佳 |
+| 74 | 接受 ADDBA/A-MPDU + 主机 50 ms 重排 | 3.74 s | 0.51 MB/s | `slots=9`、`open_MBps=0.98`、`oos=464`；重排超时拖慢 |
+| 75 | 增加 CRC/ICV/RXDMA 诊断与 RX 聚合参数；`out/perf/upload75.log` | 2.83 s | 0.68 MB/s | `slots=9–15`、`open_MBps=1.10`、`oos=385`；确认 `RXPKT_OVF=0` |
+| 76 | 绕过主机重排、保留 A-MSDU | 2.18 s | 0.88 MB/s | `slots=9`、`open_MBps=1.64`、`oos=270`；明显改善 |
+| 77 | 固定 4 ms ACK pacing | 4.85 s | 0.40 MB/s | `slots=5`、`open_MBps=1.22`；ACK 时钟被拖慢，默认关闭 |
+| 79 / 81 | TX worker 线程 / busy-spin 对照 | 98.2 s / 崩溃 | — | 单核饿死与 `rt_sem_take` 断言；FEL 恢复，改用主线程批量 TX |
+| 80 | 主线程批量 TX 早期验证；`out/perf/upload80.log` | 4.14 s | 0.46 MB/s | `slots=5`、`open_MBps=1.44` |
+| 82 / `61db4e73` | 接受 ADDBA + A-MSDU、立即 ACK、1 worker、绕过重排、主线程 3 帧批量 TX；`out/perf/upload82.log` | **1.30 s**（第二次 2.72 s） | **1.48 MB/s**（第二次 0.71） | 9/16 时隙、`open_pct=63%`、`open_MBps=2.52`、`amsdu=589`、`tx_batches=560`、`tx_us=131 ms`；当前最佳 |
+| 83 / `d02d5b2f` | 修复非 Upload 响应后等 FIN 导致手机“等待中”；`out/perf/upload83.log` | 1.75 s | 1.10 MB/s | 9/16、`open_pct=64%`、`open_MBps=1.84`、`amsdu=607`、`oos=487`；对端 `close_notify` |
+| 84 / `80e43a1c` | 重新开启主机重排 | 3.82 s | 0.50 MB/s | 5/16、50 ms 重排超时再次拖慢 |
+| 85 / `fe91ebeb` | A-MSDU + 延迟 ACK + 绕过重排；`out/perf/upload85.log` | 1.81 s | 1.06 MB/s | 5–15 slot、`open_pct=59%`、`open_MBps=1.97`、`tx=815`（少约 40%）、`ack_delay=564`、`ackgen_avg_us=3381` |
+| 86 / `816c5c12` | `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 直收 + 延迟 ACK；`out/perf/upload86.log` | 1.72 s | 1.12 MB/s | 9/16、`open_pct=55%`、`open_MBps=2.19`；`poll_us≈77 ms`、`bridge_us≈59 ms`，主机时间下降但未提速 |
+| 87 / `892ed8f8` | 直收 + 立即 ACK；`out/perf/upload87.log` | 2.07 s | 0.93 MB/s | 前 500 ms 为 5 slot、后 9 slot；`open_pct=45%`、`open_MBps=2.19` |
+| 88 / `f6957485` | D1s MIF TLV18 镜像 iPhone 当前序列，增加 `[diag] seqchg/tlv4/tlv18/tlv24`；`out/perf/upload88.log` | 3.22 s | 0.60 MB/s | 全程 5/16、`open_pct=36%`、`open_MBps=1.83`；镜像无收益，已回退 |
+| 89 / `54c4fd0a` | `--force-master`（TLV5/24 声明 D1s 为 root `metric=65535`、`counter=对端+1`）；`out/perf/upload89.log` | 3.26 s | 0.59 MB/s | iPhone 接受 D1s 为 root（`root=02:00:00:00:00:01 depth=1 metric=65535`）但上传中仍只广播 9/16；`open_pct=58%`、`open_MBps=1.11` |
+| 90 / `1379d887` | 回退直收与 force-master；当前板卡配置 `--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`，lwIP 默认 mailbox 输入 | 待测 | — | 抓包 `out/perf/upload90.log`；与实验 82 同配置基线，用于确认当前源码构建 |
+
 
 关键结论：
 
@@ -260,6 +278,18 @@ SDK 工程启用 `AIRDROP_ASYNC_SD`，共享 8×64 KiB 数据块，一个 `drop_
 6. **实验 70（立即 ACK，4 worker）**：`out/perf/upload70.log` 显示 `/Upload -> 200 elapsed_ms=1550`（1.24 MB/s），`open_ms=1035 (66%)`、`sched_pct=58%`、`slots=9`、`rxdata=1400`、`total_MBps=1.38`、`open_MBps=2.09`。`eth_frames=1401 eth_bytes=2118310 rx_retry=129 seq_dup=17`；`tcpwnd avg=1001398 min=140980`；`tcpdiag rx_segs=720 rx_bytes=1036800 dup=59 oos=620 drop=59 ack_flush=720`。USB `rx_ok=416 rx_bytes=2368150 max_len=13786`；存储 `fwrite_us=244924 (15 次) max=26733`、`close_rename_us=41712`；`body_read_ms=1420 socket_ms=1060 feed_ms=130`。`tx=1339 coal=65`，`poll_us=266257`、`bridge_us=236794`、`tap_us=192807`、`wakes=3674`。
 7. **实验 71（8 worker）**：`out/perf/upload71.log` 显示 `/Upload -> 200 elapsed_ms=1660`（1.16 MB/s），`open_ms=1085 (64%)`、`rxdata=1359`、`total_MBps=1.26`、`open_MBps=1.93`。`rx_retry=132 seq_dup=23 tx=1362 coal=0`；`tcpdiag rx_segs=992 dup=16 oos=350 drop=16`；USB `rx_ok=483 rx_bytes=2306247`；`body_read_ms=1500 socket_ms=1170 feed_ms=150`；`fwrite_us=295749 max=54675`、`close_rename_us=32278`。worker 并发增加只增加 USB 完成次数（416→483），未提升 eth/空口吞吐，反而变慢。
 8. **当前关键疑点**：两次日志中 TCP 乱序 `oos=350–620` 远高于实验 69 的 `oos=16`（实验 69 使用延迟 ACK、无 `--ack-now`）；且 `rx_retry=129–153`（约 9% 帧带 Retry 位），说明大量空口重传/丢帧或接收乱序。`--ack-now` 使设备回发约 1 个 TCP ACK/数据帧（`tx≈rxdata`），可能加剧半双工冲突/空口丢失；下一轮去掉 `--ack-now` 对照延迟 ACK，并增加 CRC/ICV 丢弃、802.11 seq gap、USB/TSF 反向乱序计数以区分空口丢帧与并发 worker 乱序。`bridge_us` 在实验 71 日志中出现无符号下溢（`b_us`/`bridge_avg` 异常大），是统计差值/打印问题，需加饱和保护，不代表真实耗时。
+9. **实验 72（延迟 ACK）**：`out/perf/upload72.log` 显示 `/Upload -> 200 elapsed_ms=2130`（0.90 MB/s），比立即 ACK 的 1.24 MB/s 更慢。`open_ms=1301 (60%)`、`rxdata=1405`、`total_MBps=1.01`、`open_MBps=1.67`；`rx_retry=99 seq_dup=20 seq_gap=39 seq_ooo=1108 tx=1088 coal=2`；`tcpdiag rx_segs=629 dup=54 oos=721 drop=54 ack_delay=323 ack_flush=306`；USB `rx_ok=459 rx_bytes=2372463 crc=0 icv=0 tsfback=7`；`body_read_ms=2010 socket_ms=1650 feed_ms=130`、`fwrite_us=237052`、`close_rename_us=37868`。延迟 ACK 下 OOO 段仍触发 `tcp_send_empty_ack`，ACK 数量只从约 1400 降到 1088，且需等待第二段/超时，整体更慢；`seq_ooo=1108` 与 `tcpdiag oos=721` 同向，但 `tsfback=7` 很低，需要用 1 worker 对照判断是否并发 USB 解析顺序导致。
+10. **实验 73（立即 ACK + 1 worker）**：`out/perf/upload73.log` 显示 `/Upload -> 200 elapsed_ms=1520`（**1.26 MB/s**，当前最佳）。`open_ms=948 (61%)`、`rxdata=1377`、`total_MBps=1.39`、`open_MBps=2.24`；`rx_retry=101 seq_dup=13 tx=1356 coal=26`；`tcpdiag rx_segs=985 dup=31 oos=360 drop=31 ack_flush=985`；USB `rx_ok=413 rx_bytes=2339311 max_len=13858 crc=0 icv=0 tsfback=0`；`body_read_ms=1420 socket_ms=1120 feed_ms=100`、`fwrite_us=278267`、`close_rename_us=39513`。`poll_us=138382`、`bridge_us=111081`、`tap_us=193608`，单帧 ACK TX 约 127 µs/帧。1 worker 消除了 USB 侧 TSF 逆序并降低 TCP 乱序，但不足以突破单帧空口上限。
+
+11. **实验 74–76（接受 ADDBA + A-MSDU 与主机重排）**：A-MSDU 与硬件 A-MPDU 可工作（`maxrun` 达 20–33），但 50 ms 主机重排超时严重拖慢（实验 74 实测 3.74 s）；绕过主机重排并保留 A-MSDU 后 76 降到 2.18 s ≈ 0.88 MB/s。实验 75 增加真实 CRC/ICV/RXDMA 诊断，确认 `RXPKT_OVF=0`，主机观测到少量 CRC 数据帧错误（`crc_data≈22–94`），`icv=0`。
+12. **实验 77 固定 ACK pacing 不可取**：`--ack-interval-us` 4 ms 把 ACK 时钟拖慢，尽管时隙采样为 5/16、`open_MBps=1.22`，整段仅 0.40 MB/s；保持 `ack_pace_us=0`。
+13. **实验 79/81 单核线程方案失败**：TX worker 线程 + USB bulk-OUT busy-spin/跨线程 IPC 在单核 D1s 上会饿死 RX/TLS/写盘或触发 `rt_sem_take` 断言崩溃；通过 FEL 恢复后改为**仅主线程内收集最多 3 帧批量 TX**（`rtl8822cu_dev_tx_frames`），不再使用 TX worker 线程和 busy-spin。
+14. **实验 82/83 当前最佳组合**：接受 RX ADDBA + A-MSDU、立即 ACK、1 USB RX worker、绕过主机 RX 重排、主线程 3 帧批量 TX。实验 82 同图首次 `/Upload` **1.30 s ≈ 1.48 MB/s**（9/16、`open_pct=63%`、`open_MBps=2.52`、`amsdu=589`、`tx_batches=560`、`tx_us=131 ms`），第二次因 5/16 时隙为 2.72 s；实验 83 修复 `opendrop_server.c` 非 Upload 响应等待 FIN 导致手机“等待中”，上传 1.75 s ≈ 1.10 MB/s 且响应与 `close_notify` 正常。
+15. **实验 84/85 ACK 策略对照**：重新启用主机重排退化到 3.82 s（50 ms 超时，已回退）；延迟 ACK 把 TX 帧数从约 1360 降至 815（约 0.57 ACK/TCP 段），但上传 1.81 s ≈ 1.06 MB/s，`ack_delay=564`、`ackgen_avg_us=3381`，没有超过立即 ACK；ACK 数量已不是唯一瓶颈。
+16. **实验 86/87 lwIP 直收对照**：开启 `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 让 RX 在 worker 线程持 core lock 直接进 lwIP，主机统计 `poll_us≈77 ms`、`bridge_us≈59 ms` 明显下降；但 86（延迟 ACK）1.72 s ≈ 1.12 MB/s（9/16、`open_MBps=2.19`），87（立即 ACK）2.07 s ≈ 0.93 MB/s（前 500 ms 为 5 slot），均未超过实验 82，已回退该核心配置。
+17. **实验 88/89 占空比根因确认**：实验 88 让 D1s MIF TLV18 镜像 iPhone 当前 16 槽序列并记录 `[diag] seqchg`，仅 3.22 s ≈ 0.60 MB/s（全程 5/16）；原始日志显示上传中 iPhone TLV4/TLV24 的 `flags=0x1800`、`presence=4`、`period=16`、`metric=518`、`depth=0` 稳定，只有 TLV18 槽序列在 `15/9/5/3` 间切换。实验 89 主动声明 D1s 为 root（`metric=65535`、`counter=对端+1`），iPhone 接受并回显 `root=02:00:00:00:00:01 depth=1 metric=65535`，但上传期间仍广播 9/16 槽且 `open_MBps` 降到 1.11，总速 0.59 MB/s。结论：**AWDL 时隙档位（15/9/5/3）由 iPhone 侧调度策略决定，即使 D1s 成为选举 root 也无法强制手机保持高占空比；D1s 只能跟随并在窗口内提高每时隙效率**。iPhone 未连接 AP、非低电量、接电源时也会这样。
+18. **当前最佳与下一瓶颈**：当前最佳仍为实验 82（1.30 s ≈ 1.48 MB/s，9/16 时隙、`open_MBps=2.52`）。按 9/16 时隙要达 10 MB/s，窗口内需约 17.8 MB/s；目前窗口内仅 1.8–2.5 MB/s，主机 CPU 统计（`poll_us+bridge_us+tap_us`）在 1.3 s 中约 0.3–0.4 s，不是唯一限制，剩余瓶颈是空口内每 MPDU 有效载荷/重传/ACK 周转与 iPhone 发送节奏。下一步应优先做 USB RX/OUT 隔离与空口时间线统计、检查 TX ACK 批量/硬件聚合、尝试减少窗口边界与重传（`rx_retry` 约 2–10%），再考虑硬件 RX BA/更高 MPDU 聚合。
+
 
 ## 6. 常用检查命令
 

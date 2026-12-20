@@ -24,10 +24,12 @@ extern "C" void airdrop_run(void)
     try {
         char arg0[] = "airdropd";
         char arg1[] = "--diag";
-        char arg2[] = "--no-rxba";
-        char arg3[] = "--ack-now";
-        char *args[] = { arg0, arg1, arg2, arg3, nullptr };
-        (void)main(4, args);
+        char arg2[] = "--ack-now";
+        char arg3[] = "--no-rxreorder";
+        char arg4[] = "--rx-workers";
+        char arg5[] = "1";
+        char *args[] = { arg0, arg1, arg2, arg3, arg4, arg5, nullptr };
+        (void)main(6, args);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[airdropd] fatal exception: %s\n", e.what());
     } catch (...) {

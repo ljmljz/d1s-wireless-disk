@@ -21,6 +21,8 @@ struct rtl8822cu_dev_config {
     bool skip_reset;            /* skip libusb_reset_device on open */
     bool enable_rx;             /* start bulk-IN RX loop (default true) */
     int rx_urbs;                /* concurrent bulk-IN workers (0/1..64, default 16) */
+    int rx_agg_size;            /* USB RX-DMA agg size 1..5 (0=default 3) */
+    int rx_agg_timeout;         /* USB RX-DMA agg timeout 1..32 (0=default 32) */
     int log_level;              /* 0 trace .. 5 silent; -1 = default Warn */
     const char *lock_dir;       /* exclusive adapter lock directory, NULL=/tmp */
     void (*rx_notify)(void);    /* optional wake after parsing a USB batch */
@@ -114,6 +116,12 @@ struct rtl8822cu_dev_rx_timing {
     uint64_t usb_rx_timeouts;
     uint64_t usb_rx_errs;
     uint32_t usb_rx_max_len;
+    uint64_t crc_errs;
+    uint64_t icv_errs;
+    uint64_t crc_data;
+    uint64_t crc_self;
+    uint64_t crc_long;
+    uint64_t tsf_regress;
 };
 int rtl8822cu_dev_rx_timing_stats(struct rtl8822cu_dev *dev,
                                   struct rtl8822cu_dev_rx_timing *out);
@@ -127,6 +135,8 @@ int rtl8822cu_dev_set_tx_power_offset(struct rtl8822cu_dev *dev, int qdb);
 int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
                                     const uint8_t mac[6]);
 int rtl8822cu_dev_set_mac_loopback(struct rtl8822cu_dev *dev, bool enable);
+int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev, uint16_t reg,
+                             uint32_t *out);
 
 #ifdef __cplusplus
 }
