@@ -133,7 +133,7 @@
 - [x] 实验 86/87 lwIP `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 直收降低 `poll_us/bridge_us`，但 1.72/2.07 s 未超过实验 82，已回退
 - [x] 实验 88 镜像 iPhone TLV18 无效（全程 5/16、0.60 MB/s）；`[diag] seqchg/tlv*` 证实上传时 iPhone 仅 TLV18 槽数在 15/9/5/3 间切换
 - [x] 实验 89 `--force-master`：iPhone 接受 D1s 为 root（`depth=1 metric=65535`）但仍只给 9/16，总速 0.59 MB/s；确认无法强制 iPhone 提高占空比，已回退
-- [x] 当前板卡实验 90（CRC `1379d887`）：回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`；抓包 `out/perf/upload90.log`，待复测
+- [x] 实验 90（CRC `1379d887`，当前板卡）：回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`；同图复测因 iPhone 全程 5/16 时隙为 3.29 s ≈ 0.58 MB/s（`open_pct=36%`、`open_MBps=1.81`、`amsdu=577`、`RXPKT_OVF=0`），HTTP 200/`close_notify`/正式文件正常，确认配置无回归且整段上限受对端占空比主导
 - [ ] 继续在 9/5 时隙下提高窗口内每时隙效率（当前最佳 `open_MBps=2.52`，9/16 要达 10 MB/s 需约 17.8 MB/s）：统计空口 MPDU/重传/ACK 周转时间线，评估 USB RX/OUT 隔离基准、TX ACK 批量与聚合、减少窗口边界丢帧；主机 CPU 统计约 0.3–0.4 s/1.3 s 而非唯一瓶颈
 - [ ] 评估硬件 RX BA/更高 MPDU 聚合与 Jaguar3 BA CAM 配置，按 9/5/15 时隙分组复测（不要依赖强制 iPhone 占空比）
 - [ ] 隔离基准 USB bulk-IN/OUT 持续带宽与延迟；实测 USB2 HS 端点上限

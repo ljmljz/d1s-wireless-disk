@@ -1,6 +1,6 @@
 # 07 · D1s AirDrop 接收吞吐：从 0.385 到 10 MB/s
 
-> 2026-12-20。方向为 iPhone → RTL8822CU → D1s/Melis → SD 卡 FAT 文件。当前最佳为实验 82（接受 RX ADDBA + A-MSDU、立即 ACK、1 USB RX worker、绕过主机重排、主线程 3 帧批量 TX），同图 `/Upload` 1.30 s ≈ **1.48 MB/s**（9/16 时隙、`open_pct=63%`、`open_MBps=2.52`）；实验 83–89 确认延迟 ACK、lwIP 直收、lwIP 输入路径、镜像 TLV18 和 force-master 均未超过它。当前板卡为实验 90（CRC `1379d887`，回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`），待做同配置复测。实验 88/89 已确认：iPhone 在主传输中自行切换 15/9/5/3 时隙，即使接受 D1s 为 root 也不改变其 9/16 广播。下列 §2–§3 中的措施仍为后续计划，不是已达成的指标。
+> 2026-12-20。方向为 iPhone → RTL8822CU → D1s/Melis → SD 卡 FAT 文件。当前最佳为实验 82（接受 RX ADDBA + A-MSDU、立即 ACK、1 USB RX worker、绕过主机重排、主线程 3 帧批量 TX），同图 `/Upload` 1.30 s ≈ **1.48 MB/s**（9/16 时隙、`open_pct=63%`、`open_MBps=2.52`）；实验 83–90 确认延迟 ACK、lwIP 直收、lwIP 输入路径、镜像 TLV18、force-master 及当前板卡配置在低占空比下均未超过它。实验 90（CRC `1379d887`，回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`）已完成同图复测：本次 iPhone 全程只给 5/16 时隙，3.29 s ≈ 0.58 MB/s（`open_pct=36%`、`open_MBps=1.81`），HTTP 200、对端 `close_notify` 与 SD 正式文件正常。实验 88–90 已确认：iPhone 在主传输中自行切换 15/9/5/3 时隙，即使接受 D1s 为 root 也不改变其广播；9/16 与 5/16 的整段差异主要来自对端占空比。下列 §2–§3 中的措施仍为后续计划，不是已达成的指标。
 
 **先测 SD 持续写和不落盘接收两条独立上限，再决定改哪一层。** 异步 SD 写已把大部分写盘时间藏在收包过程中；实验 69 已把瓶颈定位到无线/TCP 供数（`socket_ms=1320 / 1630 ms`）而非存储、TLS 后处理或 CPU 拷贝。现有结果距离 10 MB/s 仍差约 9 倍，仍需解决低 AWDL 占空比下的空口聚合/供数。
 
@@ -34,9 +34,9 @@
 | 实验 87 `892ed8f8` | 直收 + 立即 ACK（前 500 ms 为 5 时隙） | 2.07 s | 0.93 MB/s | 0.83× |
 | 实验 88 `f6957485` | D1s TLV18 镜像 iPhone 序列；全程 5/16 | 3.22 s | 0.60 MB/s | 0.65× |
 | 实验 89 `54c4fd0a` | `--force-master` 声明 D1s 为 root；iPhone 接受但仍 9/16 | 3.26 s | 0.59 MB/s | 0.98× |
-| 实验 90 `1379d887` | 当前板卡：回退直收/force-master，立即 ACK、1 worker、绕过重排、默认 lwIP 输入 | 待测 | — | — |
+| 实验 90 `1379d887` | 当前板卡：回退直收/force-master，立即 ACK、1 worker、绕过重排、默认 lwIP 输入；全程 5/16 时隙 | 3.29 s | 0.58 MB/s | 0.98× |
 
-相对基线累计约 98×；相对实验 3 约 3.8×，距离 10 MB/s 目标仍差约 **6.8×**。实验 82/83/85–89 均有手机完成反馈，`HTTP 200`、对端 TLS `close_notify` 与 SD 正式文件均已确认；文件字节级校验尚未做。实验 74–90 详情见 [DEBUG.md §5.11](../DEBUG.md)。
+相对基线累计约 98×；相对实验 3 约 3.8×，距离 10 MB/s 目标仍差约 **6.8×**。实验 82/83/85–90 均有 `HTTP 200`、对端 TLS `close_notify` 与 SD 正式文件确认（82/83/85–89 有手机完成反馈，90 的手机完成反馈待确认）；文件字节级校验尚未做。实验 74–90 详情见 [DEBUG.md §5.11](../DEBUG.md)。
 
 ### 拆解实验 2 的 5.15 秒
 
@@ -65,6 +65,7 @@
 - **A-MSDU + 立即 ACK + 主线程批量 TX 是当前最佳**：实验 82 接受 ADDBA + A-MSDU、1 worker、绕过主机重排、主循环最多 3 帧批量 TX，同图 1.30 s ≈ 1.48 MB/s（9/16、`open_MBps=2.52`、`amsdu=589`、`tx_batches=560`、`tx_us=131 ms`）；主机时间约 0.3–0.4 s，仍非唯一瓶颈。实验 84 重开 50 ms 主机重排即退化到 3.82 s；实验 77 固定 4 ms ACK pacing 退化到 0.40 MB/s；单核上的 TX worker 线程/busy-spin 会饿死系统或触发断言，必须保持主线程批量 TX。
 - **延迟 ACK / lwIP 直收均未再提速**：实验 85 延迟 ACK 把 `tx` 降到 815 但仍 1.81 s ≈ 1.06 MB/s，`ackgen_avg_us=3381`；实验 86 开启 `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 把 `poll_us/bridge_us` 降到约 77/59 ms，上传 1.72 s ≈ 1.12 MB/s；实验 87 直收 + 立即 ACK 2.07 s ≈ 0.93 MB/s（首 500 ms 为 5 slot）。均已回退。
 - **占空比由 iPhone 决定，D1s 无法强制提高**：实验 88 `[diag] seqchg` 显示上传时 iPhone 的 TLV4/TLV24 元数据稳定（`flags=0x1800`、`presence=4`、`period=16`、`metric=518`、`depth=0`），只有 TLV18 在 15/9/5/3 槽间切换；镜像 TLV18 无收益（全程 5/16、0.60 MB/s）。实验 89 用 `--force-master` 声明 D1s 为 root，iPhone 确实回显 `root=02:00:00:00:00:01 depth=1 metric=65535`，但上传中仍只广播 9/16，且 `open_MBps=1.11`、总速 0.59 MB/s。iPhone 未连接 AP、接电源且非低电量时也会如此；因此后续只能提高窗内每时隙效率，不能依赖强制调度。
+- **实验 90 同配置复测确认低占空比是主因**：当前板卡 `--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`，本次上传 iPhone 全程 TLV18 固定 5 槽（`slots_min=slots_max=5`、`open_pct=36%`、`sched_pct=32%`），`/Upload` 3.29 s ≈ 0.58 MB/s（`open_MBps=1.81`、`rxdata=858`、`amsdu=577`、`paggr=966`、`maxrun=17`、`tx_batches=606`）；`RXPKT_OVF=0`、USB `rx_ok=700`/`timeouts=0`/`errs=0`/`crc=498`（`crc_data=70`）、`tcpdiag oos=490 dup=86`、`rx_retry=157`、`fwrite_us=265 ms`（15 次）、`close_rename_us=36 ms`，HTTP 200、对端 `close_notify` 与 SD 正式文件均正常。整段速度较实验 82 的 9/16 下降约 2.5 倍，与占空比 5/16 vs 9/16 一致；后续需在窗口内每时隙效率上做 A/B，并争取在 9/15 时隙轮次复测。
 - **诊断开关**：`--no-rxba` / `--no-amsdu` / `--ack-now` / `--rx-workers N` / `--force-master`（仅诊断）已接入 `main.c`；`airdrop_run.cpp` 当前传参 `--diag --ack-now --no-rxreorder --rx-workers 1`；`env_get()` 恒为 NULL，不能用环境变量切换。
 
 ## 2. 10 MB/s 的硬约束
