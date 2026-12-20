@@ -25,6 +25,7 @@
 #include "RadiotapBuilder.h"
 #include "RxPacket.h"
 #include "SelectedChannel.h"
+#include "AmpduMode.h"
 #include "TxMode.h"
 #include "TxReport.h"
 #include "RtlAdapter.h"
@@ -269,6 +270,9 @@ struct rtl8822cu_dev {
     uint64_t txr_reports = 0;
     uint64_t txr_ok = 0;
     uint64_t txr_drop = 0;
+    uint64_t txr_ok_kind[3] = {};
+    uint64_t txr_drop_kind[3] = {};
+    uint8_t txr_tag_kind[256] = {};
     uint64_t txr_retries_sum = 0;
     uint64_t txr_retries_max = 0;
     uint64_t txr_rate_hist[128] = {};
@@ -299,6 +303,16 @@ struct rtl8822cu_dev {
     uint32_t rx_ppdu_run_max = 0;
     uint8_t rx_ppdu_last = 0;
     bool rx_ppdu_have = false;
+    uint64_t rx_data_ppdu_hist[8] = {};
+    uint32_t rx_data_ppdu_run = 0;
+    uint64_t rx_signal_count = 0;
+    uint64_t rx_rssi_sum = 0;
+    uint32_t rx_rssi_min = 0;
+    uint32_t rx_rssi_max = 0;
+    uint64_t rx_snr_count = 0;
+    int64_t rx_snr_sum = 0;
+    int32_t rx_snr_min = 0;
+    int32_t rx_snr_max = 0;
     uint64_t rx_data_frames = 0;
     uint64_t rx_data_bytes = 0;
     uint64_t rx_gap_hist[8] = {};
@@ -364,17 +378,33 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
     if (len > kRxMaxFrame)
         return;
 
+    const uint8_t *data = packet.Data.data();
+    bool is_data = (data[0] & 0x0c) == 0x08;
+    if (is_data && dev->rx_data_filter_set &&
+        memcmp(data + 4, dev->rx_data_filter, 6) != 0)
+        is_data = false;
+
     std::lock_guard<std::mutex> lk(dev->rx_mu);
     dev->rx_frames_total++;
     if (packet.RxAtrib.paggr)
         dev->rx_paggr_total++;
-    if (!dev->rx_ppdu_have || packet.RxAtrib.ppdu_cnt != dev->rx_ppdu_last) {
+    const bool new_ppdu =
+        !dev->rx_ppdu_have || packet.RxAtrib.ppdu_cnt != dev->rx_ppdu_last;
+    if (new_ppdu) {
         dev->rx_ppdu_total++;
         dev->rx_ppdu_run = 1;
         dev->rx_ppdu_last = packet.RxAtrib.ppdu_cnt;
         dev->rx_ppdu_have = true;
+        if (dev->rx_data_ppdu_run > 0) {
+            unsigned b = dev->rx_data_ppdu_run > 8
+                             ? 7 : (dev->rx_data_ppdu_run - 1);
+            dev->rx_data_ppdu_hist[b]++;
+        }
+        dev->rx_data_ppdu_run = is_data ? 1 : 0;
     } else {
         dev->rx_ppdu_run++;
+        if (is_data)
+            dev->rx_data_ppdu_run++;
     }
     if (dev->rx_ppdu_run > dev->rx_ppdu_run_max)
         dev->rx_ppdu_run_max = dev->rx_ppdu_run;
@@ -392,12 +422,27 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
         dev->rx_tsf_regress++;
     dev->rx_last_any_tsfl = slot.tsfl;
     dev->rx_have_any_tsfl = true;
-    const uint8_t *data = packet.Data.data();
-    bool is_data = (data[0] & 0x0c) == 0x08;
-    if (is_data && dev->rx_data_filter_set &&
-        memcmp(data + 4, dev->rx_data_filter, 6) != 0)
-        is_data = false;
     if (is_data) {
+        if (!crc_err && packet.RxAtrib.physt) {
+            uint32_t r = packet.RxAtrib.rssi[0];
+            if (r > 0) {
+                dev->rx_signal_count++;
+                dev->rx_rssi_sum += r;
+                if (!dev->rx_rssi_min || r < dev->rx_rssi_min)
+                    dev->rx_rssi_min = r;
+                if (r > dev->rx_rssi_max)
+                    dev->rx_rssi_max = r;
+            }
+            int32_t s = packet.RxAtrib.snr[0];
+            if (s != 0) {
+                dev->rx_snr_count++;
+                dev->rx_snr_sum += s;
+                if (dev->rx_snr_count == 1 || s < dev->rx_snr_min)
+                    dev->rx_snr_min = s;
+                if (dev->rx_snr_count == 1 || s > dev->rx_snr_max)
+                    dev->rx_snr_max = s;
+            }
+        }
         dev->rx_data_frames++;
         dev->rx_data_bytes += len;
         if (dev->rx_last_data_us && slot.enq_us >= dev->rx_last_data_us) {
@@ -570,6 +615,7 @@ rtw_err_t raw_tx_frame(void *priv, const void *frame, uint32_t len,
         if (tag) {
             std::lock_guard<std::mutex> lk(dev->txr_mu);
             dev->txr_submit_us[*tag] = submit_us;
+            dev->txr_tag_kind[*tag] = 1; /* single/management frame */
         }
         if (!dev->radio->send_packet(packet.data(), packet.size()))
             return RTW_EIO;
@@ -649,9 +695,11 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     int retry_limit = cfg->retry_limit > 0 ? cfg->retry_limit : 7;
 
     Logger_t logger = make_logger(cfg->log_level);
-    int tx_report = 0;
+    int tx_report = cfg->tx_report > 0 ? cfg->tx_report : 0;
+    if (tx_report > 32)
+        tx_report = 32;
     const char *repenv = getenv("AIRDROP_TX_REPORT");
-    if (repenv)
+    if (!tx_report && repenv)
         tx_report = atoi(repenv);
     /* Diagnostics consume reports through the sink below; keep the JSON
      * event stream off the serial console. */
@@ -668,6 +716,8 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     const char *nssenv = getenv("AIRDROP_TX_NSS");
     if (nssenv && atoi(nssenv) >= 1 && atoi(nssenv) <= 2)
         dev->data_nss = (uint8_t)atoi(nssenv);
+    if (cfg->data_rate_set && cfg->data_mcs <= 9)
+        dev->data_mcs = cfg->data_mcs;
     const char *mcsenv = getenv("AIRDROP_TX_MCS");
     if (mcsenv && atoi(mcsenv) >= 0 && atoi(mcsenv) <= 9)
         dev->data_mcs = (uint8_t)atoi(mcsenv);
@@ -677,12 +727,16 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     set_data_rate_for(dev, channel, width_mhz);
 
     devourer::DeviceConfig dcfg;
-    dev->keep_corrupted = getenv("AIRDROP_RX_KEEP_CORRUPTED") != nullptr;
+    dev->keep_corrupted = cfg->rx_keep_corrupted ||
+        getenv("AIRDROP_RX_KEEP_CORRUPTED") != nullptr;
     dcfg.rx.enable_with_tx = cfg->enable_rx;
-    /* Let FCS/ICV-failed frames reach the host so enqueue_rx can count and
-     * drop them; without the RCR ACRC32/AICV bits the WMAC silently discards
-     * them and diagnostic counters always read zero. */
-    dcfg.rx.keep_corrupted = true;
+    /* Only accept FCS/ICV-failed frames into the host when the caller asks
+     * for it (diagnostics or MAC loopback, whose own frames carry corrupted
+     * flags).  In normal RX, leaving RCR ACRC32/AICV set makes the WMAC accept
+     * (and ACK) bad-FCS MPDUs and then the host drops them, producing
+     * permanent 802.11 sequence holes that TCP can only repair end-to-end.
+     * Keeping RCR strict lets the sender retransmit at the MAC layer. */
+    dcfg.rx.keep_corrupted = dev->keep_corrupted;
     if (cfg->rx_agg_size >= 1 && cfg->rx_agg_size <= 5)
         dcfg.rx.rxagg_size = cfg->rx_agg_size;
     if (cfg->rx_agg_timeout >= 1 && cfg->rx_agg_timeout <= 0x20)
@@ -690,8 +744,6 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     dcfg.tx.retry_limit = retry_limit;
     dcfg.tx.timeout_ms = 50;
     dcfg.tx.usb_agg_max = 4;
-    dcfg.tx.ep = 0x05;
-    dcfg.debug.tx_qsel = 0x12;
     dcfg.tx.report = tx_report;
     int rx_urbs = (cfg->rx_urbs >= 1 && cfg->rx_urbs <= 64) ? cfg->rx_urbs : 16;
     const char *urbenv = getenv("AIRDROP_RX_URBS");
@@ -703,6 +755,13 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
         printf("[wifi] create transport\n");
         auto transport = std::make_shared<devourer::MelisTransport>(logger, cfg->rx_notify);
         dev->transport = transport;
+        {
+            const devourer::UsbLinkInfo ui = transport->usb_info();
+            printf("[wifi] TX bulk-OUT eps=%u:", (unsigned)ui.bulk_out_eps.size());
+            for (uint8_t ep : ui.bulk_out_eps)
+                printf(" 0x%02x", ep);
+            printf(" (queue-routed)\n");
+        }
         printf("[wifi] create adapter\n");
         RtlAdapter adapter(transport, logger, dcfg);
         printf("[wifi] create radio\n");
@@ -719,11 +778,14 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
                 return;
             std::lock_guard<std::mutex> lk(dev->txr_mu);
             dev->txr_reports++;
+            uint8_t kind = dev->txr_tag_kind[r.sw_define] & 3u;
             if (r.state == 0) {
                 dev->txr_ok++;
+                dev->txr_ok_kind[kind]++;
                 dev->txr_ok_rate_hist[r.final_rate & 0x7f]++;
             } else {
                 dev->txr_drop++;
+                dev->txr_drop_kind[kind]++;
                 dev->txr_drop_rate_hist[r.final_rate & 0x7f]++;
             }
             dev->txr_retries_sum += r.data_retries;
@@ -936,6 +998,15 @@ extern "C" int rtl8822cu_dev_tx_frames(struct rtl8822cu_dev *dev,
             return 0;
         for (auto &pkt : packets)
             views.push_back(TxPacketView{ pkt.data(), pkt.size() });
+        if (auto base_tag = dev->radio->NextTxReportTag()) {
+            uint64_t submit_us = host_monotonic_us();
+            std::lock_guard<std::mutex> lk(dev->txr_mu);
+            for (size_t i = 0; i < packets.size(); i++) {
+                uint8_t tag = static_cast<uint8_t>((*base_tag + i) & 0xffu);
+                dev->txr_submit_us[tag] = submit_us;
+                dev->txr_tag_kind[tag] = 2; /* bridge TX batch (TCP ACK) */
+            }
+        }
         size_t sent = dev->radio->send_packets(views.data(), views.size());
         return static_cast<int>(sent);
     } catch (...) {
@@ -952,6 +1023,10 @@ extern "C" int rtl8822cu_dev_tx_report_stats(
     out->reports = dev->txr_reports;
     out->ok = dev->txr_ok;
     out->drop = dev->txr_drop;
+    out->ok_bridge = dev->txr_ok_kind[2];
+    out->drop_bridge = dev->txr_drop_kind[2];
+    out->ok_single = dev->txr_ok_kind[1];
+    out->drop_single = dev->txr_drop_kind[1];
     out->retries_sum = dev->txr_retries_sum;
     out->retries_max = dev->txr_retries_max;
     std::memcpy(out->final_rate_hist, dev->txr_rate_hist,
@@ -1018,6 +1093,16 @@ extern "C" int rtl8822cu_dev_rx_timing_stats(
     out->crc_self = dev->rx_crc_self;
     out->crc_long = dev->rx_crc_long;
     out->tsf_regress = dev->rx_tsf_regress;
+    for (int i = 0; i < 8; i++)
+        out->data_ppdu_hist[i] = dev->rx_data_ppdu_hist[i];
+    out->signal_count = dev->rx_signal_count;
+    out->rssi_sum = dev->rx_rssi_sum;
+    out->snr_count = dev->rx_snr_count;
+    out->snr_sum = dev->rx_snr_sum;
+    out->rssi_min = dev->rx_rssi_min;
+    out->rssi_max = dev->rx_rssi_max;
+    out->snr_min = dev->rx_snr_min;
+    out->snr_max = dev->rx_snr_max;
     if (dev->transport)
         dev->transport->rx_usb_stats(&out->usb_rx_ok, &out->usb_rx_bytes,
                                      &out->usb_rx_max_len, &out->usb_rx_timeouts,
@@ -1105,6 +1190,28 @@ extern "C" int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev,
             return -1;
         *out = v;
         return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+extern "C" int rtl8822cu_dev_set_ampdu_mode(struct rtl8822cu_dev *dev,
+                                            bool enabled, uint8_t max_num,
+                                            bool no_ack) {
+    if (!dev || !dev->radio)
+        return -1;
+    devourer::AmpduMode m;
+    m.enabled = enabled;
+    m.tid = 0;
+    if (max_num == 0 || max_num > 0x1f)
+        max_num = 16;
+    m.max_num = max_num;
+    m.density = 7;
+    m.no_ack = no_ack;
+    m.max_time = 0x20;
+    m.clear_burst_mode = true;
+    try {
+        return dev->radio->SetAmpduMode(m) ? 0 : -1;
     } catch (...) {
         return -1;
     }

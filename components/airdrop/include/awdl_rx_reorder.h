@@ -32,8 +32,17 @@ struct awdl_rx_reorder_stats {
     uint64_t buffered;
     uint64_t duplicates;
     uint64_t timeouts;
+    uint64_t missing;      /* total sequence numbers skipped on timeout */
+    uint64_t late;
     uint64_t resyncs;
+    uint32_t max_gap;      /* largest single timeout gap */
+    uint32_t gap_hist[7];  /* timeout gap sizes: 1,2,3,4,5-8,9-16,>16 */
     uint32_t max_depth;
+    uint64_t tid_recv[8];
+    uint64_t tid_timeouts[8];
+    uint8_t session_count;
+    uint8_t session_peer[AWDL_RX_REORDER_TIDS][6];
+    uint8_t session_tid[AWDL_RX_REORDER_TIDS];
 };
 
 void awdl_rx_reorder_reset(void);

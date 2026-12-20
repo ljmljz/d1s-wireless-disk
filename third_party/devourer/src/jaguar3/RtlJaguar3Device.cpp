@@ -4,6 +4,7 @@
 #include "InitTimer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits> /* INT_MIN — "no radiotap DBM_TX_POWER" sentinel */
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,27 @@ static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE = 0x4b;
  * kept so the SDR-validated CU behaviour is unchanged after the demo stopped
  * setting a default. */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE_8822C = 0x28;
+
+/* RX aggregate-descriptor walk diagnostics (exposed to the Melis bridge). */
+static std::atomic<uint64_t> g_j3_rx_parse_bad{0};
+static std::atomic<uint64_t> g_j3_rx_parse_zero{0};
+static std::atomic<uint64_t> g_j3_rx_parse_bad_bytes{0};
+static std::atomic<uint32_t> g_j3_rx_parse_last_off{0};
+static std::atomic<uint32_t> g_j3_rx_parse_last_n{0};
+static std::atomic<uint32_t> g_j3_rx_parse_last_rem{0};
+static std::atomic<uint32_t> g_j3_rx_parse_last_dw0{0};
+extern "C" void devourer_j3_rx_parse_stats(uint64_t *bad, uint64_t *zero,
+                                           uint64_t *bad_bytes,
+                                           uint32_t *last_off, uint32_t *last_n,
+                                           uint32_t *last_rem, uint32_t *last_dw0) {
+  if (bad) *bad = g_j3_rx_parse_bad.load(std::memory_order_relaxed);
+  if (zero) *zero = g_j3_rx_parse_zero.load(std::memory_order_relaxed);
+  if (bad_bytes) *bad_bytes = g_j3_rx_parse_bad_bytes.load(std::memory_order_relaxed);
+  if (last_off) *last_off = g_j3_rx_parse_last_off.load(std::memory_order_relaxed);
+  if (last_n) *last_n = g_j3_rx_parse_last_n.load(std::memory_order_relaxed);
+  if (last_rem) *last_rem = g_j3_rx_parse_last_rem.load(std::memory_order_relaxed);
+  if (last_dw0) *last_dw0 = g_j3_rx_parse_last_dw0.load(std::memory_order_relaxed);
+}
 
 RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
                                    jaguar3::ChipVariant variant,
@@ -351,10 +373,25 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
       jaguar3::Rx8822cFrame f{};
       if (!jaguar3::parse_rx_8822c(data + off, static_cast<size_t>(n) - off,
                                    f)) {
+        const size_t rem = static_cast<size_t>(n) - off;
+        const bool zero_pad = devourer::rx_parse_remainder_is_zero_padding(
+            data + off, rem);
+        if (zero_pad) {
+          g_j3_rx_parse_zero.fetch_add(1, std::memory_order_relaxed);
+        } else {
+          g_j3_rx_parse_bad.fetch_add(1, std::memory_order_relaxed);
+          g_j3_rx_parse_bad_bytes.fetch_add(rem, std::memory_order_relaxed);
+          g_j3_rx_parse_last_off.store(off, std::memory_order_relaxed);
+          g_j3_rx_parse_last_n.store(static_cast<uint32_t>(n), std::memory_order_relaxed);
+          g_j3_rx_parse_last_rem.store(static_cast<uint32_t>(rem), std::memory_order_relaxed);
+          uint32_t w = 0;
+          if (rem >= 4)
+            std::memcpy(&w, data + off, 4);
+          g_j3_rx_parse_last_dw0.store(w, std::memory_order_relaxed);
+        }
         devourer::emit_rx_parse_abort(_logger->events(), data + off,
-                                      static_cast<size_t>(n) - off, off, n,
-                                      f.frame_len, f.drvinfo_size, f.shift,
-                                      parse_aborts);
+                                      rem, off, n, f.frame_len,
+                                      f.drvinfo_size, f.shift, parse_aborts);
         break;
       }
       if (_packetProcessor) {

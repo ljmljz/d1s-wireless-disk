@@ -32,6 +32,7 @@ struct tx_slot {
     uint16_t len;
     bool tcp_ack;
     uint32_t ack_hash;
+    uint32_t tcp_ack_num;
     uint8_t data[AWDL_TXQ_FRAME];
 };
 
@@ -56,6 +57,9 @@ struct awdl_bridge {
     bool synack_seen;
     uint8_t synack_ws;
     uint16_t synack_wnd;
+    bool synack_sack;
+    uint64_t sack_ack_segs;
+    uint64_t sack_blocks;
     uint64_t max_wait_us;
     uint64_t tx_sent_total;
     uint64_t tx_sent_cum;
@@ -76,6 +80,10 @@ struct awdl_bridge {
     uint64_t ack2rx_sum_us;
     uint64_t ack2rx_max_us;
     uint64_t ack2rx_count;
+    uint8_t last_ack_eth[160];
+    uint16_t last_ack_eth_len;
+    uint8_t ack_replay_count;
+    uint64_t last_ack_eth_us;
     int ifindex;
     struct awdl_bridge_rx_stats rx_stats;
     uint16_t seen_seq[64];
@@ -83,7 +91,14 @@ struct awdl_bridge {
     uint32_t seen_seq_pos;
     uint16_t last_seq[16];
     uint8_t last_seq_valid[16];
+    unsigned seq_diag_printed;
 };
+
+void awdl_bridge_reset_seq_diag(struct awdl_bridge *b)
+{
+    if (b)
+        b->seq_diag_printed = 0;
+}
 
 static void set_err(char *err, size_t cap, const char *msg)
 {
@@ -244,11 +259,18 @@ int awdl_bridge_decode_data(const uint8_t *frame, uint32_t len,
                                eth, eth_cap);
 }
 
+static uint32_t rd32be(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
 /* Pure TCP ACK (no payload, ACK flag only) on IPv6. A newer cumulative ACK
- * for the same flow supersedes an older queued one, so coalesce them while
- * the AWDL peer window is closed instead of overflowing the TX queue. */
+ * for the same flow supersedes an older queued one, so coalesce them even
+ * when the queue has room: this cuts the half-duplex TX ACK rate (and thus
+ * collisions with incoming A-MPDUs) while preserving duplicate ACKs. */
 static bool awdl_is_pure_tcp_ack(const uint8_t *eth, uint16_t len,
-                                 uint32_t *hash)
+                                 uint32_t *hash, uint32_t *ack_num)
 {
     if (!eth || len < 14 + 40 + 20 || len > 160)
         return false;
@@ -277,6 +299,8 @@ static bool awdl_is_pure_tcp_ack(const uint8_t *eth, uint16_t len,
     }
     if (hash)
         *hash = h;
+    if (ack_num)
+        *ack_num = rd32be(tcp + 8);
     return true;
 }
 
@@ -285,6 +309,8 @@ struct awdl_tcp_info {
     uint16_t wnd;
     uint8_t ws;
     bool has_ws;
+    bool sack_perm;
+    uint8_t sack_blocks;
 };
 
 static bool awdl_tcp_info_parse(const uint8_t *eth, uint16_t len,
@@ -323,6 +349,10 @@ static bool awdl_tcp_info_parse(const uint8_t *eth, uint16_t len,
         if (kind == 3 && olen == 3) {
             ti->ws = tcp[i + 2];
             ti->has_ws = true;
+        } else if (kind == 4 && olen == 2) {
+            ti->sack_perm = true;
+        } else if (kind == 5 && olen >= 10 && ((olen - 2) % 8) == 0) {
+            ti->sack_blocks = (uint8_t)((olen - 2) / 8);
         }
         i += olen;
     }
@@ -336,14 +366,15 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
         return ERR_VAL;
     uint8_t small[160];
     bool small_copy = p->tot_len <= sizeof(small);
-    uint32_t ack_hash = 0;
+    uint32_t ack_hash = 0, ack_num = 0;
     bool tcp_ack = false;
     struct awdl_tcp_info ti;
     bool have_tcp = false;
     if (small_copy) {
         pbuf_copy_partial(p, small, p->tot_len, 0);
         have_tcp = awdl_tcp_info_parse(small, p->tot_len, &ti);
-        tcp_ack = awdl_is_pure_tcp_ack(small, p->tot_len, &ack_hash);
+        tcp_ack = awdl_is_pure_tcp_ack(small, p->tot_len, &ack_hash,
+                                       &ack_num);
     }
     if (b->lock)
         rt_mutex_take(b->lock, RT_WAITING_FOREVER);
@@ -353,6 +384,7 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
             b->synack_seen = true;
             b->synack_ws = ti.has_ws ? ti.ws : 0xff;
             b->synack_wnd = ti.wnd;
+            b->synack_sack = ti.sack_perm;
         }
         if (tcp_ack) {
             if (!b->tcp_ack_wnd_count || ti.wnd < b->tcp_ack_wnd_min)
@@ -361,6 +393,10 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
                 b->tcp_ack_wnd_max = ti.wnd;
             b->tcp_ack_wnd_last = ti.wnd;
             b->tcp_ack_wnd_count++;
+            if (ti.sack_blocks) {
+                b->sack_ack_segs++;
+                b->sack_blocks += ti.sack_blocks;
+            }
         }
     }
     if (small_copy) {
@@ -371,16 +407,17 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
         if (d > b->ackgen_max_us)
             b->ackgen_max_us = d;
     }
-    /* Keep normal ACK bursts intact while the queue has room; only fold a
-     * newer cumulative ACK onto the oldest pending one under backpressure
-     * (e.g. a closed AWDL peer window) so the newest ACK stays at the head. */
+    /* Fold a newer cumulative ACK for the same flow onto an already queued
+     * pure ACK.  Only merge strictly advancing ACK numbers so duplicate ACKs
+     * (needed for fast retransmit) stay distinct. */
     if (tcp_ack && b->tx_count >= 32) {
         for (int i = 0; i < b->tx_count; i++) {
             int idx = (b->tx_head + i) % AWDL_TXQ_SIZE;
-            if (b->txq[idx].tcp_ack && b->txq[idx].ack_hash == ack_hash) {
+            if (b->txq[idx].tcp_ack && b->txq[idx].ack_hash == ack_hash &&
+                (int32_t)(ack_num - b->txq[idx].tcp_ack_num) > 0) {
                 b->txq[idx].len = p->tot_len;
-                b->txq[idx].queued_us = now_us;
                 memcpy(b->txq[idx].data, small, p->tot_len);
+                b->txq[idx].tcp_ack_num = ack_num;
                 b->coalesced++;
                 if (b->lock)
                     rt_mutex_release(b->lock);
@@ -417,6 +454,7 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     b->txq[idx].queued_us = now_us;
     b->txq[idx].tcp_ack = tcp_ack;
     b->txq[idx].ack_hash = ack_hash;
+    b->txq[idx].tcp_ack_num = tcp_ack ? ack_num : 0;
     if (small_copy)
         memcpy(b->txq[idx].data, small, p->tot_len);
     else
@@ -612,9 +650,10 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
     if (len < hdr + 16)
         return 0;
     qosc = rd16le(&frame[24]);
-    if (frame[1] & 0x08)
-        b->rx_stats.rx_retry++;
-    {
+    if (memcmp(frame + 4, b->self_mac, 6) == 0 &&
+        (frame[1] & 0x03u) == 0) {
+        if (frame[1] & 0x08)
+            b->rx_stats.rx_retry++;
         uint16_t seqno = (uint16_t)(rd16le(&frame[22]) >> 4);
         uint8_t tid = qos ? (uint8_t)(frame[24] & 0x0fu) : 0;
         uint16_t key = (uint16_t)((seqno << 4) | tid);
@@ -630,15 +669,38 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
         b->seen_seq[b->seen_seq_pos] = key;
         b->seen_seq_valid[b->seen_seq_pos] = 1;
         b->seen_seq_pos = (b->seen_seq_pos + 1) & 63u;
-        if (!(frame[1] & 0x08) && tid < 16) {
+        if (tid < 16) {
             if (b->last_seq_valid[tid]) {
                 uint16_t d = (uint16_t)((seqno - b->last_seq[tid]) & 0x0fffu);
                 if (d > 0 && d < 2048) {
-                    if (d > 1)
+                    if (d > 1) {
                         b->rx_stats.rx_seq_gap += (uint64_t)(d - 1);
+                        if (b->seq_diag_printed < 80) {
+                            b->seq_diag_printed++;
+                            fprintf(stderr,
+                                    "[seqdiag] gap seq=%u last=%u d=%u tid=%u "
+                                    "qos=%d retry=%d fc=%02x%02x len=%u\n",
+                                    (unsigned)seqno,
+                                    (unsigned)b->last_seq[tid], (unsigned)d,
+                                    (unsigned)tid, qos ? 1 : 0,
+                                    (frame[1] & 0x08) ? 1 : 0,
+                                    frame[0], frame[1], (unsigned)len);
+                        }
+                    }
                     b->last_seq[tid] = seqno;
                 } else {
                     b->rx_stats.rx_seq_ooo++;
+                    if (b->seq_diag_printed < 80) {
+                        b->seq_diag_printed++;
+                        fprintf(stderr,
+                                "[seqdiag] ooo seq=%u last=%u d=%u tid=%u "
+                                "qos=%d retry=%d fc=%02x%02x len=%u\n",
+                                (unsigned)seqno,
+                                (unsigned)b->last_seq[tid], (unsigned)d,
+                                (unsigned)tid, qos ? 1 : 0,
+                                (frame[1] & 0x08) ? 1 : 0,
+                                frame[0], frame[1], (unsigned)len);
+                    }
                 }
             } else {
                 b->last_seq_valid[tid] = 1;
@@ -765,8 +827,15 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             break;
         if (len <= 160)
             b->last_ack_tx_us = (uint64_t)ktime_get() / 1000;
-        if (is_tcp_ack)
+        if (is_tcp_ack) {
             b->last_pure_ack_tx_us = now_us;
+            if (len <= sizeof(b->last_ack_eth)) {
+                memcpy(b->last_ack_eth, eth, len);
+                b->last_ack_eth_len = len;
+                b->ack_replay_count = 0;
+                b->last_ack_eth_us = now_us;
+            }
+        }
         b->tx_sent_total++;
         b->tx_sent_cum++;
         sent++;
@@ -779,6 +848,39 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             b->tx_notify();
     }
     return sent;
+}
+
+void awdl_bridge_replay_ack(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
+                            void *ctx)
+{
+    if (!b || !tx || b->last_ack_eth_len < 14)
+        return;
+    uint64_t now_us = (uint64_t)ktime_get() / 1000;
+    if (b->ack_replay_count >= 3 ||
+        now_us < b->last_ack_eth_us ||
+        now_us - b->last_ack_eth_us < 20000 ||
+        now_us - b->last_ack_eth_us > 1500000)
+        return;
+    if (b->lock)
+        rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+    if (b->tx_count > 0) {
+        if (b->lock)
+            rt_mutex_release(b->lock);
+        return;
+    }
+    uint16_t len = b->last_ack_eth_len;
+    uint8_t eth[160];
+    memcpy(eth, b->last_ack_eth, len);
+    b->ack_replay_count++;
+    b->last_ack_eth_us = now_us;
+    if (b->lock)
+        rt_mutex_release(b->lock);
+    uint8_t frame[192];
+    uint16_t seq = (uint16_t)(b->awdl_seq++ & 0x0fff);
+    size_t flen = awdl_bridge_encode_data(eth, len, b->self_mac, b->bssid,
+                                          seq, frame, sizeof(frame));
+    if (flen)
+        (void)tx(frame, (uint32_t)flen, ctx);
 }
 
 void awdl_bridge_set_ack_interval_us(struct awdl_bridge *b, uint32_t interval_us)
@@ -818,6 +920,9 @@ void awdl_bridge_report_tx(struct awdl_bridge *b)
     bool syn_seen = b->synack_seen;
     uint8_t syn_ws = b->synack_ws;
     uint16_t syn_wnd = b->synack_wnd;
+    bool syn_sack = b->synack_sack;
+    uint64_t sack_segs = b->sack_ack_segs;
+    uint64_t sack_blocks = b->sack_blocks;
     uint32_t wnd_cnt = b->tcp_ack_wnd_count;
     uint16_t wnd_min = b->tcp_ack_wnd_min;
     uint16_t wnd_max = b->tcp_ack_wnd_max;
@@ -867,11 +972,15 @@ void awdl_bridge_report_tx(struct awdl_bridge *b)
                 (unsigned long long)a2rmax);
     if (syn_seen || wnd_cnt)
         fprintf(stderr,
-                "[awdl] tcp syn_seen=%d ws=%u syn_wnd=%u "
-                "ack_wnd_cnt=%u min=%u max=%u last=%u\n",
+                "[awdl] tcp syn_seen=%d ws=%u syn_wnd=%u sack_perm=%d "
+                "ack_wnd_cnt=%u min=%u max=%u last=%u sack_acks=%llu "
+                "sack_blocks=%llu\n",
                 syn_seen ? 1 : 0, (unsigned)syn_ws, (unsigned)syn_wnd,
+                syn_sack ? 1 : 0,
                 (unsigned)wnd_cnt, (unsigned)wnd_min, (unsigned)wnd_max,
-                (unsigned)wnd_last);
+                (unsigned)wnd_last,
+                (unsigned long long)sack_segs,
+                (unsigned long long)sack_blocks);
 }
 
 int awdl_bridge_add_neighbor(struct awdl_bridge *b, const uint8_t peer_mac[6])

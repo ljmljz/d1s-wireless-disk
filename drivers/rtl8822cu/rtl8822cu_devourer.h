@@ -23,6 +23,10 @@ struct rtl8822cu_dev_config {
     int rx_urbs;                /* concurrent bulk-IN workers (0/1..64, default 16) */
     int rx_agg_size;            /* USB RX-DMA agg size 1..5 (0=default 3) */
     int rx_agg_timeout;         /* USB RX-DMA agg timeout 1..32 (0=default 32) */
+    int tx_report;              /* TX CCX report sampling divisor (0=off) */
+    bool rx_keep_corrupted;     /* accept CRC/ICV-marked RX (MAC loopback test) */
+    bool data_rate_set;         /* override unicast-data TX MCS below */
+    uint8_t data_mcs;           /* 0..9 (VHT1SS, 80 MHz on 5 GHz) */
     int log_level;              /* 0 trace .. 5 silent; -1 = default Warn */
     const char *lock_dir;       /* exclusive adapter lock directory, NULL=/tmp */
     void (*rx_notify)(void);    /* optional wake after parsing a USB batch */
@@ -79,6 +83,10 @@ struct rtl8822cu_dev_tx_report_stats {
     uint64_t reports;
     uint64_t ok;
     uint64_t drop;
+    uint64_t ok_bridge;
+    uint64_t drop_bridge;
+    uint64_t ok_single;
+    uint64_t drop_single;
     uint64_t retries_sum;
     uint64_t retries_max;
     uint64_t final_rate_hist[128];
@@ -122,6 +130,17 @@ struct rtl8822cu_dev_rx_timing {
     uint64_t crc_self;
     uint64_t crc_long;
     uint64_t tsf_regress;
+    /* Data-PPDU aggregation histogram: index 0 = 1 MPDU, .. 7 = 8+ MPDUs. */
+    uint64_t data_ppdu_hist[8];
+    /* Raw RX PHY-status averages (rssi[0]>0 / valid type1 snr samples). */
+    uint64_t signal_count;
+    uint64_t rssi_sum;
+    uint64_t snr_count;
+    int64_t snr_sum;
+    uint32_t rssi_min;
+    uint32_t rssi_max;
+    int32_t snr_min;
+    int32_t snr_max;
 };
 int rtl8822cu_dev_rx_timing_stats(struct rtl8822cu_dev *dev,
                                   struct rtl8822cu_dev_rx_timing *out);
@@ -134,6 +153,8 @@ int rtl8822cu_dev_set_cca(struct rtl8822cu_dev *dev, bool primary_disabled,
 int rtl8822cu_dev_set_tx_power_offset(struct rtl8822cu_dev *dev, int qdb);
 int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
                                     const uint8_t mac[6]);
+int rtl8822cu_dev_set_ampdu_mode(struct rtl8822cu_dev *dev, bool enabled,
+                                 uint8_t max_num, bool no_ack);
 int rtl8822cu_dev_set_mac_loopback(struct rtl8822cu_dev *dev, bool enable);
 int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev, uint16_t reg,
                              uint32_t *out);

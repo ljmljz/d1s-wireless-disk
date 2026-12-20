@@ -340,7 +340,8 @@ static const struct awdl_sched_peer *best_peer(uint32_t now)
 }
 
 static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
-                        uint32_t now)
+                        uint32_t now, uint32_t start_guard_us,
+                        uint32_t end_guard_us)
 {
     if (!peer_current(p, now) || !p->period || !ch)
         return false;
@@ -350,9 +351,10 @@ static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
     unsigned into = elapsed % duration;
     if (p->channels[slot] != ch)
         return false;
-    if (into < 3000u && p->channels[(slot + 15u) & 15u] != ch)
+    if (into < start_guard_us && p->channels[(slot + 15u) & 15u] != ch)
         return false;
-    if (duration - into < 4000u && p->channels[(slot + 1u) & 15u] != ch)
+    if (duration - into < end_guard_us &&
+        p->channels[(slot + 1u) & 15u] != ch)
         return false;
     return true;
 }
@@ -388,7 +390,16 @@ bool awdl_sched_window_open(uint32_t now_us)
     const struct awdl_sched_peer *p = best_peer(now_us);
     if (!p)
         return false;
-    return peer_window(p, g.channel, now_us);
+    return peer_window(p, g.channel, now_us, 3000u, 4000u);
+}
+
+bool awdl_sched_tx_window_open(uint32_t now_us)
+{
+    const struct awdl_sched_peer *p = best_peer(now_us);
+    if (!p)
+        return false;
+    /* Match the RX schedule guards used by the proven strict-window baseline. */
+    return peer_window(p, g.channel, now_us, 3000u, 4000u);
 }
 
 int awdl_sched_rx_slot(uint32_t now_us)

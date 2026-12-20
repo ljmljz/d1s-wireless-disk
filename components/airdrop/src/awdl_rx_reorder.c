@@ -20,6 +20,9 @@ struct reorder_session {
     uint64_t oldest_us;
     uint64_t last_used_us;
     struct reorder_slot slots[AWDL_RX_REORDER_WINDOW];
+    uint16_t recent_seq[AWDL_RX_REORDER_WINDOW];
+    uint8_t recent_valid[AWDL_RX_REORDER_WINDOW];
+    uint8_t recent_pos;
 };
 
 static struct {
@@ -69,6 +72,22 @@ static struct reorder_session *session_alloc(const uint8_t peer[6], uint8_t tid)
     return NULL;
 }
 
+static void remember_delivered(struct reorder_session *s, uint16_t seq)
+{
+    s->recent_seq[s->recent_pos & (AWDL_RX_REORDER_WINDOW - 1)] = seq;
+    s->recent_valid[s->recent_pos & (AWDL_RX_REORDER_WINDOW - 1)] = 1;
+    s->recent_pos++;
+}
+
+static bool was_delivered(const struct reorder_session *s, uint16_t seq)
+{
+    for (unsigned i = 0; i < AWDL_RX_REORDER_WINDOW; i++) {
+        if (s->recent_valid[i] && s->recent_seq[i] == seq)
+            return true;
+    }
+    return false;
+}
+
 static void emit_frame(const uint8_t *frame, uint32_t len,
                        const struct awdl_rx_meta *meta,
                        awdl_rx_reorder_emit_fn emit, void *ctx)
@@ -79,6 +98,15 @@ static void emit_frame(const uint8_t *frame, uint32_t len,
     emit(frame, len, meta, ctx);
 }
 
+static void emit_seq(struct reorder_session *s, const uint8_t *frame,
+                     uint32_t len, const struct awdl_rx_meta *meta,
+                     awdl_rx_reorder_emit_fn emit, void *ctx)
+{
+    if (len >= 24)
+        remember_delivered(s, (uint16_t)((seq16(frame + 22) >> 4) & 0x0fff));
+    emit_frame(frame, len, meta, emit, ctx);
+}
+
 static void drain_in_order(struct reorder_session *s, uint64_t now_us,
                            awdl_rx_reorder_emit_fn emit, void *ctx)
 {
@@ -87,7 +115,7 @@ static void drain_in_order(struct reorder_session *s, uint64_t now_us,
             &s->slots[s->head & (AWDL_RX_REORDER_WINDOW - 1)];
         if (!slot->present || slot->seq != s->head)
             break;
-        emit_frame(slot->data, slot->len, &slot->meta, emit, ctx);
+        emit_seq(s, slot->data, slot->len, &slot->meta, emit, ctx);
         slot->present = false;
         s->buffered--;
         s->head = (uint16_t)((s->head + 1u) & 0x0fffu);
@@ -102,7 +130,7 @@ static void advance_to(struct reorder_session *s, uint16_t new_head,
         struct reorder_slot *slot =
             &s->slots[s->head & (AWDL_RX_REORDER_WINDOW - 1)];
         if (slot->present && slot->seq == s->head) {
-            emit_frame(slot->data, slot->len, &slot->meta, emit, ctx);
+            emit_seq(s, slot->data, slot->len, &slot->meta, emit, ctx);
             slot->present = false;
             if (s->buffered > 0)
                 s->buffered--;
@@ -119,7 +147,7 @@ static void flush_all(struct reorder_session *s,
         struct reorder_slot *slot =
             &s->slots[cand & (AWDL_RX_REORDER_WINDOW - 1)];
         if (slot->present && slot->seq == cand) {
-            emit_frame(slot->data, slot->len, &slot->meta, emit, ctx);
+            emit_seq(s, slot->data, slot->len, &slot->meta, emit, ctx);
             slot->present = false;
             if (s->buffered > 0)
                 s->buffered--;
@@ -205,19 +233,53 @@ void awdl_rx_reorder_bar(const uint8_t *frame, uint32_t len, uint64_t now_us,
     }
 }
 
+static struct reorder_session *session_open_implicit(const uint8_t peer[6],
+                                                     uint8_t tid, uint16_t seq,
+                                                     uint64_t now_us)
+{
+    struct reorder_session *s = session_find(peer, tid);
+    if (s)
+        return s;
+    s = session_alloc(peer, tid);
+    if (!s) {
+        s = &g_rx.sessions[0];
+        for (unsigned i = 1; i < AWDL_RX_REORDER_TIDS; i++) {
+            if (g_rx.sessions[i].last_used_us < s->last_used_us)
+                s = &g_rx.sessions[i];
+        }
+    }
+    memset(s, 0, sizeof(*s));
+    s->active = true;
+    memcpy(s->peer, peer, 6);
+    s->tid = tid;
+    s->head = (uint16_t)(seq & 0x0fffu);
+    s->window = AWDL_RX_REORDER_WINDOW;
+    s->last_used_us = now_us;
+    return s;
+}
+
 int awdl_rx_reorder_process(const uint8_t *frame, uint32_t len,
                             const struct awdl_rx_meta *meta, uint64_t now_us,
                             awdl_rx_reorder_emit_fn emit, void *ctx)
 {
-    if (!frame || len < 26 || (frame[0] & 0x8cu) != 0x88u ||
+    if (!frame || len < 24 || (frame[0] & 0x0cu) != 0x08u ||
         (frame[0] & 0xfcu) == 0xc8u)
         return 0;
-    uint8_t tid = (uint8_t)(frame[24] & 0x0fu);
+    /* AWDL data is IBSS unicast (ToDS/FromDS clear, individual RA). Skip
+     * neighbor AP/group data seen in monitor mode so implicit sessions are
+     * never created for unrelated multicast sources. */
+    if ((frame[1] & 0x03u) != 0 || (frame[4] & 1u) != 0)
+        return 0;
+    bool qos = (frame[0] & 0x80u) != 0;
+    uint8_t tid = qos ? (uint8_t)(frame[24] & 0x0fu) : 0;
+    uint16_t seq = (uint16_t)((seq16(frame + 22) >> 4) & 0x0fffu);
     struct reorder_session *s = session_find(frame + 10, tid);
+    if (!s)
+        s = session_open_implicit(frame + 10, tid, seq, now_us);
     if (!s)
         return 0;
     g_rx.stats.received++;
-    uint16_t seq = (uint16_t)((seq16(frame + 22) >> 4) & 0x0fffu);
+    g_rx.stats.tid_recv[tid & 7u]++;
     s->last_used_us = now_us;
     uint16_t diff = seq_diff(seq, s->head);
     if (diff >= 2048u && seq_diff(s->head, seq) > s->window) {
@@ -228,13 +290,24 @@ int awdl_rx_reorder_process(const uint8_t *frame, uint32_t len,
         g_rx.stats.resyncs++;
     }
     if (diff == 0) {
-        emit_frame(frame, len, meta, emit, ctx);
+        emit_seq(s, frame, len, meta, emit, ctx);
         s->head = (uint16_t)((s->head + 1u) & 0x0fffu);
         drain_in_order(s, now_us, emit, ctx);
         return 1;
     }
     if (diff >= 2048u) {
-        g_rx.stats.duplicates++;
+        /* A sequence behind the current head is either a retransmission that
+         * filled a gap only after the timeout advanced past it (late), or a
+         * real duplicate.  Forward recent late frames instead of dropping
+         * them: TCP will consume the missing bytes immediately rather than
+         * waiting for an end-to-end retransmission. */
+        if (seq_diff(s->head, seq) <= s->window &&
+            !was_delivered(s, seq)) {
+            g_rx.stats.late++;
+            emit_seq(s, frame, len, meta, emit, ctx);
+        } else {
+            g_rx.stats.duplicates++;
+        }
         return 1;
     }
     if (diff >= s->window) {
@@ -244,7 +317,7 @@ int awdl_rx_reorder_process(const uint8_t *frame, uint32_t len,
         drain_in_order(s, now_us, emit, ctx);
         diff = seq_diff(seq, s->head);
         if (diff == 0) {
-            emit_frame(frame, len, meta, emit, ctx);
+            emit_seq(s, frame, len, meta, emit, ctx);
             s->head = (uint16_t)((s->head + 1u) & 0x0fffu);
             drain_in_order(s, now_us, emit, ctx);
             return 1;
@@ -257,12 +330,12 @@ int awdl_rx_reorder_process(const uint8_t *frame, uint32_t len,
         return 1;
     }
     if (slot->present) {
-        emit_frame(slot->data, slot->len, &slot->meta, emit, ctx);
+        emit_seq(s, slot->data, slot->len, &slot->meta, emit, ctx);
         if (s->buffered > 0)
             s->buffered--;
     }
     if (len > AWDL_RX_REORDER_MAX_FRAME) {
-        emit_frame(frame, len, meta, emit, ctx);
+        emit_seq(s, frame, len, meta, emit, ctx);
         return 1;
     }
     slot->present = true;
@@ -303,6 +376,13 @@ void awdl_rx_reorder_flush(uint64_t now_us, awdl_rx_reorder_emit_fn emit,
             }
         }
         if (best < s->window) {
+            g_rx.stats.missing += (uint64_t)best;
+            g_rx.stats.tid_timeouts[s->tid & 7u]++;
+            if (best > g_rx.stats.max_gap)
+                g_rx.stats.max_gap = best;
+            unsigned gb = best <= 4 ? best - 1 : best <= 8 ? 4 :
+                          best <= 16 ? 5 : 6;
+            g_rx.stats.gap_hist[gb]++;
             s->head = (uint16_t)((s->head + best) & 0x0fffu);
             g_rx.stats.timeouts++;
             drain_in_order(s, now_us, emit, ctx);
@@ -319,6 +399,16 @@ void awdl_rx_reorder_flush(uint64_t now_us, awdl_rx_reorder_emit_fn emit,
 
 void awdl_rx_reorder_get_stats(struct awdl_rx_reorder_stats *out)
 {
-    if (out)
-        *out = g_rx.stats;
+    if (!out)
+        return;
+    *out = g_rx.stats;
+    out->session_count = 0;
+    for (unsigned i = 0; i < AWDL_RX_REORDER_TIDS; i++) {
+        const struct reorder_session *s = &g_rx.sessions[i];
+        if (!s->active)
+            continue;
+        unsigned n = out->session_count++;
+        memcpy(out->session_peer[n], s->peer, 6);
+        out->session_tid[n] = s->tid;
+    }
 }
