@@ -188,6 +188,9 @@ public:
   bool SetStationIdentity(const devourer::MacAddr &own,
                           const devourer::MacAddr &bssid) override;
   bool ClearStationIdentity() override;
+  /* Kestrel combo: share the RF antenna grant with the combo BT controller
+   * while Wi-Fi is idle (false pins it to Wi-Fi during station RX bursts). */
+  bool SetBluetoothCoex(bool shared) override;
   /* The 8852C over PCIe, one peer and TID: HalKestrel::accept_block_ack. */
   bool AcceptBlockAck(const devourer::MacAddr &peer, uint8_t tid, uint16_t ssn,
                       uint16_t buffer_size) override;

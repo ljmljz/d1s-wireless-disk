@@ -102,10 +102,17 @@ struct mdns_responder *mdns_responder_start(int ifindex, uint16_t port,
     r->ifindex = ifindex;
     r->port = port;
     memcpy(r->ipv6, ipv6, 16);
+#if defined(RTL8852CU_DRIVER)
+#define AIRDROP_DEFAULT_INSTANCE_NAME "RTL8852CU-Drop"
+#else
+#define AIRDROP_DEFAULT_INSTANCE_NAME "RTL8822CU-Drop"
+#endif
+
     snprintf(r->instance, sizeof(r->instance), "%s",
-             (instance && *instance) ? instance : "RTL8822CU-Drop");
+             (instance && *instance) ? instance : AIRDROP_DEFAULT_INSTANCE_NAME);
     snprintf(r->display_name, sizeof(r->display_name), "%s",
-             (display_name && *display_name) ? display_name : "RTL8822CU-Drop");
+             (display_name && *display_name) ? display_name
+                                             : AIRDROP_DEFAULT_INSTANCE_NAME);
     r->on_peer = on_peer;
     r->ctx = ctx;
 

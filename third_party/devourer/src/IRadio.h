@@ -313,6 +313,12 @@ public:
     (void)bssid;
     return false;
   }
+  /* Kestrel combo (RTL8852CU/BU): who owns the shared Wi-Fi/Bluetooth RF
+   * antenna grant. `shared=true` lets the combo's Bluetooth controller radiate
+   * BLE wake beacons while Wi-Fi is idle; `false` pins the grant to Wi-Fi so
+   * station uploads do not collide with Bluetooth traffic. Returns false where
+   * unsupported or before TX bring-up. */
+  virtual bool SetBluetoothCoex(bool /*shared*/) { return false; }
   /* Returns whether the pre-arm state was restored AND verified. On a
    * backend whose arm wrote nothing there is nothing to undo and this is
    * trivially true; on one that moved a filter or a MACID, a false return is

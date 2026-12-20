@@ -1545,6 +1545,7 @@ constexpr uint16_t R_AX_SCH_EXT_CTRL = 0xC3FC;
 constexpr uint32_t B_AX_PORT_RST_TSF_ADV = 1u << 1;
 constexpr uint16_t R_AX_CCA_CFG_0 = 0xC340;
 constexpr uint32_t B_AX_BTCCA_EN = 1u << 5;
+constexpr uint32_t B_AX_BTCCA_BRK_TXOP_EN = 1u << 9;
 /* CCA medium-busy enables (R_AX_CCA_CFG_0 bits 0-4). The 8852C runs the
  * standards-compliant default — all gates on (witness-measured: full-rate TX
  * and real deferral under a co-channel flood; the bring-up cals suffice) —
@@ -1663,6 +1664,7 @@ constexpr uint32_t B_AX_ADDR_CAM_CLR = 1u << 8;
  * WiFi+BT combo die: disable LTE-coex, set the SDIO-ctrl coex bit. ---- */
 constexpr uint16_t R_AX_LTE_CTRL = 0xDAF0;
 constexpr uint16_t R_AX_LTE_WDATA = 0xDAF4;
+constexpr uint16_t R_AX_LTE_RDATA = 0xDAF8;
 constexpr uint32_t R_AX_LTECOEX_CTRL = 0x38;   /* LTE-space indirect offset */
 constexpr uint32_t R_AX_LTECOEX_CTRL_2 = 0x3C; /* LTE-space indirect offset */
 constexpr uint16_t R_AX_SYS_SDIO_CTRL = 0x0070;
@@ -1712,6 +1714,46 @@ constexpr uint32_t B_AX_GNT_BT_RX_SW_VAL = 1u << 3;
 constexpr uint32_t B_AX_GNT_BT_RX_SW_CTRL = 1u << 2;
 constexpr uint32_t B_AX_GNT_BT_TX_SW_VAL = 1u << 1;
 constexpr uint32_t B_AX_GNT_BT_TX_SW_CTRL = 1u << 0;
+/* RTL8852C BTC v1 (rtw8852c_btc_init_cfg / rtw89_mac_coex_init_v1). The
+ * 8852C does not route grant control through the LTE indirect window; its
+ * PTA/coex block lives at 0xDA00.. and the antenna grant mux is GNT_SW_CTRL. */
+constexpr uint16_t R_AX_BTC_CFG = 0xDA00;
+constexpr uint32_t B_AX_BTC_EN = 1u << 31;
+constexpr uint32_t B_AX_BTC_MODE_MASK = 0x3u << 24;
+constexpr uint32_t B_AX_BTC_BTG_LNA1_GAIN_SEL = 1u << 16;
+constexpr uint16_t R_AX_RTK_MODE_CFG_V1 = 0xDA04;
+constexpr uint32_t B_AX_SAMPLE_CLK_MASK = 0xffu;
+constexpr uint16_t R_AX_BT_CNT_CFG = 0xDA10;
+constexpr uint32_t B_AX_BT_CNT_RST_V1 = 1u << 1;
+constexpr uint32_t B_AX_BT_CNT_EN = 1u << 0;
+constexpr uint16_t R_BTC_COEX_WL_REQ = 0xDA24;
+constexpr uint32_t B_BTC_TX_BCN_HI = 1u << 22;
+constexpr uint32_t B_BTC_RSP_ACK_HI = 1u << 10;
+constexpr uint16_t R_AX_BT_BREAK_TABLE = 0xDA44;
+constexpr uint16_t R_AX_GNT_SW_CTRL = 0xDA48;
+constexpr uint32_t B_AX_WL_ACT2_VAL = 1u << 21;
+constexpr uint32_t B_AX_WL_ACT2_SWCTRL = 1u << 20;
+constexpr uint32_t B_AX_WL_ACT_VAL = 1u << 19;
+constexpr uint32_t B_AX_WL_ACT_SWCTRL = 1u << 18;
+constexpr uint32_t B_AX_GNT_BT_RX_VAL = 1u << 17;
+constexpr uint32_t B_AX_GNT_BT_RX_SWCTRL = 1u << 16;
+constexpr uint32_t B_AX_GNT_BT_TX_VAL = 1u << 15;
+constexpr uint32_t B_AX_GNT_BT_TX_SWCTRL = 1u << 14;
+constexpr uint32_t B_AX_GNT_WL_RX_VAL = 1u << 13;
+constexpr uint32_t B_AX_GNT_WL_RX_SWCTRL = 1u << 12;
+constexpr uint32_t B_AX_GNT_WL_TX_VAL = 1u << 11;
+constexpr uint32_t B_AX_GNT_WL_TX_SWCTRL = 1u << 10;
+constexpr uint32_t B_AX_GNT_BT_RFC_S1_VAL = 1u << 9;
+constexpr uint32_t B_AX_GNT_BT_RFC_S1_SWCTRL = 1u << 8;
+constexpr uint32_t B_AX_GNT_WL_RFC_S1_VAL = 1u << 7;
+constexpr uint32_t B_AX_GNT_WL_RFC_S1_SWCTRL = 1u << 6;
+constexpr uint32_t B_AX_GNT_BT_RFC_S0_VAL = 1u << 5;
+constexpr uint32_t B_AX_GNT_BT_RFC_S0_SWCTRL = 1u << 4;
+constexpr uint32_t B_AX_GNT_WL_RFC_S0_VAL = 1u << 3;
+constexpr uint32_t B_AX_GNT_WL_RFC_S0_SWCTRL = 1u << 2;
+constexpr uint32_t B_AX_GNT_WL_BB_VAL = 1u << 1;
+constexpr uint32_t B_AX_GNT_WL_BB_SWCTRL = 1u << 0;
+constexpr uint16_t R_AX_GNT_VAL_V1 = 0xDA4C;
 constexpr uint32_t LTE_WRITE_CMD = 0xC00F0000; /* | offset */
 constexpr uint32_t B_AX_LTE_MUX_CTRL_PATH = 1u << 26; /* R_AX_LTE_CTRL+3 bit5 rdy */
 

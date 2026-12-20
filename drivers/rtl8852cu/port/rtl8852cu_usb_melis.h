@@ -1,0 +1,49 @@
+#ifndef RTL8852CU_USB_MELIS_H
+#define RTL8852CU_USB_MELIS_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct rtl8852cu_melis_usb_info {
+    uint16_t vid, pid;
+    uint32_t speed;
+    uint8_t iface;
+    uint8_t ep_in;
+    uint8_t ep_out;
+    uint8_t ep_intr;
+    uint8_t bulk_out[4];
+    int n_bulk_out;
+};
+
+int rtl8852cu_usb_melis_init(void);
+int rtl8852cu_usb_melis_wifi_present(void);
+int rtl8852cu_usb_melis_bt_present(void);
+int rtl8852cu_usb_melis_get_wifi(struct rtl8852cu_melis_usb_info *out);
+int rtl8852cu_usb_melis_get_bt(struct rtl8852cu_melis_usb_info *out);
+
+int rtl8852cu_usb_wifi_control(uint8_t req_type, uint8_t request,
+                               uint16_t value, uint16_t index,
+                               void *data, uint16_t len, uint32_t timeout_ms);
+int rtl8852cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
+                                uint32_t timeout_ms, uint32_t *actual);
+int rtl8852cu_usb_wifi_bulk_in(uint8_t ep, void *data, uint32_t len,
+                               uint32_t timeout_ms, uint32_t *actual);
+int rtl8852cu_usb_wifi_clear_halt(uint8_t ep);
+int rtl8852cu_usb_bt_control(uint8_t req_type, uint8_t request,
+                             uint16_t value, uint16_t index,
+                             void *data, uint16_t len, uint32_t timeout_ms);
+int rtl8852cu_usb_bt_bulk_out(uint8_t ep, const void *data, uint32_t len,
+                              uint32_t timeout_ms, uint32_t *actual);
+int rtl8852cu_usb_bt_bulk_in(uint8_t ep, void *data, uint32_t len,
+                             uint32_t timeout_ms, uint32_t *actual);
+int rtl8852cu_usb_bt_intr_in(uint8_t ep, void *data, uint32_t len,
+                             uint32_t timeout_ms, uint32_t *actual);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,6 +1,6 @@
 # TODO / 进度
 
-> 最后更新：2026-12-20 · 阶段：**实验 110（CRC `21319b57`，`--no-rxba` 单帧 + 隐式 5 ms 重排 + 邻居 IBSS 过滤）完成：`out/perf/upload110.log` 中 87.8 MB 上传 79.68 s、`open_MBps=1.88`、`rx_retry=17826 (29%)`；隐式重排把 `tcpdiag oos` 从 11117 降到 5587，`rxreorder timeouts=223 missing=456 maxgap=12 late=0`（真实永久缺口约 0.74%）；`[seqdiag]` 证实桥接 `seq_gap=18174` 主要是跳过 Retry 帧造成的假 gap，`resync=2` 来自新连接序号重置。实验 111（CRC `fbfecac0` 已构建打包，待恢复 USB 串口后刷入）：去掉 `--ack-now` 改用 lwIP 延迟 ACK 以降半双工 TCP ACK 竞争，并修正桥接序号统计对 Retry 帧也更新。见 [10 MB/s 优化计划](docs/07-performance.md)**
+> 最后更新：2026-12-20 · 阶段：**RTL8852CU（Kestrel C8852C）独立驱动已移植并通过串口 OTA 上板启动（实验 112，CRC `55bccab9`）：枚举 `0bda:c85a` iface2，die-id 0x52 cut1，`u2_nic` 414160B 固件下载成功，PHY/RF 校准、ch6→149 跟随、station identity 硬件 ACK 与 RX loop 正常；`pack -a sdcard` 生成 1,359,872 B 包，启动后已看到 iPhone/AWDL peer 与开窗，待发送同一 87.8 MB 文件测首轮 `[perf]` 基线**。此前 RTL8822CU 最佳为实验 109 的 56.40 s / `open_MBps=2.82`；实验 111 延迟 ACK + Retry 统计修正已包含进本次镜像。见 [10 MB/s 优化计划](docs/07-performance.md)
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -156,6 +156,7 @@
 - [x] 实验 110（CRC `21319b57`，`out/perf/upload110.log`）：`--no-rxba` 单帧 + 隐式重排 + 邻居帧过滤 + `[seqdiag]`；79.68 s、`open_MBps=1.88`、`rx_retry=17826`、`tcpdiag oos=5587`、`rxreorder timeouts=223 missing=456 maxgap=12 late=0 resync=2`；确认真实永久缺口 0.74%，桥接 seq_gap 误报来自跳过 Retry 帧，ressorces 来自连接重置
 - [~] 实验 111（CRC `fbfecac0` 已构建打包，`out/build-exp111.log`/`out/pack-exp111.log`，待恢复串口后刷入）：去掉 `--ack-now` 改用 lwIP 延迟 ACK（目标减少约一半板端 TCP ACK 发射与同信道竞争），并修正桥接 seq 统计对 Retry=1 帧也更新；其余同 110
 - [ ] 继续在 9/5 时隙下提高窗口内每时隙效率（当前最佳 `open_MBps=2.52`，9/16 要达 10 MB/s 需约 17.8 MB/s）：统计空口 MPDU/重传/ACK 周转时间线，评估 USB RX/OUT 隔离基准、TX ACK 批量与聚合、减少窗口边界丢帧；主机 CPU 统计约 0.3–0.4 s/1.3 s 而非唯一瓶颈
+- [ ] 首轮 RTL8852CU 基线：发送 87,820,487 B 文件，记录 `out/perf/upload112.log` 的 `[perf]` 吞吐/时隙/TCP OOS/`rxphy`/`rxreorder`/`txstats`，与 RTL8822CU 实验 109/110 对比；之后按 Kestrel 根因优化（先确认 `tx_async` 同步等待与 RX worker/BTW 布局）
 - [ ] 评估硬件 RX BA/更高 MPDU 聚合与 Jaguar3 BA CAM 配置，按 9/5/15 时隙分组复测（不要依赖强制 iPhone 占空比）
 - [ ] 隔离基准 USB bulk-IN/OUT 持续带宽与延迟；实测 USB2 HS 端点上限
 - [ ] 根据实验 73 结果优化 ACK 合并/超发与单帧路径；评估 Jaguar3 RX BA/硬件 BA CAM 配置
@@ -175,6 +176,20 @@
 - [ ] Apple 归档元数据/预览解析
 - [~] `components/storage` / `components/ui` 真机联动：存储路径 `/mnt/E/airdrop` 已初始化；待真机传输验证
 - [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
+
+## P5b · RTL8852CU（Kestrel C8852C）独立驱动迁移（进行中）
+
+- [x] 同步 Kestrel C++/halbb/halrf 源到主仓库与 SDK（`third_party/devourer` / `src/devourer`）
+- [x] 新建独立驱动 `drivers/rtl8852cu/`（`rtl8852cu_devourer.*`、`port/*`、`bt/*`），全部符号 `rtl8852cu_*`，不链接旧 `rtl8822cu_*`
+- [x] SDK Makefile 增加 `RTL_WIFI_DRIVER=8852cu|8822cu` 选择；8852cu 编入 Kestrel C++ + halbb/halrf vendor C + `--gc-sections`；默认 8852cu
+- [x] `main.c`/`mdns_responder.c`/`opendrop.c` 编译宏二选一（默认 PID `0xc85a`、`RTL8852CU-Drop`、BT 固件路径 `/mnt/D/rtl8852cu_fw.bin`）；保留 `devourer_j3_rx_parse_stats` 兼容桩
+- [x] Kestrel 包装层补齐 RX 描述符 TSF 域 `get_tsf`、station identity / AcceptBlockAck / EndBlockAck、BT coex 自动切换、延迟 ACK 兼容，关闭时 `StopRxLoop→join→Stop()` 顺序
+- [x] 编译通过（`out/build-rtl8852cu-4.log`）；最终镜像中 `rtl8822cu_*` 符号为 0、`rtl8852cu_*` 为 62
+- [x] `pack -a sdcard` 成功（`out/pack-rtl8852cu-card.log`，包 1,359,872 B，CRC `55bccab9`）；默认 8M NOR 的 bootA 1 MiB 已装不下新包，需勿用默认 `pack` 做 NOR 恢复
+- [x] 串口 OTA 上板（`out/perf/flash112.log`）：`[rtl_usb] WiFi iface=2 vid=0bda pid=c85a`、4 bulk-OUT `0x05/06/07/09`、chip_id 0x52、`die-id 0x52 (8852C), cut 1`、`u2_nic (414160 bytes)`、BB/RF/DACK/RX-DCK/IQK、`Kestrel station identity armed`、TX bulk-OUT 0x05/0x09、RX loop 启动
+- [~] 上板后已发现 AWDL peer（ch149 开窗，`peers=2`），待 iPhone 发送同一 87,820,487 B 文件抓首轮 `[perf]` 基线（`out/perf/upload112.log`）
+- [ ] 解决 8852CU BT：板端 `/mnt/D` 只有 `rtl8822cu_fw.bin`，ROM 对早期 HCI 0x0c03 返回失败；需提供 `rtl8852cu_fw(_v2).bin`（或内嵌）并验证 BLE 唤醒
+- [ ] 首轮基线后按 Kestrel 特性优化 RX：评估 `--no-rxba` vs Kestrel 硬件 `AcceptBlockAck` + `--no-amsdu`/A-MSDU、异步 TX（当前 `tx_async` 仍同步 bulk-OUT）、RX worker/缓冲与 USB 并发
 
 ## P5 · 产品化
 

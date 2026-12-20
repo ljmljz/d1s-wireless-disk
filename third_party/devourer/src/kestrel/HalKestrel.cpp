@@ -1713,6 +1713,21 @@ bool HalKestrel::write_lte(uint32_t offset, uint32_t val) {
   return true;
 }
 
+bool HalKestrel::read_lte(uint32_t offset, uint32_t &val) {
+  for (uint32_t cnt = 1000; cnt != 0; --cnt) {
+    if (_device.rtw_read8(r::R_AX_LTE_CTRL + 3) & (1u << 5))
+      break;
+    delay_us(50);
+    if (cnt == 1) {
+      _logger->error("Kestrel coex: LTE interface not ready (read)");
+      return false;
+    }
+  }
+  _device.rtw_write32(r::R_AX_LTE_CTRL, 0x800F0000u | offset);
+  val = _device.rtw_read32(r::R_AX_LTE_RDATA);
+  return true;
+}
+
 void HalKestrel::set_host_rpr() {
   namespace r = kestrel::reg;
   /* WDRLS_MODE = STF (USB is always store-and-forward) or POH on PCIe, where
@@ -1825,6 +1840,44 @@ bool HalKestrel::accept_block_ack(const uint8_t own[6], const uint8_t bssid[6],
 
 bool HalKestrel::end_block_ack() {
   return _fw.fw_ba_cam(/*macid=*/0, 0, 0, 0, /*entry_idx=*/0, /*valid=*/false);
+}
+
+bool HalKestrel::set_bluetooth_coex(bool shared) {
+  namespace r = kestrel::reg;
+  if (_variant == ChipVariant::C8852C) {
+    /* RTL8852C BTC v1: GNT_SW_CTRL all-zero leaves both the WL and BT grants
+     * under the hardware PTA (BTC block enabled in coex_mac_init), which lets
+     * the combo BT controller radiate BLE while Wi-Fi is idle. When station
+     * traffic is flowing, force the grant mux to Wi-Fi to avoid collisions. */
+    uint32_t v = 0;
+    if (!shared) {
+      v = r::B_AX_GNT_WL_BB_VAL | r::B_AX_GNT_WL_BB_SWCTRL |
+          r::B_AX_GNT_WL_RFC_S0_VAL | r::B_AX_GNT_WL_RFC_S0_SWCTRL |
+          r::B_AX_GNT_WL_RFC_S1_VAL | r::B_AX_GNT_WL_RFC_S1_SWCTRL |
+          r::B_AX_GNT_WL_TX_VAL | r::B_AX_GNT_WL_TX_SWCTRL |
+          r::B_AX_GNT_WL_RX_VAL | r::B_AX_GNT_WL_RX_SWCTRL |
+          r::B_AX_GNT_BT_RFC_S0_SWCTRL | r::B_AX_GNT_BT_RFC_S1_SWCTRL |
+          r::B_AX_GNT_BT_TX_SWCTRL | r::B_AX_GNT_BT_RX_SWCTRL;
+    }
+    _device.rtw_write32(r::R_AX_GNT_SW_CTRL, v);
+    const uint32_t sw = _device.rtw_read32(r::R_AX_GNT_SW_CTRL);
+    const uint32_t val = _device.rtw_read32(r::R_AX_GNT_VAL_V1);
+    _logger->info("Kestrel coex: 8852C Bluetooth grant {} (GNT_SW=0x{:08x} "
+                  "GNT_VAL=0x{:08x})", shared ? "HW-PTA" : "Wi-Fi only", sw,
+                  val);
+    return true;
+  }
+  /* 8852B-family LTE_SW_CFG_1/2 SW_CTRL pins the WL/BT antenna grants.
+   * Devourer's Wi-Fi-only stance (0x77007700 / 0xF5) keeps the combo's
+   * Bluetooth off the air; the shared stance (0xFF00FF00 / 0xFF, NekoDrop's
+   * RTL8852 fix) lets BLE wake beacons radiate while the station is idle. */
+  const uint32_t cfg1 = shared ? 0xFF00FF00u : 0x77007700u;
+  const uint32_t cfg2 = shared ? 0xFFu : 0xF5u;
+  const bool ok1 = write_lte(r::R_AX_LTE_SW_CFG_1, cfg1);
+  const bool ok2 = write_lte(r::R_AX_LTE_SW_CFG_2, cfg2);
+  _logger->info("Kestrel coex: Bluetooth antenna grant {} -> {}",
+                shared ? "shared" : "Wi-Fi only", (ok1 && ok2) ? "ok" : "FAILED");
+  return ok1 && ok2;
 }
 
 bool HalKestrel::clear_station_identity(const uint8_t inject_sa[6]) {
@@ -2015,13 +2068,43 @@ void HalKestrel::mac_enable_imr() {
 }
 
 void HalKestrel::coex_mac_init() {
+  namespace r = kestrel::reg;
+  if (_variant == ChipVariant::C8852C) {
+    /* RTL8852C Wi-Fi+BT combo: the BTC v1 block at 0xDA00 is what actually
+     * arbitrates the shared antenna (Linux rtw8852c_btc_init_cfg /
+     * rtw89_mac_coex_init_v1). It was never enabled here, leaving the combo
+     * Bluetooth RF silent on air even though its USB HCI controller answered
+     * every LE command. Enable the block in RTK PTA mode with its break table
+     * and high-priority WL response/beacon requests; GNT_SW_CTRL stays zero
+     * so the hardware PTA shares the antenna with Bluetooth. */
+    uint32_t btc = _device.rtw_read32(r::R_AX_BTC_CFG);
+    btc |= r::B_AX_BTC_EN | r::B_AX_BTC_BTG_LNA1_GAIN_SEL;
+    btc &= ~r::B_AX_BTC_MODE_MASK; /* MAC_AX_RTK_MODE = 0 */
+    _device.rtw_write32(r::R_AX_BTC_CFG, btc);
+    uint32_t rtk = _device.rtw_read32(r::R_AX_RTK_MODE_CFG_V1);
+    rtk = (rtk & ~r::B_AX_SAMPLE_CLK_MASK) | 5u; /* MAC_AX_RTK_RATE */
+    _device.rtw_write32(r::R_AX_RTK_MODE_CFG_V1, rtk);
+    set32(r::R_AX_BT_CNT_CFG, r::B_AX_BT_CNT_EN);
+    set32(r::R_AX_CCA_CFG_0, r::B_AX_BTCCA_EN);
+    clr32(r::R_AX_CCA_CFG_0, r::B_AX_BTCCA_BRK_TXOP_EN);
+    set32(r::R_BTC_COEX_WL_REQ, r::B_BTC_RSP_ACK_HI | r::B_BTC_TX_BCN_HI);
+    _device.rtw_write32(r::R_AX_BT_BREAK_TABLE, 0xf0ffffffu);
+    set32(r::R_AX_BT_CNT_CFG,
+          r::B_AX_BT_CNT_EN | r::B_AX_BT_CNT_RST_V1);
+    const uint32_t sw = _device.rtw_read32(r::R_AX_GNT_SW_CTRL);
+    const uint32_t val = _device.rtw_read32(r::R_AX_GNT_VAL_V1);
+    _logger->info("Kestrel coex: 8852C BTC v1 PTA ready (BTC_CFG=0x{:08x} "
+                  "GNT_SW=0x{:08x} GNT_VAL=0x{:08x})",
+                  _device.rtw_read32(r::R_AX_BTC_CFG), sw, val);
+    return;
+  }
   /* mac_coex_init_8852b prologue (coex_8852b.c:154): B_AX_ENBT arms the BT/
    * LTE-coex block — from a real cold boot the LTE indirect interface never
    * reports ready until it is set, so every write_lte below would time out
    * ("LTE interface not ready") and the GNT arbitration would stay at its
    * cold default, gating the WL RF off both ways (deaf RX + silent TX with a
    * green init). A kernel driver pre-initializing the chip masked this. */
-  if (_variant != ChipVariant::C8852C) {
+  {
     uint8_t mux = _device.rtw_read8(r::R_AX_GPIO_MUXCFG);
     _device.rtw_write8(r::R_AX_GPIO_MUXCFG,
                        static_cast<uint8_t>(mux | r::B_AX_ENBT));
@@ -2040,23 +2123,20 @@ void HalKestrel::coex_mac_init() {
    * (there the coex fw silences the antenna without it; here the cold-default
    * GNT does). LTE_SW_CFG_1 = WL RFC+BB S0/S1 VAL|CTRL + BT RFC+BB S0/S1 CTRL
    * (val 0); LTE_SW_CFG_2 = WL TX/RX VAL|CTRL + BT TX/RX CTRL (val 0), WL_RX_
-   * CTRL preserved. 8852B-only: the 8852C's cold-default GNT is WL-open and
-   * its validated register stream stays untouched. */
-  if (_variant != ChipVariant::C8852C) {
-    write_lte(r::R_AX_LTE_SW_CFG_1,
-              r::B_AX_GNT_WL_RFC_S0_SW_VAL | r::B_AX_GNT_WL_RFC_S0_SW_CTRL |
-                  r::B_AX_GNT_WL_BB_S0_SW_VAL | r::B_AX_GNT_WL_BB_S0_SW_CTRL |
-                  r::B_AX_GNT_BT_RFC_S0_SW_CTRL | r::B_AX_GNT_BT_BB_S0_SW_CTRL |
-                  r::B_AX_GNT_WL_RFC_S1_SW_VAL | r::B_AX_GNT_WL_RFC_S1_SW_CTRL |
-                  r::B_AX_GNT_WL_BB_S1_SW_VAL | r::B_AX_GNT_WL_BB_S1_SW_CTRL |
-                  r::B_AX_GNT_BT_RFC_S1_SW_CTRL | r::B_AX_GNT_BT_BB_S1_SW_CTRL);
-    /* (WL_RX_CTRL is preserved-if-set in the vendor; the CTRL_2=0 write above
-     * just cleared it, so it folds to 0 here.) */
-    write_lte(r::R_AX_LTE_SW_CFG_2,
-              r::B_AX_GNT_WL_RX_SW_VAL | r::B_AX_GNT_WL_RX_SW_CTRL |
-                  r::B_AX_GNT_WL_TX_SW_VAL | r::B_AX_GNT_WL_TX_SW_CTRL |
-                  r::B_AX_GNT_BT_RX_SW_CTRL | r::B_AX_GNT_BT_TX_SW_CTRL);
-  }
+   * CTRL preserved. */
+  write_lte(r::R_AX_LTE_SW_CFG_1,
+            r::B_AX_GNT_WL_RFC_S0_SW_VAL | r::B_AX_GNT_WL_RFC_S0_SW_CTRL |
+                r::B_AX_GNT_WL_BB_S0_SW_VAL | r::B_AX_GNT_WL_BB_S0_SW_CTRL |
+                r::B_AX_GNT_BT_RFC_S0_SW_CTRL | r::B_AX_GNT_BT_BB_S0_SW_CTRL |
+                r::B_AX_GNT_WL_RFC_S1_SW_VAL | r::B_AX_GNT_WL_RFC_S1_SW_CTRL |
+                r::B_AX_GNT_WL_BB_S1_SW_VAL | r::B_AX_GNT_WL_BB_S1_SW_CTRL |
+                r::B_AX_GNT_BT_RFC_S1_SW_CTRL | r::B_AX_GNT_BT_BB_S1_SW_CTRL);
+  /* (WL_RX_CTRL is preserved-if-set in the vendor; the CTRL_2=0 write above
+   * just cleared it, so it folds to 0 here.) */
+  write_lte(r::R_AX_LTE_SW_CFG_2,
+            r::B_AX_GNT_WL_RX_SW_VAL | r::B_AX_GNT_WL_RX_SW_CTRL |
+                r::B_AX_GNT_WL_TX_SW_VAL | r::B_AX_GNT_WL_TX_SW_CTRL |
+                r::B_AX_GNT_BT_RX_SW_CTRL | r::B_AX_GNT_BT_TX_SW_CTRL);
 }
 
 void HalKestrel::enable_bb_rf() {

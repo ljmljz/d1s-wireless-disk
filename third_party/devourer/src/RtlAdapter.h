@@ -153,6 +153,10 @@ public:
                              int timeout_ms) {
     return _transport->tx_sync_data(ep, packet, length, timeout_ms);
   }
+  bool bulk_send_data_async_ep(uint8_t ep, uint8_t *packet, size_t length,
+                               unsigned timeout_ms) {
+    return _transport->tx_async(ep, packet, length, timeout_ms);
+  }
   void bulk_clear_halt(uint8_t ep) { _transport->clear_halt(ep); }
 
   /* Stop TX and wait out everything already submitted (ITransport::

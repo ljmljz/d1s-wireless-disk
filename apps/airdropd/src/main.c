@@ -20,16 +20,73 @@
 #include "ui.h"
 #include "wifi_mgmt.h"
 
+#if defined(RTL8852CU_DRIVER)
+#include "rtl8852cu_devourer.h"
+#include "rtl8852cu_os.h"
+#include "rtl8852cu_bt_melis.h"
+#include "rtl8852cu_usb_melis.h"
+#define RTL_WIFI_CHIP_NAME        "RTL8852CU"
+#define RTL_WIFI_DEFAULT_PID      0xc85a
+#define RTL_WIFI_DEFAULT_PID_STR  "c85a"
+#define RTL_WIFI_DEFAULT_BT_FW    "/mnt/D/rtl8852cu_fw.bin"
+#define RTL_WIFI_BT_ROM_VERSION   0
+/* Keep the shared AirDrop application logic on the selected driver's API. */
+#define rtl8822cu_dev                    rtl8852cu_dev
+#define rtl8822cu_dev_config             rtl8852cu_dev_config
+#define rtl8822cu_dev_info               rtl8852cu_dev_info
+#define rtl8822cu_dev_rx_timing          rtl8852cu_dev_rx_timing
+#define rtl8822cu_dev_tx_report_stats    rtl8852cu_dev_tx_report_stats
+#define rtl8822cu_dev_open               rtl8852cu_dev_open
+#define rtl8822cu_dev_close              rtl8852cu_dev_close
+#define rtl8822cu_dev_bind_raw           rtl8852cu_dev_bind_raw
+#define rtl8822cu_dev_poll               rtl8852cu_dev_poll
+#define rtl8822cu_dev_set_rx             rtl8852cu_dev_set_rx
+#define rtl8822cu_dev_rx_dropped         rtl8852cu_dev_rx_dropped
+#define rtl8822cu_dev_get_info           rtl8852cu_dev_get_info
+#define rtl8822cu_dev_get_mac            rtl8852cu_dev_get_mac
+#define rtl8822cu_dev_get_tsf            rtl8852cu_dev_get_tsf
+#define rtl8822cu_dev_set_channel        rtl8852cu_dev_set_channel
+#define rtl8822cu_dev_tx_frame           rtl8852cu_dev_tx_frame
+#define rtl8822cu_dev_tx_frames          rtl8852cu_dev_tx_frames
+#define rtl8822cu_dev_tx_inflight        rtl8852cu_dev_tx_inflight
+#define rtl8822cu_dev_tx_stats           rtl8852cu_dev_tx_stats
+#define rtl8822cu_dev_rx_agg_stats       rtl8852cu_dev_rx_agg_stats
+#define rtl8822cu_dev_rx_timing_stats    rtl8852cu_dev_rx_timing_stats
+#define rtl8822cu_dev_set_rx_data_filter rtl8852cu_dev_set_rx_data_filter
+#define rtl8822cu_dev_get_cca            rtl8852cu_dev_get_cca
+#define rtl8822cu_dev_set_cca            rtl8852cu_dev_set_cca
+#define rtl8822cu_dev_set_tx_power_offset rtl8852cu_dev_set_tx_power_offset
+#define rtl8822cu_dev_set_ack_responder  rtl8852cu_dev_set_ack_responder
+#define rtl8822cu_dev_set_ampdu_mode     rtl8852cu_dev_set_ampdu_mode
+#define rtl8822cu_dev_set_mac_loopback   rtl8852cu_dev_set_mac_loopback
+#define rtl8822cu_dev_read_reg32         rtl8852cu_dev_read_reg32
+#define rtl8822cu_bt_melis               rtl8852cu_bt_melis
+#define rtl8822cu_bt_melis_config        rtl8852cu_bt_melis_config
+#define rtl8822cu_bt_melis_open          rtl8852cu_bt_melis_open
+#define rtl8822cu_bt_melis_close         rtl8852cu_bt_melis_close
+#define rtl8822cu_bt_melis_fw_loaded     rtl8852cu_bt_melis_fw_loaded
+#define rtl8822cu_bt_melis_fw_status     rtl8852cu_bt_melis_fw_status
+#define rtl8822cu_bt_melis_hci_ops       rtl8852cu_bt_melis_hci_ops
+#define rtl8822cu_usb_melis_init         rtl8852cu_usb_melis_init
+#define rtl8822cu_usb_melis_wifi_present rtl8852cu_usb_melis_wifi_present
+#define rtl8822cu_usb_melis_bt_present   rtl8852cu_usb_melis_bt_present
+#else
 #include "rtl8822cu_devourer.h"
+#include "rtl8822cu_os.h"
+#include "rtl8822cu_bt_melis.h"
+#include "rtl8822cu_usb_melis.h"
+#define RTL_WIFI_CHIP_NAME        "RTL8822CU"
+#define RTL_WIFI_DEFAULT_PID      0xc82c
+#define RTL_WIFI_DEFAULT_PID_STR  "c82c"
+#define RTL_WIFI_DEFAULT_BT_FW    "/mnt/D/rtl8822cu_fw.bin"
+#define RTL_WIFI_BT_ROM_VERSION   3
+#endif
 #include "awdl_bridge.h"
 #include "mdns_responder.h"
 #include "awdl_window.h"
 #include "awdl_sched.h"
 #include "awdl_ba.h"
 #include "awdl_rx_reorder.h"
-#include "rtl8822cu_os.h"
-#include "rtl8822cu_bt_melis.h"
-#include "rtl8822cu_usb_melis.h"
 #include "board_led.h"
 #include "bt_ble.h"
 
@@ -124,9 +181,25 @@ extern volatile uint32_t lwip_ack_wnd_max;
 extern volatile uint32_t lwip_ack_wnd_last;
 extern volatile uint64_t lwip_ack_wnd_sum;
 extern void lwip_tcp_ack_wnd_reset(void);
+#if defined(RTL8852CU_DRIVER)
+/* Kestrel RX parsing has no Jaguar3 descriptor-abort counters. */
+static void devourer_j3_rx_parse_stats(uint64_t *bad, uint64_t *zero,
+    uint64_t *bad_bytes, uint32_t *last_off, uint32_t *last_n,
+    uint32_t *last_rem, uint32_t *last_dw0)
+{
+    if (bad) *bad = 0;
+    if (zero) *zero = 0;
+    if (bad_bytes) *bad_bytes = 0;
+    if (last_off) *last_off = 0;
+    if (last_n) *last_n = 0;
+    if (last_rem) *last_rem = 0;
+    if (last_dw0) *last_dw0 = 0;
+}
+#else
 void devourer_j3_rx_parse_stats(uint64_t *bad, uint64_t *zero,
     uint64_t *bad_bytes, uint32_t *last_off, uint32_t *last_n,
     uint32_t *last_rem, uint32_t *last_dw0);
+#endif
 extern volatile uint32_t lwip_tcp_rx_segs;
 extern volatile uint64_t lwip_tcp_rx_bytes;
 extern volatile uint32_t lwip_tcp_rx_dup;
@@ -590,7 +663,8 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     } else {
         /* Declining ADDBA explicitly (status 37) keeps the iPhone on the
          * unaggregated single-frame path instead of retrying ADDBA forever.
-         * Hardware RX Block Ack is not available in this devourer backend. */
+         * Kestrel can arm the hardware BlockAck CAM via AcceptBlockAck; older
+         * Jaguar3 parts accept ADDBA without a host BA CAM setup. */
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
             f[25] == 0) {
             struct awdl_ba_request req;
@@ -602,6 +676,25 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 }
                 bool accept = g_rx_ba_enable && req.immediate &&
                               req.tid < AWDL_RX_REORDER_TIDS;
+                uint16_t win = req.window ? req.window : AWDL_BA_WINDOW;
+#if defined(RTL8852CU_DRIVER)
+                int hw_ba = -1;
+                if (accept) {
+                    /* Program the Kestrel hardware BlockAck responder/BA CAM
+                     * before the ADDBA response goes out so the first A-MPDU
+                     * is already answered. */
+                    if (g_radio)
+                        hw_ba = rtl8852cu_dev_accept_block_ack(
+                                     g_radio, req.peer, req.tid, req.ssn,
+                                     win) == 0 ? 1 : 0;
+                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
+                                              host_mono_us()) != 0) {
+                        accept = false;
+                        if (g_radio)
+                            (void)rtl8852cu_dev_end_block_ack(g_radio);
+                    }
+                }
+#endif
                 uint16_t status = accept ? 0 : 37;
                 bool allow_amsdu = accept && g_rx_amsdu_enable;
                 uint8_t resp[AWDL_BA_FRAME_LEN];
@@ -611,21 +704,30 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 int trc = -1;
                 if (rn && g_radio)
                     trc = rtl8822cu_dev_tx_frame(g_radio, resp, (uint32_t)rn);
+#if !defined(RTL8852CU_DRIVER)
                 if (accept) {
-                    uint16_t win = req.window ? req.window : AWDL_BA_WINDOW;
                     if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
                                               host_mono_us()) != 0)
                         accept = false;
                 }
+#endif
                 fprintf(stderr,
                         "[airdropd] ADDBA from %02x:%02x:%02x:%02x:%02x:%02x "
                         "tid=%u window=%u imm=%d amsdu=%d -> %s(%u) "
-                        "resp_amsdu=%d tx=%d\n",
+                        "resp_amsdu=%d tx=%d"
+#if defined(RTL8852CU_DRIVER)
+                        " hw_ba=%d"
+#endif
+                        "\n",
                         req.peer[0], req.peer[1], req.peer[2], req.peer[3],
                         req.peer[4], req.peer[5], req.tid, req.window,
                         req.immediate ? 1 : 0, req.amsdu ? 1 : 0,
                         accept ? "accepted" : "declined", status,
-                        allow_amsdu ? 1 : 0, trc);
+                        allow_amsdu ? 1 : 0, trc
+#if defined(RTL8852CU_DRIVER)
+                        , hw_ba
+#endif
+                        );
             }
         }
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
@@ -651,6 +753,10 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 if (peer_was_sender) {
                     awdl_rx_reorder_delba(f + 10, tid, host_mono_us(),
                                           reorder_emit_cb, NULL);
+#if defined(RTL8852CU_DRIVER)
+                    if (g_radio)
+                        (void)rtl8852cu_dev_end_block_ack(g_radio);
+#endif
                 } else if (g_tx_ba_inited) {
                     (void)awdl_ba_tx_on_delba(&g_tx_ba, f, len,
                                               host_mono_us());
@@ -899,13 +1005,13 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
         "usage: %s [options]\n"
-        "  --device-name NAME   AirDrop instance name (default RTL8822CU-AirDrop)\n"
+        "  --device-name NAME   AirDrop instance name (default " RTL_WIFI_CHIP_NAME "-AirDrop)\n"
         "  --save-dir DIR       directory for received files (default ./airdrop-save)\n"
         "  --iface NAME         AWDL link-local interface name (default awdl0)\n"
         "  --web-port PORT      WebUI/API port (default 8080, 0 = disable)\n"
         "  --port PORT          AirDrop HTTPS port (default 8770, also binds 8771)\n"
         "  --max-file-mb N      per-file limit (default 256)\n"
-        "  --vid HEX --pid HEX  USB VID/PID (default 0bda:c82c)\n"
+        "  --vid HEX --pid HEX  USB VID/PID (default 0bda:" RTL_WIFI_DEFAULT_PID_STR ")\n"
         "  --channel N          initial AWDL channel 6/44/149 (default 6)\n"
         "  --pin-channel N      pin channel 6/44/149 (default 0 = follow peer)\n"
         "  --width N            initial channel width 20/40/80 (default 20)\n"
@@ -913,9 +1019,9 @@ static void usage(const char *argv0)
         "  --retry N            hardware retry limit (default 7)\n"
         "  --skip-reset         do not libusb_reset_device on open\n"
         "  --no-radio           run protocol stack without opening the USB radio\n"
-        "  --no-bt              disable RTL8822CU Bluetooth / BLE wake\n"
+        "  --no-bt              disable " RTL_WIFI_CHIP_NAME " Bluetooth / BLE wake\n"
         "  --require-bt         fail start if Bluetooth is unavailable\n"
-        "  --bt-fw PATH         RTL8822CU BT firmware path\n"
+        "  --bt-fw PATH         " RTL_WIFI_CHIP_NAME " BT firmware path\n"
         "  --cert PATH --key PATH  TLS identity (default DIR/airdrop_{cert,key}.pem)\n"
         "  --verbose            verbose driver logging\n"
         "  --diag               short-interval throughput diagnostics\n"
@@ -931,7 +1037,7 @@ static void usage(const char *argv0)
         "  --tx-report N        TX CCX report sampling divisor (0=off, 1..32)\n"
         "  --ack-interval-us N  minimum spacing of pure TCP ACK TX (0=off)\n"
         "  --tx-ampdu           negotiate TX Block Ack and send TCP ACKs as A-MPDUs\n"
-        "  --loopback-bench N   CPU<->RTL8822 MAC loopback throughput matrix, N s/case\n"
+        "  --loopback-bench N   CPU<->" RTL_WIFI_CHIP_NAME " MAC loopback throughput matrix, N s/case\n"
         "  --force-master       advertise local AWDL root with 16/16 schedule\n"
         "  --dump-rx            log received 802.11 frames\n"
         "  --no-bridge          do not create the awdl0 TAP IPv6 bridge\n"
@@ -1095,17 +1201,17 @@ static int run_mac_loopback_bench(struct rtl8822cu_dev *radio, uint8_t channel,
 int main(int argc, char **argv)
 {
     struct airdrop_config cfg = {
-        .device_name = "RTL8822CU-Drop",
+        .device_name = RTL_WIFI_CHIP_NAME "-Drop",
         .save_dir = "/mnt/E/airdrop",
         .max_file_mb = 4096,
         .allow_everyone = true,
         .enable_send = true,
     };
     const char *iface = "awdl0";
-    const char *bt_fw = "/mnt/D/rtl8822cu_fw.bin";
+    const char *bt_fw = RTL_WIFI_DEFAULT_BT_FW;
     const char *cert = NULL;
     const char *key = NULL;
-    uint16_t vid = 0x0bda, pid = 0xc82c;
+    uint16_t vid = 0x0bda, pid = RTL_WIFI_DEFAULT_PID;
     uint8_t channel = 6, width = 20;
     int pin_channel = 0;
     int retry = 7;
@@ -1297,7 +1403,7 @@ int main(int argc, char **argv)
         rt_event_init(&g_io_ready, "awdlio", RT_IPC_FLAG_FIFO) == RT_EOK;
     if (!no_radio) {
         int usb_rc = rtl8822cu_usb_melis_init();
-        printf("[airdropd] rtl8822cu_usb_melis_init rc=%d\n", usb_rc);
+        printf("[airdropd] " RTL_WIFI_CHIP_NAME " usb_melis_init rc=%d\n", usb_rc);
         for (int i = 0; i < 50 && !rtl8822cu_usb_melis_wifi_present(); ++i)
             rt_thread_mdelay(100);
         printf("[airdropd] usb wifi present=%d bt present=%d\n",
@@ -1319,10 +1425,14 @@ int main(int argc, char **argv)
         rcfg.tx_report = tx_report;
         rcfg.rx_keep_corrupted = loopback_seconds > 0;
         rcfg.rx_notify = event_ready ? notify_io : NULL;
+#if defined(RTL8852CU_DRIVER)
+        rcfg.log_level = 2; /* Info: print Kestrel die-id/FW/PHY bring-up */
+#else
         rcfg.log_level = env_get("AIRDROP_DRIVER_LOG") ? 2 : 3;
+#endif
         char err[256] = {0};
         if (verbose)
-            fprintf(stderr, "[airdropd] opening RTL8822CU radio...\n");
+            fprintf(stderr, "[airdropd] opening " RTL_WIFI_CHIP_NAME " radio...\n");
         radio = rtl8822cu_dev_open(&rcfg, err, sizeof(err));
         if (!radio) {
             fprintf(stderr, "[airdropd] radio open failed: %s\n", err);
@@ -1338,10 +1448,26 @@ int main(int argc, char **argv)
         g_radio = radio;
         rtl8822cu_dev_set_rx(radio, radio_rx_trampoline, NULL);
         rtl8822cu_dev_set_rx_data_filter(radio, k_awdl_self_mac);
+#if defined(RTL8852CU_DRIVER)
+        if (rtl8822cu_dev_set_ack_responder(radio, k_awdl_self_mac) == 0) {
+            fprintf(stderr, "[airdropd] hardware ACK responder armed\n");
+        } else {
+            static const uint8_t awdl_bssid[6] = AWDL_BSSID_BYTES;
+            if (rtl8852cu_dev_set_station_identity(
+                    radio, k_awdl_self_mac, awdl_bssid) == 0)
+                fprintf(stderr,
+                        "[airdropd] Kestrel station identity armed "
+                        "(hardware ACK + RX BlockAck)\n");
+            else
+                fprintf(stderr,
+                        "[airdropd] hardware ACK responder unavailable\n");
+        }
+#else
         if (rtl8822cu_dev_set_ack_responder(radio, k_awdl_self_mac) == 0)
             fprintf(stderr, "[airdropd] hardware ACK responder armed\n");
         else
             fprintf(stderr, "[airdropd] hardware ACK responder unavailable\n");
+#endif
         {
             bool cca_p = false, cca_e = false;
             if (rtl8822cu_dev_get_cca(radio, &cca_p, &cca_e) == 0) {
@@ -1396,7 +1522,7 @@ int main(int argc, char **argv)
     if (!no_bt) {
         struct rtl8822cu_bt_melis_config bcfg;
         memset(&bcfg, 0, sizeof(bcfg));
-        bcfg.rom_version = 3;
+        bcfg.rom_version = RTL_WIFI_BT_ROM_VERSION;
         bcfg.key_id = 0;
         bcfg.fw_path = bt_fw;
         char berr[256] = {0};

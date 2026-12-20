@@ -300,6 +300,9 @@ public:
                         const uint8_t peer[6], uint8_t tid, uint16_t ssn,
                         uint16_t buffer_size);
   bool end_block_ack();
+  /* Kestrel combo USB coexistence: share (or pin to Wi-Fi) the RF antenna
+   * grant between Wi-Fi and the combo Bluetooth controller via LTE_SW_CFG. */
+  bool set_bluetooth_coex(bool shared);
 
   /* ---- 802.11ax scheduled-UL levers (KestrelFwSched.cpp encoders) ---- */
 
@@ -538,6 +541,7 @@ public:
   void usb_rx_agg_cfg();
   void coex_mac_init();                    /* LTE/BT coex bring-up */
   bool write_lte(uint32_t offset, uint32_t val); /* LTE-coex indirect write */
+  bool read_lte(uint32_t offset, uint32_t &val); /* LTE-coex indirect read */
   void mac_enable_imr(); /* DMAC+CMAC0 error-interrupt masks (SER) + err-IMR */
   /* Physical efuse read loop (read_hw_efuse, DDV bank) into `phys`. */
   bool read_phys_efuse(uint8_t *phys, uint32_t size);

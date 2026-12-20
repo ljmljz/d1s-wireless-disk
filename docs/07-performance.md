@@ -4,6 +4,13 @@
 
 **先测 SD 持续写和不落盘接收两条独立上限，再决定改哪一层。** 异步 SD 写已把大部分写盘时间藏在收包过程中；实验 69 已把瓶颈定位到无线/TCP 供数（`socket_ms=1320 / 1630 ms`）而非存储、TLS 后处理或 CPU 拷贝。现有结果距离 10 MB/s 仍差约 9 倍，仍需解决低 AWDL 占空比下的空口聚合/供数。
 
+## 0. RTL8852CU 迁移起点（实验 112，2026-12-20）
+
+- 硬件从 RTL8822CU（Jaguar3 8822C，`0bda:c82c`）切换为 RTL8852CU（Kestrel C8852C，`0bda:c85a`）。已新建独立驱动 `drivers/rtl8852cu/`（Kestrel C++ + halbb/halrf vendor C + Melis transport/BT/awdl 适配），通过 SDK Makefile `RTL_WIFI_DRIVER=8852cu|8822cu` 编译选择，默认 8852cu；旧驱动文件未改。
+- 构建与打包：`out/build-rtl8852cu-4.log`，`melis30.elf` text 3,559,584 / data 2,201,448 / bss 432,848；`out/pack-rtl8852cu-card.log`，`melis_pkg_nor.fex` 1,359,872 B CRC `55bccab9`。注意默认 `pack -a nor` 会因 8M NOR `bootA` 1 MiB 小于新包而失败；串口 OTA 包用 `pack -a sdcard` 生成，写入 SD LBA 32800/73728/79872。
+- 串口 OTA 与启动日志 `out/perf/flash112.log`：`0bda:c85a` iface2，Wi-Fi 端点 bulk-IN `0x84` + bulk-OUT `0x05/06/07/09`，chip_id `0x52`，`die-id 0x52 (8852C), cut 1`，`u2_nic` 414160 B 固件下载成功，BB/RF 与 DACK/RX-DCK/IQK 校准完成，TX 队列 ep 0x05/0x09，RX loop 启动，`Kestrel station identity armed (hardware ACK + RX BlockAck)`；已观察到 AWDL peer（ch149）与开窗（`openms=3708/schedms=3341`）。当前驱动仍沿用实验 111 启动参数（`--diag --no-amsdu --rx-workers 1 --tx-ampdu --rx-reorder-timeout-ms 5 --no-rxba`，延迟 ACK），首轮 87.8 MB 上传基线写入 `out/perf/upload112.log`。
+- 驱动侧关键差异已移植：Kestrel 数据速率默认 VHT 2SS MCS7/80/SGI（NekoDrop USB 配方）；`get_tsf` 优先 RX 描述符 1 MHz TSF 域；`MelisTransport::tx_async` 仍是同步 bulk-OUT（后续优化点）；BT 尚缺 `rtl8852cu_fw(_v2).bin`（板端仅 `rtl8822cu_fw.bin`，ROM 早期 HCI reset 返回 `rc=-5`），Wi-Fi/AWDL 不受影响。后续先以本基线定位 Kestrel 真机瓶颈，再评估 Kestrel 硬件 `AcceptBlockAck`/A-MSDU、RX worker 与异步 TX。
+
 ## 1. 本机实测与证据边界
 
 同一张 `IMG_4253.JPG`，主文件 1,920,963 B，另有 1,208 B AppleDouble 元数据。表中用主文件字节数除以服务端记录的 `/Upload` 耗时，1 MB = 1,000,000 B。各版本仅为单次样本，未控制手机对端时隙占比，不能把全部差异归于代码。

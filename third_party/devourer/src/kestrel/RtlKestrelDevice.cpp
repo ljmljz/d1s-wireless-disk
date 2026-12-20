@@ -91,9 +91,10 @@ RtlKestrelDevice::RtlKestrelDevice(RtlAdapter device, Logger_t logger,
 }
 
 RtlKestrelDevice::~RtlKestrelDevice() {
-  /* Inert on this generation (its send path is synchronous), but the invariant
-   * belongs to every device: nothing gets released while a transfer the
-   * transport still owns is outstanding. */
+  /* USB TX is pipelined (tx_async), so this drains the outstanding URBs before
+   * teardown; the PCIe ring is quiesced below. The invariant belongs to every
+   * device: nothing gets released while a transfer the transport still owns is
+   * outstanding. */
   _device.quiesce_tx();
   _rx_stop = true;
   stop_wp_drain();
@@ -457,6 +458,11 @@ void RtlKestrelDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
 void RtlKestrelDevice::SetMonitorChannel(SelectedChannel channel) {
   _channel = channel;
   _hal.set_channel(channel.Channel, channel.ChannelWidth, channel.ChannelOffset, channel.Band);
+  /* The AX station MAC needs its width/sub-channel context refreshed after a
+   * channel change (set_channel tunes RF/BB only); re-alert the identity when
+   * one is armed so hardware ACK/BlockAck frames follow the new 80 MHz block. */
+  if (_station_identity)
+    (void)_hal.set_station_identity(_own.data(), _bssid.data());
 }
 
 void RtlKestrelDevice::SetCcaMode(bool disabled) {
@@ -865,15 +871,22 @@ bool RtlKestrelDevice::SendTrigger(const devourer::TriggerConfig &cfg) {
 
 bool RtlKestrelDevice::SetStationIdentity(const devourer::MacAddr &own,
                                           const devourer::MacAddr &bssid) {
-  if (!_tx_up || _device.is_usb()) {
-    _logger->error("Kestrel: SetStationIdentity needs a PCIe RTL8852BE/CE "
-                   "after InitWrite");
+  if (!_tx_up) { /* nekodrop (USB): HAL identity is bus-neutral */
+    _logger->error("Kestrel: SetStationIdentity needs InitWrite first");
     return false;
   }
   _station_identity = _hal.set_station_identity(own.data(), bssid.data());
   _own = own;
   _bssid = bssid;
   return _station_identity;
+}
+
+bool RtlKestrelDevice::SetBluetoothCoex(bool shared) {
+  if (!_tx_up) {
+    _logger->error("Kestrel: SetBluetoothCoex needs InitWrite first");
+    return false;
+  }
+  return _hal.set_bluetooth_coex(shared);
 }
 
 bool RtlKestrelDevice::ClearStationIdentity() {
@@ -1336,6 +1349,20 @@ bool RtlKestrelDevice::send_packet(const uint8_t *packet, size_t length) {
                                               stf);
   if (use_data_q)
     ep = _tx_data_q;
+  /* USB: pipeline the frame plane. A synchronous bulk-OUT blocks the pipe
+   * thread until the card consumes each frame, so the card never holds more
+   * than one MPDU and cannot build A-MPDUs - TX stays latency-bound. tx_async
+   * posts the URB and reaps completions on the next submit (bounded by
+   * kMaxInflight), letting the card aggregate. PCIe keeps the sync path: its
+   * doorbell batching (tx_kick) already pipelines the ring. */
+  if (_device.is_usb()) {
+    if (!_device.bulk_send_data_async_ep(ep, buf.data(), buf.size(), 1000)) {
+      _logger->error("Kestrel: send_packet bulk-OUT ep 0x{:02x} async submit "
+                     "failed (wanted {})", ep, buf.size());
+      return false;
+    }
+    return true;
+  }
   int rc = _device.bulk_send_data_sync_ep(ep, buf.data(),
                                      static_cast<int>(buf.size()), 1000);
   if (rc < 0 || static_cast<size_t>(rc) != buf.size()) {
