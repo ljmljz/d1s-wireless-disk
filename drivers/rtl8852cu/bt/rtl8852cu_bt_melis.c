@@ -187,62 +187,36 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
     }
     self->hci_ops = rtl8852cu_bt_hci_ops(&self->bt);
 
-    /* Bring the controller to a known state before downloading firmware. */
-    uint8_t resp[16];
-    size_t rlen = sizeof(resp);
-    memset(resp, 0, sizeof(resp));
-    int hrc = self->hci_ops && self->hci_ops->send_cmd
-                  ? self->hci_ops->send_cmd(self->hci_ops->priv, 0x0c03,
-                                            NULL, 0, resp, &rlen, 5000)
-                  : -1;
-    bool reset_ok = (hrc == 0 && rlen >= 1 && resp[0] == 0);
-    if (!reset_ok)
-        printf("[bt] HCI reset failed (rc=%d)\n", hrc);
-
-    /* Read Local Version / LMP subversion to tell ROM boot from running fw. */
-    uint8_t hci_ver = 0;
-    uint16_t hci_rev = 0, lmp_subver = 0;
-    bool have_local_ver = false;
-    rlen = sizeof(resp);
-    memset(resp, 0, sizeof(resp));
-    if (self->hci_ops && self->hci_ops->send_cmd &&
-        self->hci_ops->send_cmd(self->hci_ops->priv, 0x1001, NULL, 0,
-                                resp, &rlen, 5000) == 0 &&
-        rlen >= 5 && resp[0] == 0) {
-        have_local_ver = true;
-        hci_ver = resp[1];
-        hci_rev = (uint16_t)(resp[2] | (resp[3] << 8));
-        if (rlen >= 9)
-            lmp_subver = (uint16_t)(resp[7] | (resp[8] << 8));
-    }
-
-    uint8_t rom_version = bcfg.rom_version;
-    if (cfg && cfg->rom_version == 0) {
-        rlen = sizeof(resp);
-        memset(resp, 0, sizeof(resp));
-        if (self->hci_ops && self->hci_ops->send_cmd &&
-            self->hci_ops->send_cmd(self->hci_ops->priv, 0xfc6d, NULL, 0,
-                                    resp, &rlen, 5000) == 0 &&
-            rlen >= 2 && resp[0] == 0 && resp[1] != 0)
-            rom_version = resp[1];
-    }
-    if (!rom_version)
-        rom_version = 1; /* RTL8852CU ROM cut 1 (eco 2) */
-    self->bt.cfg.rom_version = rom_version;
-    printf("[bt] controller %s hci_ver=0x%02x hci_rev=0x%04x "
-           "lmp_subver=0x%04x rom_version=%u\n",
-           reset_ok ? "ready" : "unresponsive", hci_ver, hci_rev,
-           lmp_subver, rom_version);
-
-    const bool fw_running = have_local_ver && lmp_subver != 0 &&
-                            lmp_subver != 0x8852;
+    /* Realtek USB BT boots a ROM bootloader that only speaks the vendor
+     * 0xfc20 firmware download; standard HCI Reset/Read Version stall until
+     * the firmware patch is loaded. Try the 8852CU patch files first. */
     const char *fw = (cfg && cfg->fw_path && *cfg->fw_path) ? cfg->fw_path
-                                                             : "/mnt/D/rtl8852cu_fw.bin";
-    self->fw_status = rtl8852cu_bt_load_fw_file(&self->bt, fw);
-    if (self->fw_status != RTW_OK && fw_running) {
-        printf("[bt] firmware already running; skip download\n");
-        self->fw_status = RTW_OK;
+                                                             : NULL;
+    const char *candidates[3] = {
+        fw, "/mnt/D/rtl8852cu_fw_v2.bin", "/mnt/D/rtl8852cu_fw.bin"
+    };
+    int n_cand = fw ? 1 : 3;
+    self->fw_status = RTW_EINVAL;
+    for (int i = 0; i < n_cand; i++) {
+        if (!candidates[i] || !*candidates[i])
+            continue;
+        self->fw_status = rtl8852cu_bt_load_fw_file(&self->bt, candidates[i]);
+        if (self->fw_status == RTW_OK) {
+            printf("[bt] loaded RTL8852CU BT firmware: %s (rom=%u)\n",
+                   candidates[i], self->bt.cfg.rom_version);
+            break;
+        }
+        if (i + 1 < n_cand)
+            printf("[bt] BT firmware load failed: %s (rc=%d)\n",
+                   candidates[i], self->fw_status);
     }
+    if (self->fw_status != RTW_OK) {
+        set_err(err, err_cap, "RTL8852CU BT firmware not loaded");
+        rtl8852cu_bt_remove(&self->bt);
+        free(self);
+        return NULL;
+    }
+    rt_thread_mdelay(50);
     return self;
 }
 

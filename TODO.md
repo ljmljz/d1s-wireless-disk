@@ -188,7 +188,9 @@
 - [x] `pack -a sdcard` 成功（`out/pack-rtl8852cu-card.log`，包 1,359,872 B，CRC `55bccab9`）；默认 8M NOR 的 bootA 1 MiB 已装不下新包，需勿用默认 `pack` 做 NOR 恢复
 - [x] 串口 OTA 上板（`out/perf/flash112.log`）：`[rtl_usb] WiFi iface=2 vid=0bda pid=c85a`、4 bulk-OUT `0x05/06/07/09`、chip_id 0x52、`die-id 0x52 (8852C), cut 1`、`u2_nic (414160 bytes)`、BB/RF/DACK/RX-DCK/IQK、`Kestrel station identity armed`、TX bulk-OUT 0x05/0x09、RX loop 启动
 - [~] 上板后已发现 AWDL peer（ch149 开窗，`peers=2`），待 iPhone 发送同一 87,820,487 B 文件抓首轮 `[perf]` 基线（`out/perf/upload112.log`）
-- [ ] 解决 8852CU BT：板端 `/mnt/D` 只有 `rtl8822cu_fw.bin`，ROM 对早期 HCI 0x0c03 返回失败；需提供 `rtl8852cu_fw(_v2).bin`（或内嵌）并验证 BLE 唤醒
+- [ ] 解决 8852CU BT：已把 `rtl8852cu_fw_v2.bin`/`rtl8852cu_config.bin` 放入 SDK `data/UDISK` 并改为先下载固件（不再 ROM 阶段发 HCI reset），但串口 OTA 不写 rootfs，板端 `/mnt/D` 仍无文件；下次完整 FEL 写卡（或把固件内嵌/写到 `/mnt/E` 可写分区）后验证 BLE 唤醒
+- [x] 修复 Kestrel bulk-OUT 卡死：`tx_sync` 首帧/失败自动 `clear_halt` + 一次重试，`tx_async` 超时限制 250ms，失败日志限流（实验 113，CRC `5c848156` 已串口 OTA `out/perf/flash113c.log`）
+- [~] 实验 113 采集 `out/perf/upload113.log`：待用户发送 87.8 MB 文件，验证 mgmt `0x05` 长时间 TX 不再卡死并抓 RTL8852CU 首轮基线
 - [ ] 首轮基线后按 Kestrel 特性优化 RX：评估 `--no-rxba` vs Kestrel 硬件 `AcceptBlockAck` + `--no-amsdu`/A-MSDU、异步 TX（当前 `tx_async` 仍同步 bulk-OUT）、RX worker/缓冲与 USB 并发
 
 ## P5 · 产品化

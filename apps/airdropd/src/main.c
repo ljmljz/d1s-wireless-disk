@@ -28,7 +28,7 @@
 #define RTL_WIFI_CHIP_NAME        "RTL8852CU"
 #define RTL_WIFI_DEFAULT_PID      0xc85a
 #define RTL_WIFI_DEFAULT_PID_STR  "c85a"
-#define RTL_WIFI_DEFAULT_BT_FW    "/mnt/D/rtl8852cu_fw.bin"
+#define RTL_WIFI_DEFAULT_BT_FW    "/mnt/D/rtl8852cu_fw_v2.bin"
 #define RTL_WIFI_BT_ROM_VERSION   0
 /* Keep the shared AirDrop application logic on the selected driver's API. */
 #define rtl8822cu_dev                    rtl8852cu_dev

@@ -10,6 +10,7 @@
 - 构建与打包：`out/build-rtl8852cu-4.log`，`melis30.elf` text 3,559,584 / data 2,201,448 / bss 432,848；`out/pack-rtl8852cu-card.log`，`melis_pkg_nor.fex` 1,359,872 B CRC `55bccab9`。注意默认 `pack -a nor` 会因 8M NOR `bootA` 1 MiB 小于新包而失败；串口 OTA 包用 `pack -a sdcard` 生成，写入 SD LBA 32800/73728/79872。
 - 串口 OTA 与启动日志 `out/perf/flash112.log`：`0bda:c85a` iface2，Wi-Fi 端点 bulk-IN `0x84` + bulk-OUT `0x05/06/07/09`，chip_id `0x52`，`die-id 0x52 (8852C), cut 1`，`u2_nic` 414160 B 固件下载成功，BB/RF 与 DACK/RX-DCK/IQK 校准完成，TX 队列 ep 0x05/0x09，RX loop 启动，`Kestrel station identity armed (hardware ACK + RX BlockAck)`；已观察到 AWDL peer（ch149）与开窗（`openms=3708/schedms=3341`）。当前驱动仍沿用实验 111 启动参数（`--diag --no-amsdu --rx-workers 1 --tx-ampdu --rx-reorder-timeout-ms 5 --no-rxba`，延迟 ACK），首轮 87.8 MB 上传基线写入 `out/perf/upload112.log`。
 - 驱动侧关键差异已移植：Kestrel 数据速率默认 VHT 2SS MCS7/80/SGI（NekoDrop USB 配方）；`get_tsf` 优先 RX 描述符 1 MHz TSF 域；`MelisTransport::tx_async` 仍是同步 bulk-OUT（后续优化点）；BT 尚缺 `rtl8852cu_fw(_v2).bin`（板端仅 `rtl8822cu_fw.bin`，ROM 早期 HCI reset 返回 `rc=-5`），Wi-Fi/AWDL 不受影响。后续先以本基线定位 Kestrel 真机瓶颈，再评估 Kestrel 硬件 `AcceptBlockAck`/A-MSDU、RX worker 与异步 TX。
+- 实验 113（`out/perf/flash113c.log`，CRC `5c848156`）：首版运行时 Kestrel mgmt bulk-OUT ep `0x05` 约 1551 帧后全部超时（`out/perf/bringup112-txstall.log`），单核主循环被 1s 同步超时拖死。已加首帧/失败 `clear_halt` + 一次重试、`tx_async` 超时 ≤250ms、失败日志限流；BT 改为 ROM 阶段直接下载 `rtl8852cu_fw_v2.bin`+`rtl8852cu_config.bin`，并把两文件放入 SDK `data/UDISK`（串口 OTA 不更新 ROOTFS，板端 `/mnt/D` 暂未生效，需下次完整 FEL 写卡）。`out/perf/upload113.log` 采集已启动，待 87.8 MB 首轮性能基线。
 
 ## 1. 本机实测与证据边界
 

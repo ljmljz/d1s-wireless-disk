@@ -548,7 +548,20 @@ int rtl8852cu_bt_load_fw_file_cfg(struct rtl8852cu_bt *bt, const char *fw_path,
 
 int rtl8852cu_bt_load_fw_file(struct rtl8852cu_bt *bt, const char *path)
 {
-    return rtl8852cu_bt_load_fw_file_cfg(bt, path, NULL);
+    if (!bt || !path)
+        return RTW_EINVAL;
+    char cfg_path[512];
+    cfg_path[0] = 0;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    const char *mark = strstr(base, "_fw");
+    if (mark) {
+        size_t dirlen = slash ? (size_t)(slash - path + 1) : 0;
+        snprintf(cfg_path, sizeof(cfg_path), "%.*s%.*s_config.bin",
+                 (int)dirlen, path, (int)(mark - base), base);
+    }
+    return rtl8852cu_bt_load_fw_file_cfg(bt, path,
+                                         cfg_path[0] ? cfg_path : NULL);
 }
 
 const struct bt_hci_ops *rtl8852cu_bt_hci_ops(struct rtl8852cu_bt *bt)

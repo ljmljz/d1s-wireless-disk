@@ -116,6 +116,9 @@ class MelisTransport final : public ITransport {
   std::atomic<uint64_t> rx_timeouts_{0};
   std::atomic<uint64_t> rx_errs_{0};
   std::atomic<uint32_t> rx_max_len_{0};
+  std::atomic<uint32_t> tx_wedged_{0};
+  std::atomic<uint32_t> tx_first_{1};
+  std::atomic<uint32_t> tx_fail_logs_{0};
 
   int ctrl(uint8_t rtype, uint8_t req, uint16_t val, uint16_t idx, void *data, uint16_t len) {
     ctrl_xfers_.fetch_add(1, std::memory_order_relaxed);
@@ -152,22 +155,55 @@ public:
   uint64_t ctrl_xfers() const override { return ctrl_xfers_.load(std::memory_order_relaxed); }
 
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len, unsigned timeout_ms) override {
-    int r = tx_sync(ep, buf, len, (int)timeout_ms);
+    /* Kestrel's bulk-OUT is a store-and-forward frame plane: 475B on HS
+     * completes in microseconds, so cap the wait and recover a wedged
+     * endpoint below instead of blocking the single-core AWDL loop for 1 s. */
+    unsigned tmo = timeout_ms ? timeout_ms : 200u;
+    if (tmo > 250u)
+      tmo = 250u;
+    int r = tx_sync(ep, buf, len, (int)tmo);
     return r >= 0;
   }
   int tx_sync(uint8_t ep, uint8_t *buf, size_t len, int timeout_ms) override {
-    uint32_t act = 0;
-    tx_submitted_.fetch_add(1, std::memory_order_relaxed);
-    int rc = rtl8852cu_usb_wifi_bulk_out(ep, buf, (uint32_t)len,
-                                         timeout_ms > 0 ? (uint32_t)timeout_ms : 500u, &act);
-    if (rc != 0 || act != len) {
+    /* Match the libusb transport: clear a stale halt before the first TX and
+     * after a timeout/STALL wedge. Melis EHCI can leave the bulk-OUT toggle
+     * halted after a firmware/chip hiccup; without clear_halt every following
+     * bulk-OUT times out forever. */
+    const bool first = tx_first_.exchange(0, std::memory_order_relaxed) != 0;
+    if (first || tx_wedged_.exchange(0, std::memory_order_relaxed) != 0) {
+      int hr = rtl8852cu_usb_wifi_clear_halt(ep);
+      printf("[wifi] TX ep=0x%02x clear_halt rc=%d (%s)\n", ep, hr,
+             first ? "first" : "recover");
+    }
+    uint32_t attempt = 0;
+    for (; attempt < 2; attempt++) {
+      uint32_t act = 0;
+      tx_submitted_.fetch_add(1, std::memory_order_relaxed);
+      int rc = rtl8852cu_usb_wifi_bulk_out(
+          ep, buf, (uint32_t)len,
+          timeout_ms > 0 ? (uint32_t)timeout_ms : 500u, &act);
+      if (rc == 0 && act == len) {
+        tx_last_rc_.store(0, std::memory_order_relaxed);
+        return (int)act;
+      }
+      int err = rc ? rc : devourer::kTxShortWriteRc;
       tx_failed_.fetch_add(1, std::memory_order_relaxed);
-      tx_last_rc_.store(rc ? rc : devourer::kTxShortWriteRc, std::memory_order_relaxed);
+      tx_last_rc_.store(err, std::memory_order_relaxed);
       tx_last_timeout_.store(rc == -110, std::memory_order_relaxed);
+      uint32_t nlog = tx_fail_logs_.fetch_add(1, std::memory_order_relaxed);
+      if (nlog < 8 || (nlog % 1000u) == 0)
+        printf("[wifi] TX ep=0x%02x fail attempt=%u rc=%d act=%u/%u\n",
+               ep, attempt, rc, act, (unsigned)len);
+      if (attempt == 0) {
+        int hr = rtl8852cu_usb_wifi_clear_halt(ep);
+        if (nlog < 8 || (nlog % 1000u) == 0)
+          printf("[wifi] TX ep=0x%02x clear_halt rc=%d retry\n", ep, hr);
+        continue;
+      }
+      tx_wedged_.store(1, std::memory_order_relaxed);
       return -1;
     }
-    tx_last_rc_.store(0, std::memory_order_relaxed);
-    return (int)act;
+    return -1;
   }
   void rx_loop(int buf_size, int n_xfers, const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override {
