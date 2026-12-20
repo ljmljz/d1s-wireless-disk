@@ -21,6 +21,7 @@ struct rtl8852cu_melis_usb_info {
 int rtl8852cu_usb_melis_init(void);
 int rtl8852cu_usb_melis_wifi_present(void);
 int rtl8852cu_usb_melis_bt_present(void);
+int rtl8852cu_usb_melis_reset(void);
 int rtl8852cu_usb_melis_get_wifi(struct rtl8852cu_melis_usb_info *out);
 int rtl8852cu_usb_melis_get_bt(struct rtl8852cu_melis_usb_info *out);
 
@@ -42,6 +43,9 @@ int rtl8852cu_usb_bt_bulk_in(uint8_t ep, void *data, uint32_t len,
 int rtl8852cu_usb_bt_intr_in(uint8_t ep, void *data, uint32_t len,
                              uint32_t timeout_ms, uint32_t *actual);
 int rtl8852cu_usb_bt_clear_halt(uint8_t ep);
+int rtl8852cu_usb_bt_set_alt0(void);
+int rtl8852cu_usb_bt_has_alt1(void);
+int rtl8852cu_usb_bt_select_alt1(uint8_t *ep_in, uint8_t *ep_out);
 
 #ifdef __cplusplus
 }

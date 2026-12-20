@@ -2139,6 +2139,58 @@ void HalKestrel::coex_mac_init() {
                 r::B_AX_GNT_BT_RX_SW_CTRL | r::B_AX_GNT_BT_TX_SW_CTRL);
 }
 
+void HalKestrel::coex_mac_init_late() {
+  namespace r = kestrel::reg;
+  if (_variant != ChipVariant::C8852C)
+    return;
+  /* Remaining pieces of Linux rtw8852c_btc_init_cfg that touch the live PHY:
+   * RF LUT trx-mask pages (BTC_BT_SS_GROUP/BTC_BT_TX_GROUP), RF WLSEL debug
+   * off, and the WLAN-active scoreboard + BT_PLT PTA traffic grants. The
+   * scoreboard tells the combo BT controller WLAN is initialized and active;
+   * BT_PLT enables the PTA's per-packet grant path (WL requests get granted).
+   * Without these the BT controller accepts every HCI LE command but its
+   * shared-antenna RF path stays silent on air. */
+  auto set_trx_mask = [&](uint8_t path, uint32_t group, uint32_t val) {
+    rf_wrf(path, r::RR_LUTWE, r::RFREG_MASK, 0x20000u);
+    rf_wrf(path, r::RR_LUTWA, r::RFREG_MASK, group);
+    rf_wrf(path, r::RR_LUTWD0, r::RFREG_MASK, val);
+    rf_wrf(path, r::RR_LUTWE, r::RFREG_MASK, 0x0);
+  };
+  /* rtw8852c_btc_set_rfe: rfe_type 0 or odd -> 2-antenna shared BTG;
+   * even non-zero -> 3-antenna dedicated BT. */
+  const bool shared = (_rfe_type == 0 || (_rfe_type & 1u));
+  const uint32_t ss_val = shared ? 0x5ffu : 0x5dfu;
+  set_trx_mask(0, r::BTC_BT_SS_GROUP, ss_val);
+  set_trx_mask(1, r::BTC_BT_SS_GROUP, ss_val);
+  if (shared)
+    set_trx_mask(0, r::BTC_BT_TX_GROUP, 0x5ffu);
+  rf_wrf(0, r::RR_WLSEL, r::RFREG_MASK, 0);
+  rf_wrf(1, r::RR_WLSEL, r::RFREG_MASK, 0);
+
+  /* rtw89_mac_cfg_sb: preserve fw bits [30:24], set toggle + TP_MAJOR notify,
+   * driver bits = ACTIVE(0) | ON(1) | BTLOG(14). Yields 0x81004003. */
+  uint32_t sb = _device.rtw_read32(r::R_AX_SCOREBOARD);
+  uint32_t fw = (sb >> 24) & 0x7fu;
+  fw &= ~1u; /* clear BTGS1 notify */
+  fw |= (r::MAC_AX_NOTIFY_TP_MAJOR & 0x7fu);
+  const uint32_t sb_val = r::B_AX_TOGGLE | ((fw & 0x7fu) << 24) |
+                          (0x4003u & r::B_MAC_AX_SB_DRV_MASK);
+  _device.rtw_write32(r::R_AX_SCOREBOARD, sb_val);
+
+  /* rtw89_mac_cfg_plt_ax(BTC_PLT_GNT_WL, BTC_PLT_GNT_WL): PLT_EN +
+   * TX/RX_PLT_GNT_WL = 0x111. */
+  const uint16_t plt = _device.rtw_read16(r::R_AX_BT_PLT);
+  _device.rtw_write16(r::R_AX_BT_PLT,
+                      static_cast<uint16_t>((plt & ~0x1ffu) |
+                                            r::BTC_PLT_GNT_WL_BITS));
+  delay_us(1000);
+  _logger->info("Kestrel coex: 8852C late PTA ready "
+                "(shared={} rfe=0x{:02x} SB=0x{:08x}->0x{:08x} PLT=0x{:08x})",
+                shared ? 1 : 0, _rfe_type, sb,
+                _device.rtw_read32(r::R_AX_SCOREBOARD),
+                static_cast<uint32_t>(_device.rtw_read16(r::R_AX_BT_PLT)));
+}
+
 void HalKestrel::enable_bb_rf() {
   /* set_enable_bb_rf(1) (hw.c set_enable_bb_rf, enable==1 8852B branch) — the
    * vendor runs this in mac_hal_init immediately after FWDL, before sys_init
@@ -2263,6 +2315,8 @@ bool HalKestrel::phy_bb_rf_init(uint8_t rfe_type, uint8_t cut) {
     kestrel_halrf_rfk_init(_halrf_ctx);
     _halrf_rfk_inited = true;
   }
+  /* Post-PHY 8852C combo coexistence setup (RF LUT masks, scoreboard, PLT). */
+  coex_mac_init_late();
   return true;
 }
 
@@ -2333,6 +2387,7 @@ int HalKestrel::halbb_efuse_get_info(void *dev, unsigned int id, void *value,
 }
 
 void HalKestrel::ensure_vnd_ctx(uint8_t cut, uint8_t rfe_type) {
+  _rfe_type = rfe_type;
   if (_halbb_bridge)
     return;
   auto *br = new kestrel_halbb_bridge{};
@@ -3003,6 +3058,10 @@ bool HalKestrel::set_channel(uint8_t channel, ChannelWidth_t bw,
    * both chips: per-band gain-error, hidden/normal efuse RX gain, band
    * mode-sel, SCO comp, BW/RXBB/ADC, CCK enable. */
   vnd_bb_ctrl_bw_ch(channel, center, bw, band_type);
+  /* Vendor normal-mode BTG routing (non-MP path in halbb is a no-op): share
+   * path B with the combo BT on 2.4 GHz, restore normal 2-path on 5/6 GHz. */
+  if (_variant == ChipVariant::C8852C && _halbb_ctx)
+    kestrel_halbb_ctrl_btg(_halbb_ctx, is_2g ? 1 : 0);
   /* Vendored halrf IQK, both chips. The 0xbff8 one-shot-done poll depends on
    * the NCTL micro-engine, which vnd_rf_iqk loads lazily on first call
    * (kestrel_halrf_rfk_init — also LCK/RCK, the SI reset and the efuse trim).

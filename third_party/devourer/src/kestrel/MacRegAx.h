@@ -1754,6 +1754,29 @@ constexpr uint32_t B_AX_GNT_WL_RFC_S0_SWCTRL = 1u << 2;
 constexpr uint32_t B_AX_GNT_WL_BB_VAL = 1u << 1;
 constexpr uint32_t B_AX_GNT_WL_BB_SWCTRL = 1u << 0;
 constexpr uint16_t R_AX_GNT_VAL_V1 = 0xDA4C;
+/* RTL8852C coex bring-up bits mirroring rtw89 (rtw8852c_btc_init_cfg /
+ * rtw89_mac_cfg_plt_ax / rtw89_mac_cfg_sb). The scoreboard and BT_PLT block
+ * are the pieces the combo BT firmware uses to know WLAN is up and to let
+ * the PTA grant BT-requested airtime; the RF LUT groups are the coexistence
+ * trx-mask pages programmed after the radio tables load. */
+constexpr uint16_t R_AX_SCOREBOARD = 0x00AC;
+constexpr uint32_t B_AX_TOGGLE = 1u << 31;
+constexpr uint32_t B_MAC_AX_SB_FW_MASK = 0x7fu << 24;
+constexpr uint32_t B_MAC_AX_SB_DRV_MASK = 0xffffffu;
+constexpr uint32_t MAC_AX_NOTIFY_TP_MAJOR = 0x81;
+constexpr uint16_t R_AX_BT_PLT = 0xC67C;
+constexpr uint32_t B_AX_PLT_EN = 1u << 8;
+constexpr uint32_t B_AX_TX_PLT_GNT_WL = 1u << 0;
+constexpr uint32_t B_AX_RX_PLT_GNT_WL = 1u << 4;
+constexpr uint32_t BTC_PLT_GNT_WL_BITS =
+    B_AX_PLT_EN | B_AX_TX_PLT_GNT_WL | B_AX_RX_PLT_GNT_WL;
+constexpr uint8_t RR_WLSEL = 0x02;
+constexpr uint8_t RR_LUTWE = 0xef;
+constexpr uint8_t RR_LUTWA = 0x33;
+constexpr uint8_t RR_LUTWD0 = 0x3f;
+constexpr uint32_t RFREG_MASK = 0xfffffu;
+constexpr uint32_t BTC_BT_SS_GROUP = 0x0;
+constexpr uint32_t BTC_BT_TX_GROUP = 0x2;
 constexpr uint32_t LTE_WRITE_CMD = 0xC00F0000; /* | offset */
 constexpr uint32_t B_AX_LTE_MUX_CTRL_PATH = 1u << 26; /* R_AX_LTE_CTRL+3 bit5 rdy */
 

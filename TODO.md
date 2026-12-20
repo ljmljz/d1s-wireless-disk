@@ -188,10 +188,13 @@
 - [x] `pack -a sdcard` 成功（`out/pack-rtl8852cu-card.log`，包 1,359,872 B，CRC `55bccab9`）；默认 8M NOR 的 bootA 1 MiB 已装不下新包，需勿用默认 `pack` 做 NOR 恢复
 - [x] 串口 OTA 上板（`out/perf/flash112.log`）：`[rtl_usb] WiFi iface=2 vid=0bda pid=c85a`、4 bulk-OUT `0x05/06/07/09`、chip_id 0x52、`die-id 0x52 (8852C), cut 1`、`u2_nic (414160 bytes)`、BB/RF/DACK/RX-DCK/IQK、`Kestrel station identity armed`、TX bulk-OUT 0x05/0x09、RX loop 启动
 - [~] 上板后已发现 AWDL peer（ch149 开窗，`peers=2`），待 iPhone 发送同一 87,820,487 B 文件抓首轮 `[perf]` 基线（`out/perf/upload112.log`）
-- [~] 解决 8852CU BT：参照 rtl-wireless-disk 的固件路径/下载语义，已内嵌 `rtl8852cu_fw_v2.bin`+`rtl8852cu_config.bin` 到驱动（`rtl8852cu_bt_fw_data.c`）并自动回退；首次内嵌下载 `0xfc20` 后中断事件端点返回 `rc=-5`，已补 BT 三端点 `clear_halt`（待刷入验证）
+- [x] 解决 8852CU BT：参照 rtl-wireless-disk 的固件路径/下载语义，已内嵌 `rtl8852cu_fw_v2.bin`+`rtl8852cu_config.bin` 到驱动（`rtl8852cu_bt_fw_data.c`）并自动回退；修复 Melis USB 超时码 `-116` 映射、复合设备 `usb_reset_device`、BT 三端点 `clear_halt`；实测 ROM/FW 版本查询成功（`lmp_subver=0x7225`）、BD_ADDR 读取与 BLE 控制器就绪（`out/perf/flash121.log`）
 - [x] 修复 Kestrel bulk-OUT 卡死：`tx_sync` 首帧/失败自动 `clear_halt` + 一次重试，`tx_async` 超时限制 250ms，失败日志限流（实验 113，CRC `5c848156` 已串口 OTA `out/perf/flash113c.log`）
-- [~] 实验 113 采集 `out/perf/upload113.log`：待用户发送 87.8 MB 文件，验证 mgmt `0x05` 长时间 TX 不再卡死并抓 RTL8852CU 首轮基线
-- [ ] 首轮基线后按 Kestrel 特性优化 RX：评估 `--no-rxba` vs Kestrel 硬件 `AcceptBlockAck` + `--no-amsdu`/A-MSDU、异步 TX（当前 `tx_async` 仍同步 bulk-OUT）、RX worker/缓冲与 USB 并发
+- [x] 串口 OTA 可靠性：`serial_upgrade.c` 接收 UART 帧期间进入 `rt_enter_critical()`，避免异步日志/调度打断 1.5 Mbaud 帧；后续多次 OTA 一次成功（`flash120/121/122/123.log`）
+- [x] 修复 8852CU BLE 不出空口 / iPhone 找不到设备：补齐 Linux `rtw8852c_btc_init_cfg` 的 late PTA 初始化（RF LUT trx mask、WLSEL、WLAN-active scoreboard `0x81004003`、`R_AX_BT_PLT=0x111`），按 2.4G/5G 调用 vendor `halbb_ctrl_btg_8852c`，使共享天线 BT RF 实际发射；HCI 补 `LE Set Event Mask`/LE Meta，让板端扫描可收到 LE Advertising Report（验证 BT RF 收发）
+- [x] 真机验证 AirDrop 发现与接收：iPhone AirDrop 面板出现 `RTL8852CU-Drop`；发送 87,820,487 B 文件后板端 `/Upload` 收完并落盘 `IMG_4274.MOV`（87,820,487 B）+ `._IMG_4274.MOV`（1,208 B），TLS/HTTP 200/peer close_notify 正常；`out/perf/upload123.log`、`out/perf/after123.log`。iPhone 界面在传输中显示“等待中”但文件完整落盘（与实验 103 现象一致）
+- [~] Kestrel 吞吐基线：本次 87.8 MB 主文件约 52 s 收到 83.9 MB（收尾日志在抓包空档未完整记录，预计总耗时 ~54 s、约 1.6 MB/s），`rxdata=61887`、`tx=32294`、`openms=45878`、`txfail=0`、`usb crc/errs=0`；当前仍用 `--no-rxba` 单帧路径且临时开启 BLE 诊断扫描/日志（待清理后抓完整 `[perf]` 基线）
+- [ ] 下一轮按 Kestrel 特性优化 RX 并复测 87.8 MB：清理 BLE 诊断扫描/刷屏，尝试 Kestrel 硬件 `AcceptBlockAck` + A-MPDU/A-MSDU（`--no-rxba` 对比）、RX workers/缓冲、异步/批量 TX（当前 `tx_async` 仍同步 bulk-OUT）、减少主机 `[seqdiag]` 打印开销，目标 10 MB/s
 
 ## P5 · 产品化
 

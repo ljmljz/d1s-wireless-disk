@@ -40,8 +40,11 @@ static rtw_err_t usb_ctrl(struct rtw_usb_dev *dev, uint8_t req_type,
     (void)dev;
     int rc = rtl8852cu_usb_bt_control(req_type, request, value, index,
                                       data, len, 1000);
-    if (rc < 0)
-        return rc == -110 ? RTW_ETIMEDOUT : RTW_EIO;
+    if (rc < 0) {
+        printf("[bt] usb_ctrl req=0x%02x/%u len=%u raw_rc=%d\n", req_type,
+               request, (unsigned)len, rc);
+        return (rc == -116 || rc == -110) ? RTW_ETIMEDOUT : RTW_EIO;
+    }
     return RTW_OK;
 }
 
@@ -51,7 +54,7 @@ static rtw_err_t usb_bulk_out(struct rtw_usb_dev *dev, const void *buf,
     uint32_t actual = 0;
     int rc = rtl8852cu_usb_bt_bulk_out(dev->ep_out, buf, len,
                                        timeout_ms ? timeout_ms : 1000, &actual);
-    if (rc == -110)
+    if (rc == -116 || rc == -110)
         return RTW_ETIMEDOUT;
     if (rc != 0)
         return RTW_EIO;
@@ -83,7 +86,7 @@ static rtw_err_t usb_intr_in(struct rtw_usb_dev *dev, void *buf, uint32_t len,
     uint32_t got = 0;
     int rc = rtl8852cu_usb_bt_intr_in(dev->ep_intr, buf, len,
                                       timeout_ms ? timeout_ms : 1, &got);
-    if (rc == -110) {
+    if (rc == -116 || rc == -110) {
         if (actual)
             *actual = 0;
         return RTW_ETIMEDOUT;
@@ -169,11 +172,15 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
     self->usb.hcd_priv = self;
 
     rt_thread_mdelay(300);
-    /* Same as rtl-wireless-disk BT open: the combo's BT endpoints can be
-     * left halted by a prior probe/reset; clear all three before HCI. */
-    (void)rtl8852cu_usb_bt_clear_halt(info.ep_out);
-    (void)rtl8852cu_usb_bt_clear_halt(info.ep_in);
-    (void)rtl8852cu_usb_bt_clear_halt(info.ep_intr);
+    bool h4 = false;
+    if (rtl8852cu_usb_bt_has_alt1()) {
+        printf("[bt] BT alt1 reported\n");
+    }
+    /* Clear halted endpoints before HCI. */
+    int h0 = rtl8852cu_usb_bt_clear_halt(info.ep_out);
+    int h1 = rtl8852cu_usb_bt_clear_halt(info.ep_in);
+    int h2 = info.ep_intr ? rtl8852cu_usb_bt_clear_halt(info.ep_intr) : 0;
+    printf("[bt] clear_halt out/in/intr rc=%d/%d/%d\n", h0, h1, h2);
     struct rtl8852cu_bt_config bcfg;
     memset(&bcfg, 0, sizeof(bcfg));
     bcfg.ep_cmd = info.ep_out;
@@ -184,6 +191,7 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
     bcfg.pid = info.pid;
     bcfg.rom_version = cfg ? cfg->rom_version : 0;
     bcfg.key_id = cfg ? cfg->key_id : 0;
+    bcfg.h4 = h4;
     if (rtl8852cu_bt_probe(&self->bt, &self->usb, &k_bt_usb_ops,
                            &k_bt_os_ops, &bcfg) != RTW_OK) {
         set_err(err, err_cap, "rtl8852cu_bt_probe failed");
@@ -191,6 +199,33 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
         return NULL;
     }
     self->hci_ops = rtl8852cu_bt_hci_ops(&self->bt);
+    if (self->hci_ops && self->hci_ops->send_cmd) {
+        uint8_t r[16];
+        size_t rl = sizeof(r);
+        memset(r, 0, sizeof(r));
+        int rc = self->hci_ops->send_cmd(self->hci_ops->priv, 0x1001, NULL, 0,
+                                         r, &rl, 2000);
+        if (rc == 0 && rl >= 9) {
+            printf("[bt] ROM local-ver status=%u hci_ver=0x%02x hci_rev=0x%04x "
+                   "lmp_ver=0x%02x manuf=0x%04x lmp_subver=0x%04x\n",
+                   r[0], r[1], (unsigned)(r[2] | (r[3] << 8)), r[4],
+                   (unsigned)(r[5] | (r[6] << 8)),
+                   (unsigned)(r[7] | (r[8] << 8)));
+        } else {
+            printf("[bt] ROM local-ver rc=%d rlen=%u\n", rc, (unsigned)rl);
+        }
+        rl = sizeof(r);
+        memset(r, 0, sizeof(r));
+        rc = self->hci_ops->send_cmd(self->hci_ops->priv, 0xfc6d, NULL, 0,
+                                     r, &rl, 2000);
+        if (rc == 0 && rl >= 2) {
+            printf("[bt] ROM version status=%u version=%u\n", r[0], r[1]);
+            if ((!cfg || cfg->rom_version == 0) && r[0] == 0 && r[1] != 0)
+                self->bt.cfg.rom_version = r[1];
+        } else {
+            printf("[bt] ROM version query rc=%d rlen=%u\n", rc, (unsigned)rl);
+        }
+    }
 
     /* Realtek USB BT boots a ROM bootloader that only speaks the vendor
      * 0xfc20 firmware download; standard HCI Reset/Read Version stall until
@@ -227,6 +262,21 @@ struct rtl8852cu_bt_melis *rtl8852cu_bt_melis_open(
         return NULL;
     }
     rt_thread_mdelay(200);
+    if (self->hci_ops && self->hci_ops->send_cmd) {
+        uint8_t r[16];
+        size_t rl = sizeof(r);
+        memset(r, 0, sizeof(r));
+        int rc = self->hci_ops->send_cmd(self->hci_ops->priv, 0x1001, NULL, 0,
+                                         r, &rl, 2000);
+        if (rc == 0 && rl >= 9) {
+            printf("[bt] FW local-ver status=%u hci_ver=0x%02x hci_rev=0x%04x "
+                   "lmp_subver=0x%04x\n",
+                   r[0], r[1], (unsigned)(r[2] | (r[3] << 8)),
+                   (unsigned)(r[7] | (r[8] << 8)));
+        } else {
+            printf("[bt] FW local-ver rc=%d rlen=%u\n", rc, (unsigned)rl);
+        }
+    }
     return self;
 }
 

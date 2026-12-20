@@ -143,6 +143,12 @@ void kestrel_halbb_ctrl_bw_ch(struct kestrel_halbb_ctx *ctx, unsigned char pri_c
                    HW_PHY_0);
 }
 
+void kestrel_halbb_ctrl_btg(struct kestrel_halbb_ctx *ctx, int btg) {
+  if (!ctx)
+    return;
+  halbb_ctrl_btg(&ctx->bb, btg != 0);
+}
+
 /* halbb_edcca.c (and halbb_dig.c) call the auto-diagnostic notifier from
  * halbb_auto_dbg.c, which is not vendored here: a no-op keeps the EDCCA
  * object linkable on toolchains that do not drop unreferenced sections

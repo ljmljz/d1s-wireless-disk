@@ -31,6 +31,11 @@ static int bt_event_in(struct rtl8852cu_bt *bt, void *buf, uint32_t len,
     if (!bt->ready || !bt->usb_ops)
         return RTW_ENOSYS;
     struct rtw_usb_dev dev = bt->usb;
+    if (bt->cfg.h4) {
+        if (bt->usb_ops->bulk_in)
+            return bt->usb_ops->bulk_in(&dev, buf, len, timeout_ms, actual);
+        return RTW_ENOSYS;
+    }
     if (bt->usb_ops->intr_in && dev.ep_intr)
         return bt->usb_ops->intr_in(&dev, buf, len, timeout_ms, actual);
     if (bt->usb_ops->bulk_in && dev.ep_intr) {
@@ -121,11 +126,17 @@ static int rtl_send_cmd(void *priv, uint16_t opcode, const void *params,
     if (plen && params)
         memcpy(&pkt[3], params, plen);
     int rc;
-    if (bt->usb_ops->control)
+    if (bt->cfg.h4) {
+        uint8_t h4pkt[1 + 3 + 255];
+        h4pkt[0] = 0x01; /* HCI Command packet type */
+        memcpy(&h4pkt[1], pkt, (size_t)plen + 3);
+        rc = bt_bulk_out(bt, h4pkt, (uint32_t)plen + 4);
+    } else if (bt->usb_ops->control) {
         rc = bt->usb_ops->control(&bt->usb, 0x20, 0x00, 0, 0, pkt,
                                   (uint16_t)(plen + 3));
-    else
+    } else {
         rc = bt_bulk_out(bt, pkt, (uint32_t)plen + 3);
+    }
     if (rc != 0) {
         fprintf(stderr, "[bt] cmd op=0x%04x control failed rc=%d\n", opcode, rc);
         return -1;
@@ -142,17 +153,22 @@ static int rtl_send_acl(void *priv, uint16_t handle, const void *data,
     struct rtl8852cu_bt *bt = priv;
     if (!bt || !bt->ready || !data)
         return -1;
-    uint8_t *pkt = malloc((size_t)len + 4);
+    bool h4 = bt->cfg.h4;
+    uint8_t *pkt = malloc((size_t)len + 5);
     if (!pkt)
         return -1;
-    /* HCI ACL data over bulk OUT: handle_le16 + dlen_le16 + data, without
-     * the H4 0x02 packet-type byte. */
-    pkt[0] = (uint8_t)handle;
-    pkt[1] = (uint8_t)(handle >> 8);
-    pkt[2] = (uint8_t)len;
-    pkt[3] = (uint8_t)(len >> 8);
-    memcpy(&pkt[4], data, len);
-    int rc = bt_bulk_out(bt, pkt, (uint32_t)len + 4);
+    /* HCI ACL data over bulk OUT: handle_le16 + dlen_le16 + data.  Legacy
+     * USB HCI has no H4 packet-type byte; bulk serialization mode prefixes
+     * H4 0x02. */
+    size_t off = 0;
+    if (h4)
+        pkt[off++] = 0x02;
+    pkt[off + 0] = (uint8_t)handle;
+    pkt[off + 1] = (uint8_t)(handle >> 8);
+    pkt[off + 2] = (uint8_t)len;
+    pkt[off + 3] = (uint8_t)(len >> 8);
+    memcpy(&pkt[off + 4], data, len);
+    int rc = bt_bulk_out(bt, pkt, (uint32_t)(len + off + 4));
     free(pkt);
     return rc == 0 ? 0 : -1;
 }

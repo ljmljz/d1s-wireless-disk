@@ -186,14 +186,17 @@ def main():
         fcrc = zlib.crc32(seq_le + padded) & 0xffffffff
         frame = b'SFW1' + seq_le + padded + struct.pack('<I', fcrc)
         ok = False
-        for attempt in range(8):
+        for attempt in range(3):
             t.write(frame)
-            r = t.read_ack(5.0)
+            r = t.read_ack(2.5)
             if r == b'A':
                 ok = True
                 break
             if r == b'N':
                 continue
+            # Missing a byte makes the board's polled UART receiver time out
+            # after 2 s, emit N and return to the shell.  Restart from shell
+            # instead of stalling on retries at the wrong baud rate.
         if not ok:
             die('chunk %d failed' % seq)
         off += len(part)

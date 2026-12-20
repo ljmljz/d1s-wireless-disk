@@ -501,6 +501,7 @@ private:
   void rf_wrf(uint8_t path, uint32_t addr, uint32_t mask, uint32_t val);
   uint32_t rf_rrf(uint8_t path, uint32_t addr, uint32_t mask);
   uint8_t _cur_band_type = 1; /* band of the last set_channel (for FastRetune) */
+  uint8_t _rfe_type = 0x01;   /* efuse RFE type (coex antenna sharing) */
   /* The last set_channel, for set_channel_mac. */
   uint8_t _cur_primary = 0;
   uint8_t _cur_center = 0;
@@ -540,6 +541,9 @@ public:
   void cmac_dma_init();
   void usb_rx_agg_cfg();
   void coex_mac_init();                    /* LTE/BT coex bring-up */
+  /* Post-PHY 8852C coex pieces (RF trx-mask LUT, WLSEL, scoreboard, BT_PLT):
+   * must run after the vendored BB/RF tables + RFK prologue are loaded. */
+  void coex_mac_init_late();
   bool write_lte(uint32_t offset, uint32_t val); /* LTE-coex indirect write */
   bool read_lte(uint32_t offset, uint32_t &val); /* LTE-coex indirect read */
   void mac_enable_imr(); /* DMAC+CMAC0 error-interrupt masks (SER) + err-IMR */

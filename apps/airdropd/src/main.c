@@ -70,6 +70,7 @@
 #define rtl8822cu_usb_melis_init         rtl8852cu_usb_melis_init
 #define rtl8822cu_usb_melis_wifi_present rtl8852cu_usb_melis_wifi_present
 #define rtl8822cu_usb_melis_bt_present   rtl8852cu_usb_melis_bt_present
+#define rtl8822cu_usb_melis_reset        rtl8852cu_usb_melis_reset
 #else
 #include "rtl8822cu_devourer.h"
 #include "rtl8822cu_os.h"
@@ -1399,6 +1400,8 @@ int main(int argc, char **argv)
     (void)wifi_mgmt_init();
 
     struct rtl8822cu_dev *radio = NULL;
+    struct rtl8822cu_bt_melis *bt = NULL;
+    bool bt_opened_early = false;
     bool event_ready = !no_radio &&
         rt_event_init(&g_io_ready, "awdlio", RT_IPC_FLAG_FIFO) == RT_EOK;
     if (!no_radio) {
@@ -1409,6 +1412,38 @@ int main(int argc, char **argv)
         printf("[airdropd] usb wifi present=%d bt present=%d\n",
                rtl8822cu_usb_melis_wifi_present(),
                rtl8822cu_usb_melis_bt_present());
+        /* RTL8852CU combo: the BT HCI function can sit unresponsive to HCI
+         * until the composite USB device is port-reset (Linux rtw89/btusb
+         * does the same before bring-up). */
+        int rrc = rtl8822cu_usb_melis_reset();
+        printf("[airdropd] USB composite reset rc=%d\n", rrc);
+        rt_thread_mdelay(300);
+        /* Bring BT up before the Kestrel WiFi init: the combo BT ROM stops
+         * answering HCI control requests once WiFi powers/resets the chip. */
+        if (!no_bt) {
+            struct rtl8822cu_bt_melis_config bcfg;
+            memset(&bcfg, 0, sizeof(bcfg));
+            bcfg.rom_version = RTL_WIFI_BT_ROM_VERSION;
+            bcfg.key_id = 0;
+            bcfg.fw_path = bt_fw;
+            char berr[256] = {0};
+            bt = rtl8822cu_bt_melis_open(&bcfg, berr, sizeof(berr));
+            bt_opened_early = true;
+            if (!bt) {
+                fprintf(stderr, "[airdropd] Bluetooth unavailable: %s\n", berr);
+                if (require_bt)
+                    goto fail;
+            } else {
+                if (!rtl8822cu_bt_melis_fw_loaded(bt))
+                    fprintf(stderr,
+                            "[airdropd] Bluetooth firmware download failed (rc=%d); "
+                            "trying already-running controller\n",
+                            rtl8822cu_bt_melis_fw_status(bt));
+                else if (verbose)
+                    fprintf(stderr, "[airdropd] Bluetooth firmware downloaded\n");
+                airdrop_set_bt(rtl8822cu_bt_melis_hci_ops(bt));
+            }
+        }
         struct rtl8822cu_dev_config rcfg;
         memset(&rcfg, 0, sizeof(rcfg));
         rcfg.vid = vid;
@@ -1518,8 +1553,7 @@ int main(int argc, char **argv)
         return brc;
     }
 
-    struct rtl8822cu_bt_melis *bt = NULL;
-    if (!no_bt) {
+    if (!no_bt && !bt_opened_early) {
         struct rtl8822cu_bt_melis_config bcfg;
         memset(&bcfg, 0, sizeof(bcfg));
         bcfg.rom_version = RTL_WIFI_BT_ROM_VERSION;

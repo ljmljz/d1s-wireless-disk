@@ -60,6 +60,13 @@ void kestrel_halbb_ctrl_bw_ch(struct kestrel_halbb_ctx *ctx, unsigned char pri_c
                               unsigned char central_ch, unsigned char bw,
                               unsigned char band_type);
 
+/* 8852C BTG/antenna-share BB routing (vendor halbb_ctrl_btg_8852c):
+ * btg != 0 shares path B with the combo Bluetooth controller (2.4 GHz WL);
+ * btg == 0 restores normal 2-path operation (5 GHz WL). The vendored
+ * halbb only calls this in MP mode; devourer's raw bring-up runs it through
+ * the same vendor register sequence so BT can use the shared RF path. */
+void kestrel_halbb_ctrl_btg(struct kestrel_halbb_ctx *ctx, int btg);
+
 /* T-MAC TX path-com routing (halbb_ctrl_tx_path_tmac_8852c): the 0xD800..
  * 0xD820 path-com block (per-cut, via the MAC pwr-reg plane) + the 0x9a4 path
  * enable + both-path TSSI reset. Connects the BB IFFT output to the TX chain.

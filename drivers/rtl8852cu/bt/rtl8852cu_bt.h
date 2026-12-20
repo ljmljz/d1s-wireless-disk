@@ -22,6 +22,7 @@ struct rtl8852cu_bt_config {
     uint32_t speed;
     uint8_t rom_version;   /* from HCI 0xfc6d; 0 = RTL8852CU auto */
     uint8_t key_id;        /* 0 unless security-header patch is used */
+    bool h4;               /* USB bulk serialization mode (H:4 over bulk) */
 };
 
 struct rtl8852cu_bt {

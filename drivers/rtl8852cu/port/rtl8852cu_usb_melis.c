@@ -7,6 +7,7 @@
 #include "mod_devicetable.h"
 #include <usb.h>
 #include <usb_msg.h>
+#include "usb_gen_hub.h"
 
 struct melis_usb_iface {
     struct usb_device *udev;
@@ -19,6 +20,9 @@ struct melis_usb_iface {
     uint16_t vid;
     uint16_t pid;
     uint32_t speed;
+    int has_alt1;
+    uint8_t alt1_ep_in;
+    uint8_t alt1_ep_out;
     int ready;
 };
 
@@ -115,6 +119,34 @@ static int rtl_probe(struct usb_interface *intf, const struct usb_device_id *id)
         }
     }
     if (is_bt) {
+        /* Record alternate settings (bulk serialization mode = alt 1). */
+        tmp.has_alt1 = 0;
+        tmp.alt1_ep_in = 0;
+        tmp.alt1_ep_out = 0;
+        printf("[rtl_usb] BT altsettings=%u\n", intf->num_altsetting);
+        for (unsigned a = 0; a < intf->num_altsetting; a++) {
+            struct usb_host_interface *ha = &intf->altsetting[a];
+            printf("[rtl_usb]   alt[%u] alt=%u eps=%u\n", a,
+                   ha->desc.bAlternateSetting, ha->desc.bNumEndpoints);
+            uint8_t ai = 0, ao = 0;
+            for (int e = 0; e < ha->desc.bNumEndpoints; e++) {
+                struct usb_endpoint_descriptor *ep = &ha->endpoint[e].desc;
+                printf("[rtl_usb]     ep[%d] addr=0x%02x attr=0x%02x mps=%u\n",
+                       e, ep->bEndpointAddress, ep->bmAttributes,
+                       ep->wMaxPacketSize & 0x7ff);
+                if ((ep->bmAttributes & 0x03) == 2) {
+                    if (ep->bEndpointAddress & 0x80)
+                        ai = ep->bEndpointAddress;
+                    else
+                        ao = ep->bEndpointAddress;
+                }
+            }
+            if (ha->desc.bAlternateSetting == 1 && ai && ao) {
+                tmp.has_alt1 = 1;
+                tmp.alt1_ep_in = ai;
+                tmp.alt1_ep_out = ao;
+            }
+        }
         /* Some composite Realtek parts expose two e0/01 interfaces; keep the
          * HCI interface (with interrupt endpoint), preferring the first. */
         if (!g_bt.ready ||
@@ -162,6 +194,17 @@ static struct usb_device_id rtl_match_table[] = {
       .bInterfaceProtocol = 0x01, .driver_info = 2 },
     { 0 }
 };
+
+int rtl8852cu_usb_melis_reset(void)
+{
+    struct usb_device *udev = g_wifi.ready ? g_wifi.udev :
+                              (g_bt.ready ? g_bt.udev : NULL);
+    if (!udev)
+        return -19;
+    int rc = usb_reset_device(udev);
+    printf("[rtl_usb] usb_reset_device rc=%d\n", rc);
+    return rc;
+}
 
 int rtl8852cu_usb_melis_init(void)
 {
@@ -222,6 +265,9 @@ static int melis_dev_ctrl(struct usb_device *udev, uint8_t req_type,
                          len, timeout_ms ? (int)timeout_ms : 500);
     if (g_ctl_mutex)
         rt_mutex_release(g_ctl_mutex);
+    if (rc < 0)
+        printf("[rtl_usb] ctrl req_type=0x%02x req=0x%02x val=0x%04x len=%u rc=%d\n",
+               req_type, request, value, (unsigned)len, rc);
     return rc;
 }
 
@@ -259,7 +305,7 @@ int rtl8852cu_usb_bt_bulk_out(uint8_t ep, const void *data, uint32_t len,
 {
     if (!g_bt.ready || !g_bt.udev)
         return -19;
-    return melis_dev_bulk(g_bt.udev, usb_sndbulkpipe(g_bt.udev, ep),
+    return melis_dev_bulk(g_bt.udev, usb_sndbulkpipe(g_bt.udev, ep & 0x0f),
                           (void *)data, len, timeout_ms, actual, 0);
 }
 
@@ -268,7 +314,7 @@ int rtl8852cu_usb_bt_bulk_in(uint8_t ep, void *data, uint32_t len,
 {
     if (!g_bt.ready || !g_bt.udev)
         return -19;
-    return melis_dev_bulk(g_bt.udev, usb_rcvbulkpipe(g_bt.udev, ep),
+    return melis_dev_bulk(g_bt.udev, usb_rcvbulkpipe(g_bt.udev, ep & 0x0f),
                           data, len, timeout_ms, actual, 0);
 }
 
@@ -277,8 +323,40 @@ int rtl8852cu_usb_bt_intr_in(uint8_t ep, void *data, uint32_t len,
 {
     if (!g_bt.ready || !g_bt.udev)
         return -19;
-    return melis_dev_bulk(g_bt.udev, usb_rcvintpipe(g_bt.udev, ep),
+    return melis_dev_bulk(g_bt.udev, usb_rcvintpipe(g_bt.udev, ep & 0x0f),
                           data, len, timeout_ms, actual, 0);
+}
+
+int rtl8852cu_usb_bt_set_alt0(void)
+{
+    if (!g_bt.ready || !g_bt.udev)
+        return -19;
+    int rc = usb_set_interface(g_bt.udev, g_bt.iface_num, 0);
+    printf("[rtl_usb] BT set interface %u alt0 rc=%d\n", g_bt.iface_num, rc);
+    return rc;
+}
+
+int rtl8852cu_usb_bt_has_alt1(void)
+{
+    return g_bt.ready && g_bt.has_alt1;
+}
+
+int rtl8852cu_usb_bt_select_alt1(uint8_t *ep_in, uint8_t *ep_out)
+{
+    if (!g_bt.ready || !g_bt.udev || !g_bt.has_alt1)
+        return -19;
+    int rc = usb_set_interface(g_bt.udev, g_bt.iface_num, 1);
+    printf("[rtl_usb] BT set interface %u alt1 rc=%d\n", g_bt.iface_num, rc);
+    if (rc != 0)
+        return rc;
+    g_bt.ep_in = g_bt.alt1_ep_in;
+    g_bt.ep_out = g_bt.alt1_ep_out;
+    g_bt.ep_intr = 0;
+    if (ep_in)
+        *ep_in = g_bt.ep_in;
+    if (ep_out)
+        *ep_out = g_bt.ep_out;
+    return 0;
 }
 
 int rtl8852cu_usb_bt_clear_halt(uint8_t ep)
@@ -286,12 +364,14 @@ int rtl8852cu_usb_bt_clear_halt(uint8_t ep)
     unsigned int pipe;
     if (!g_bt.ready || !g_bt.udev)
         return -19;
-    if (ep & 0x80)
-        pipe = (ep & 0x0f) == g_bt.ep_intr
-                   ? usb_rcvintpipe(g_bt.udev, ep & 0x0f)
-                   : usb_rcvbulkpipe(g_bt.udev, ep & 0x0f);
-    else
+    if (ep & 0x80) {
+        if (g_bt.ep_intr && ep == g_bt.ep_intr)
+            pipe = usb_rcvintpipe(g_bt.udev, ep & 0x0f);
+        else
+            pipe = usb_rcvbulkpipe(g_bt.udev, ep & 0x0f);
+    } else {
         pipe = usb_sndbulkpipe(g_bt.udev, ep & 0x0f);
+    }
     return usb_clear_halt(g_bt.udev, pipe);
 }
 

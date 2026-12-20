@@ -13,6 +13,12 @@
 - 实验 113（`out/perf/flash113c.log`，CRC `5c848156`）：首版运行时 Kestrel mgmt bulk-OUT ep `0x05` 约 1551 帧后全部超时（`out/perf/bringup112-txstall.log`），单核主循环被 1s 同步超时拖死。已加首帧/失败 `clear_halt` + 一次重试、`tx_async` 超时 ≤250ms、失败日志限流；BT 改为 ROM 阶段直接下载 `rtl8852cu_fw_v2.bin`+`rtl8852cu_config.bin`，并把两文件放入 SDK `data/UDISK`（串口 OTA 不更新 ROOTFS，板端 `/mnt/D` 暂未生效，需下次完整 FEL 写卡）。`out/perf/upload113.log` 采集已启动，待 87.8 MB 首轮性能基线。
 - 实验 114（CRC `8f9f1a51`，`out/perf/flash114c.log`）：参照 `rtl-wireless-disk` 把 `rtl8852cu_fw_v2.bin`（112,953 B）+ `rtl8852cu_config.bin`（6 B）内嵌到驱动并自动回退，BT 首 fragment 在 ROM 下载后事件端点返回 `rc=-5`，已补 BT 端点 `clear_halt`（待刷入验证）；串口升级脚本增加日志行过滤/帧前静默避让解决 A/N 误判；devourer 启动完成后日志降为 Warn 去除 `tx.report` 刷屏。
 
+### 0.1 RTL8852CU 首次打通与真机上传基线（实验 115–123，2026-12-20）
+
+- 修复 8852CU BT（USB 复合 reset、超时 `-116`、内嵌 `RTL8852CU_fw_v2.bin`+config）并补齐 8852C 共存晚初始化（`HalKestrel::coex_mac_init_late`：RF LUT trx mask、WLSEL、`R_AX_SCOREBOARD` WLAN-active、`R_AX_BT_PLT=0x111`，以及 `kestrel_halbb_ctrl_btg()` 按 2.4G/5G 路由）后，iPhone AirDrop 面板成功看到 `RTL8852CU-Drop`（`out/perf/flash123.log`）。同时用 HCI Set Event Mask/LE Meta + 临时 BLE scan 确认板端 BT RF 能收到附近 Apple/通用 BLE 广播（`adv_report`），排除了 BT RF 静默。
+- 首次真机 87,820,487 B 上传（`out/perf/upload123.log`、`out/perf/after123.log`）：`/Discover` 200、`/Ask` 200、`/Upload` 在 52.1 s 已收到 83,892,582 B，随后 `peers=1 ok=2 fail=0 announced=87821695B`；板端文件验证 `IMG_4274.MOV=87,820,487 B` + AppleDouble `1,208 B`。估测全程约 54 s、主文件净吞吐约 1.6 MB/s（抓包在完成瞬间有空档，缺完整 `[perf] summary`）。本次 `rxdata=61887`、`rxbytes=95789659`、`tx=32294`、`txfail=0`、`rxagg paggr=0 maxrun=4 amsdu=0`，仍为 `--no-rxba` 单帧 + `--no-amsdu` + 5 ms 隐式重排 + 同步 TX 的基线，且临时开启 BLE 扫描/日志。
+- 下一步实验 124：先恢复 BLE adv-only 并去掉高频诊断输出，抓完整 `[perf]` 基线；再在 Kestrel 上验证硬件 `AcceptBlockAck`/RX BA + A-MSDU/A-MPDU（对照 `--no-rxba`）、RX worker/缓冲、异步批量 TX，目标 10 MB/s。
+
 ## 1. 本机实测与证据边界
 
 同一张 `IMG_4253.JPG`，主文件 1,920,963 B，另有 1,208 B AppleDouble 元数据。表中用主文件字节数除以服务端记录的 `/Upload` 耗时，1 MB = 1,000,000 B。各版本仅为单次样本，未控制手机对端时隙占比，不能把全部差异归于代码。
@@ -62,6 +68,8 @@
 | 实验 109（CRC `4f2ef6df`） | `--no-rxba` 单 MPDU 路径；56.40 s、`open_MBps=2.82`、`rxphy` 单 MPDU/PPDU；`rx_retry=4318`、`tcpdiag oos=11117`、`seq_gap=12886 seq_ooo=8312` | 56.40 s | 1.69 MB/s（rxbytes） | 目前大文件最快；但 OOS 反升，说明帧序异常非 A-MPDU 独有 |
 | 实验 110（CRC `21319b57`） | 单帧 + 隐式 5 ms 重排 + 邻居 IBSS 过滤 + `[seqdiag]`；79.68 s、`open_MBps=1.88`、`rx_retry=17826 (29%)`、`tcpdiag oos=5587`、`timeouts=223 missing=456 maxgap=12` | 79.68 s | 1.19 MB/s（rxbytes） | 隐式重排 OOS 11117→5587；确认真实永久缺口约 0.74%；seq_gap 误报来自跳过 Retry 帧 |
 | 实验 111（CRC `fbfecac0`，待刷入） | 去掉 `--ack-now` 改用 lwIP 延迟 ACK 以减少板端 ACK 竞争；桥接 seq 统计对 Retry=1 帧也更新；其余同 110 | 待测 | — | 已 build/pack，待恢复串口刷入；验证降低 ACK 发射是否改善重传率/吞吐 |
+| 实验 115–122（RTL8852CU） | 独立 Kestrel 驱动、BT 固件内嵌+USB 复合 reset、串口 OTA 临界区、8852C BTC v1 late PTA/BT_PLT/scoreboard/BTG 共存 | — | — | 修复 BLE 不出空口，iPhone 可见 `RTL8852CU-Drop` |
+| 实验 123（CRC `1c07f53a`） | 首次真机 RTL8852CU AirDrop 上传 87,820,487 B（单帧 `--no-rxba` 基线，临时 BLE scan 诊断） | ~54 s | ~1.6 MB/s | 文件完整落盘（+1,208 B）；缺完整 `[perf]`，待清理诊断后复测 |
 | 实验 102（无 PC 同 MAC 干扰） | `out/perf/upload101.log`；87.8 MB 69.10 s、1.37 MB/s、`open_MBps=2.08`、`oos=8361`、`rx_retry=4170`、`crc_self=1261`；确认 PC 同 MAC 干扰非吞吐主因 | 69.10 s | 1.37 MB/s | 与实验 100 一致 |
 | 实验 101（原始空口） | PC RTL8852CU 用户态单 MPDU 对发 RTL8822CU（ch149/80MHz VHT2SS MCS7）；1400/2304/3500/6000 B 板端接收 4.05/6.39/9.24/12.07 MB/s（交付率 93.8/94.8/93.8/77.6%）；无 8852CU USB 内核驱动 | 1–10 s/轮 | 4.05–12.07 MB/s | 板端空口接收远高于 iPhone 2.07 MB/s |
 

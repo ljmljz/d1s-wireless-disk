@@ -1,15 +1,18 @@
 # D1s Wireless Disk — AirDrop 接收/分享设备
 
 基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）**，
-**RTL8822CU（USB Wi-Fi/BT）** + **SD 卡存储**，
+**RTL8852CU（USB Wi-Fi 6/BT 5，兼容保留 RTL8822CU）** + **SD 卡存储**，
 运行 **Melis 4.0**，目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
 
 - 手机隔空投送（AirDrop）文件 → 设备保存到 SD 卡
 - 设备反向把文件分享给附近 Apple 设备（可选，视 AWDL 双向能力而定）
 - BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
 
-> 状态：宿主侧 AWDL/mDNS/HTTP/cpio/storage/BA/BLE 已实现并通过测试；
-> USB 8822CU 的 Wi-Fi raw TX 与 BT USB transport 仍需硬件 bring-up，见 [TODO.md](TODO.md)。
+> 状态（2026-12-20）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板，
+> BT 固件下载、BLE 唤醒广播、iPhone AirDrop 发现（`RTL8852CU-Drop`）已打通；
+> 真机 iPhone 发送 87,820,487 B 文件已完整落盘（主文件 + 1,208 B AppleDouble）。
+> 当前大文件约 1.6 MB/s，下一步按 [docs/07-performance.md](docs/07-performance.md)
+> 优化 Kestrel RX 聚合/Block Ack/异步 TX，目标 10 MB/s。见 [TODO.md](TODO.md)。
 
 ## 硬件与接法
 
@@ -17,7 +20,7 @@
 |----|------|
 | 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MB SPI NOR） |
 | SoC | Allwinner F133（与 D1s 同源，sun20iw1p1） |
-| Wi-Fi/BT | **RTL8822CU，USB1 Type-C HOST** |
+| Wi-Fi/BT | **RTL8852CU（默认）/ RTL8822CU（可选），USB1 Type-C HOST** |
 | 存储 | **SD 卡，TF 卡座 → SDC0（4-bit，可移除）** |
 | 板载 Wi-Fi | TL8189FQB2 → SDC1，**禁用** |
 | OS | Melis 4.0（RT-Thread 内核 + 全志中间件） |
@@ -28,9 +31,9 @@
 
 | 层 | 方案 | 说明 |
 |----|------|------|
-| Wi-Fi 驱动 | Realtek **vendor driver**（非 Linux rtw88） | `drivers/rtl8822cu/`，基线 thales v5.15.8.7 |
-| 注入/monitor | libc0607 的 TX injection 补丁 | AWDL 所需 raw TX |
-| BLE | RTL8822CU BT + HCI + LE advertising/scanning | `drivers/rtl8822cu/bt/`、`components/bluetooth/` |
+| Wi-Fi 驱动 | Kestrel C++ + Realtek halbb/halrf vendor C；可选旧 Jaguar3 vendor driver | `drivers/rtl8852cu/`（默认）、`drivers/rtl8822cu/`；SDK `RTL_WIFI_DRIVER=8852cu\|8822cu` |
+| 注入/monitor | Kestrel raw mgmt/data TX + monitor RX；旧 8822CU 保留 libc0607 注入 | AWDL 所需 raw TX/ACK/BA |
+| BLE | RTL8852CU BT USB-HCI + `RTBTCore`/`0xfc20` 固件下载 + LE advertising/scanning | `drivers/rtl8852cu/bt/`、`components/bluetooth/`；8852C coex 由 scoreboard/BT_PLT/BTG 配置 |
 | 无线链路 | AWDL（Apple Wireless Direct Link） | 参考 OWL |
 | 应用协议 | AirDrop（mDNS + HTTPS + `/Discover`/`/Ask`/`/Upload`） | 参考 OpenDrop / ESP32Drop |
 | 吞吐优化 | Block Ack / A-MPDU / 80 MHz / MTU 1500 | 参考 nekodrop，见 `docs/07-performance.md` |
@@ -66,7 +69,8 @@ d1s-wireless-disk/
 ├── components/                 # airdrop / wifi / storage / ui
 ├── apps/airdropd/              # 主守护进程
 ├── drivers/
-│   ├── rtl8822cu/              # RTL8822CU USB vendor driver + Melis 适配层
+│   ├── rtl8852cu/              # RTL8852CU Kestrel 独立驱动（默认）
+│   ├── rtl8822cu/              # RTL8822CU USB vendor driver（可选）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── configs/                    # defconfig / 驱动配置
 ├── scripts/                    # 获取 SDK/驱动/资料、编译、打包、烧录
@@ -86,7 +90,7 @@ d1s-wireless-disk/
 # 1) 拉取 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 拉取 RTL8822CU vendor driver 与 AirDrop 参考实现
+# 2) 拉取 RTL8822CU/8852CU vendor driver、参考实现与 BT 固件
 ./scripts/fetch-driver.sh
 ./scripts/fetch-airdrop-refs.sh
 ./scripts/fetch-bt-firmware.sh
@@ -126,8 +130,11 @@ make -C tests && ./tests/test_airdrop
 - [x] Host AWDL Block Ack/A-MPDU 聚合 + vendor patch（16 槽 TX、raw A-MPDU helper，待上板）
 - [x] 从 SD 卡启动、串口在线升级（`sfw`）、D2 LED 心跳
 - [x] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口，chip id 0x13）
-- [~] devourer 8822C 用户态驱动上板 bring-up
-- [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）
-- [ ] AirDrop 接收链路打通（真机）
+- [x] RTL8852CU（Kestrel C8852C，0bda:c85a）独立驱动上板：Wi-Fi raw TX/RX、AWDL、TSF、station identity/硬件 ACK 与 BlockAck
+- [x] RTL8852CU BT：USB 复合设备 reset、内嵌 `rtl8852cu_fw_v2.bin`+`config.bin`、HCI 0xfc20 下载、BD_ADDR/BLE 控制器就绪
+- [x] RTL8852CU BLE 发现修复：补齐 8852C BTC v1 晚初始化（RF LUT trx mask、WLSEL、WLAN-active scoreboard、BT_PLT、2.4G/5G BTG 路由），HCI 事件掩码启用 LE Advertising Report；iPhone AirDrop 面板可见 `RTL8852CU-Drop`
+- [x] AirDrop 接收链路真机打通：iPhone 发送 87,820,487 B 文件完整落盘（+ 1,208 B AppleDouble），TLS `/Discover`/`/Ask`/`/Upload` 与 `close_notify` 正常
+- [~] 大文件吞吐优化：首轮 RTL8852CU 约 1.6 MB/s（`out/perf/upload123.log`），继续优化 Kestrel RX 聚合/BA、异步 TX 与调度，目标 10 MB/s
+- [x] RTL8822CU 旧链路保留可编译（`RTL_WIFI_DRIVER=8822cu`）
 
 进度以 [TODO.md](TODO.md) 为准。
