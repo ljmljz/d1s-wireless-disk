@@ -217,7 +217,8 @@
 - [x] 实验 187/188（CRC `5ad7e35f`，`live188.log`）：`awdl_tcp_join` 跳过输入 TCP 校验和验证并展开输出校验和，main `bridge_us` 2002→1474 ms；修正 8852C RX `AX_RXD_BW_v1` 3-bit 解析，确认 `bw=2` 即 80MHz（旧 `bw=1` 是 2-bit 截断误报），`rate=0x119/0x118` 即 80MHz VHT2SS MCS9/8；D1s TX MCS 默认 7→9。34.49 s / 2.55 MB/s 本轮受 AWDL 开窗 58% 与供数限制，`commit=1 rc=0`。
 - [x] 实验 189（CRC `4eda8d2e`，`live189.log`）：lwIP TCP 接收窗口 1 MiB→2 MiB（`TCP_RCV_SCALE=4→5`），`tcpwnd avg=1.76 MB min=940 KB`，`feed_ms` 5.28→1.90 s；22.58 s / 主文件 3.89 MB/s（perf 4.32，开窗 6.94 MB/s）。
 - [x] 实验 190（CRC `b5b119a0`，`live190.log`）：A-MSDU 子帧零拷贝解析 + `awdl_tcp_join_offer_parts`，`bridge_us` 1428→1162 ms、main 4.30→3.94 s、RX 2.98 s；完整上传 21.98 s / 主文件 3.99 MB/s（perf 4.49，开窗 71%/6.27 MB/s），`rx_retry=2.2%`，80MHz MCS9/4，`commit=1 rc=0`。
-- [~] 下一步（逼近 10 MB/s）：继续降低 TLS（GHASH 2.10 s / CE 1.50 s）、RX（2.98 s）、SD（drop_sd 3.50 s、`fwrite_us=14.93 s`）与 main 剩余 pbuf/emit 开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。
+- [x] 实验 191（CRC `e1eb86b6`，`live191.log`）：lwIP `PBUF_POOL_BUFSIZE=8192`（低于 16 KiB slab 大块阈值）；完整上传 **21.43 s / 主文件 4.10 MB/s**（perf `total_MBps=4.54`，开窗 60%/7.49 MB/s），`commit=1 rc=0`；`tcpwnd avg=1.80 MB min=910 KB`、`feed_ms=1210`；main 4.00 s、RX 3.18 s、TLS 4.79 s、drop_sd 3.26 s。
+- [~] 下一步（逼近 10 MB/s）：实验 192 降低 lwIP `TCP_WND_UPDATE_THRESHOLD`（当前 `TCP_WND/4`）以更快通告窗口恢复；继续降低 TLS（GHASH 2.12 s / CE 1.61 s）、RX（3.18 s）、SD（drop_sd 3.26 s、`fwrite_us=14.75 s`）与 main 剩余开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 

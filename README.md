@@ -24,8 +24,9 @@
 > 实验 188 修正 8852C RX 带宽字段解析（旧日志 `bw=1` 实际为 80MHz），实测 iPhone 以 80MHz
 > VHT2SS MCS9/8 发送；实验 189 将 lwIP 接收窗口扩到 2 MiB（`TCP_RCV_SCALE=5`），
 > 消除接收窗口耗尽（`tcpwnd avg≈1.7 MB`）；实验 190 启用 A-MSDU 子帧零拷贝 join，
-> main `bridge_us` 降到 1.16 s，完整上传 **21.98 s / 主文件 3.99 MB/s**（perf 4.49，开窗 71%，
-> `out/perf/live190.log`，CRC `b5b119a0`）。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能
+> main `bridge_us` 降到 1.16 s；实验 191 将 lwIP pbuf 池块改为 8 KiB（仍走 slab 路径），
+> 完整上传 **21.43 s / 主文件 4.10 MB/s**（perf 4.54，开窗 60% / 7.49 MB/s，
+> `out/perf/live191.log`，CRC `e1eb86b6`）。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能
 > 声明 MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
