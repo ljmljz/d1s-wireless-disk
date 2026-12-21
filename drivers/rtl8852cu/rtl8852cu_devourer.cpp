@@ -813,7 +813,7 @@ extern "C" struct rtl8852cu_dev *rtl8852cu_dev_open(
          * host on this generation, so use the proven 5G/80MHz aggregated rate
          * (VHT 2SS MCS7 + SGI) instead of 1SS MCS9. */
         dev->data_nss = 2;
-        dev->data_mcs = 7;
+        dev->data_mcs = 9;
     }
     dev->tx_mode = devourer::parse_tx_mode_str(tx_spec);
     if (width_mhz == 40 || width_mhz == 80)

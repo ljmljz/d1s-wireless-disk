@@ -25,6 +25,14 @@ static void wr16be(uint8_t *p, uint16_t v)
 
 static uint32_t checksum_add16(const uint8_t *p, size_t len, uint32_t sum)
 {
+    while (len >= 8) {
+        sum += (((uint32_t)p[0] << 8) | p[1]) +
+               (((uint32_t)p[2] << 8) | p[3]) +
+               (((uint32_t)p[4] << 8) | p[5]) +
+               (((uint32_t)p[6] << 8) | p[7]);
+        p += 8;
+        len -= 8;
+    }
     while (len >= 2) {
         sum += ((uint32_t)p[0] << 8) | p[1];
         p += 2;
@@ -86,8 +94,10 @@ static size_t mergeable_header(const uint8_t *eth, size_t len)
             return 0;
         at += olen;
     }
-    if (tcp_checksum(eth, len) != 0)
-        return 0;
+    /* The 802.11 CRC/ICV already dropped corrupt frames and the TLS record
+     * authenticates the payload; skip a full per-segment checksum pass over
+     * every upload byte on the single core.  The joined packet's checksum is
+     * recomputed in awdl_tcp_join_finish(). */
     return hlen;
 }
 

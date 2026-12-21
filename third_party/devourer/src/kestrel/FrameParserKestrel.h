@@ -67,7 +67,8 @@ inline uint32_t rd_le32(const uint8_t *p) {
  * bytes; the caller routes on `out.rpkt_type`. `drv_info_unit` is the per-die
  * drv_info granularity: 8 (8852B, default) or 16 (8852C). */
 inline bool parse_rx_8852b(const uint8_t *buf, size_t buflen,
-                           KestrelRxFrame &out, uint16_t drv_info_unit = 8) {
+                           KestrelRxFrame &out, uint16_t drv_info_unit = 8,
+                           bool bw_v1 = false) {
   if (buf == nullptr || buflen < 16)
     return false;
 
@@ -87,7 +88,11 @@ inline bool parse_rx_8852b(const uint8_t *buf, size_t buflen,
   out.ppdu_cnt = static_cast<uint8_t>((d1 >> 4) & 0x7);
   out.rx_rate = static_cast<uint16_t>((d1 >> 16) & 0x1ff);
   out.gi_ltf = static_cast<uint8_t>((d1 >> 25) & 0x7);
-  out.bw = static_cast<uint8_t>((d1 >> 30) & 0x3);
+  /* 8852C (C8852C) uses AX_RXD_BW_v1 at dword1[31:29] (3 bits); the
+   * 8852B/older layout uses AX_RXD_BW at [31:30] (2 bits).  Reading only
+   * [31:30] reports an 80 MHz PPDU (v1 value 2 = 010) as 1 (40 MHz). */
+  out.bw = static_cast<uint8_t>(bw_v1 ? ((d1 >> 29) & 0x7)
+                                     : ((d1 >> 30) & 0x3));
 
   out.freerun_cnt = detail::rd_le32(buf + 8);
 

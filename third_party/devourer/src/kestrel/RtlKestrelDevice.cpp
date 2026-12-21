@@ -371,7 +371,8 @@ void RtlKestrelDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
         while (off + 16 <= static_cast<uint32_t>(n)) {
           kestrel::KestrelRxFrame f;
           if (!kestrel::parse_rx_8852b(data + off, static_cast<size_t>(n) - off,
-                                       f, drv_info_unit)) {
+                                       f, drv_info_unit,
+                                       _variant == kestrel::ChipVariant::C8852C)) {
             devourer::emit_rx_parse_abort(_logger->events(), data + off,
                                           static_cast<size_t>(n) - off, off, n,
                                           f.payload_len, f.drvinfo_size,

@@ -213,7 +213,9 @@
 - [x] 实验 181 接收路径零拷贝/跳过 TCP 校验和验证在 `/Upload` TLS 握手阶段触发 slab page fault，已完整回退；实验 182 恢复稳定（26.53 s / 主文件 3.31 MB/s，`live182.log`）。
 - [x] 实验 183（CRC `8c4c4458`，`live183.log`）：`gcm_ghash_blocks()` 寄存器内连续多块 GHASH，`ghash_ms` 2.408→2.010 s、TLS CPU 4.67 s；完整上传 24.06 s / 主文件 3.65 MB/s（perf 4.04，开窗 6.71 MB/s），`commit=1 rc=0`。
 - [x] 实验 184（CRC `fba21d89`，`live184.log`）：异步 SD 池 128 KiB×24=3 MiB；完整上传 **21.60 s / 主文件 4.07 MB/s**（perf `total_MBps=4.50`，开窗 6.65 MB/s），`commit=1 rc=0`；`feed_ms` 8.38→2.55 s，SD `fwrite_us=16.56 s`、`drain_us=67 ms`，TLS 4.69 s、main 5.08 s、RX 3.55 s、drop_sd 3.31 s。
-- [~] 下一步（逼近 10 MB/s）：实验 185 试 6 MiB SD 池；继续优化 main `poll_us=2.84 s`/`bridge_us=2.00 s`、RX 拷贝与 SD 写路径；同时继续复验发现/MGMT bulk-OUT 长时稳定性，并定位 TLS 握手阶段偶发 slab 堆损坏根因。
+- [x] 实验 185（CRC `43d3e111`）：6 MiB SD 池失败并在 `/Upload` TLS 握手阶段触发 slab page fault，已回退到 3 MiB（exp186 恢复稳定，`live186.log` 31.24 s / 2.81 MB/s，`feed_ms=660`）。
+- [x] 实验 187/188（CRC `5ad7e35f`，`live188.log`）：`awdl_tcp_join` 跳过输入 TCP 校验和验证并展开输出校验和，main `bridge_us` 2002→1474 ms；修正 8852C RX `AX_RXD_BW_v1` 3-bit 解析，确认 `bw=2` 即 80MHz（旧 `bw=1` 是 2-bit 截断误报），`rate=0x119/0x118` 即 80MHz VHT2SS MCS9/8；D1s TX MCS 默认 7→9。34.49 s / 2.55 MB/s 本轮受 AWDL 开窗 58% 与供数限制，`commit=1 rc=0`。
+- [~] 下一步（逼近 10 MB/s）：继续优化 main/RX/SD 路径（`bridge_us=1474 ms`、`poll_us=2.53 s`、RX 3.97 s、SD `fwrite_us=13.62 s`）；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。MCS 不能由接收端强制单一值，VHT map 只能声明范围。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 
