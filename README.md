@@ -10,14 +10,15 @@
 
 > 状态（2026-12-21）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板。
 > 实验 171（20 ms 延迟 ACK 快定时、收到数据即钉 Wi-Fi-only 共存、BA 安全信道刷新）
-> 连续两次完整上传，慢态未再复现；实验 173 叠加 **CE 硬件 AES-128-CTR 卸载**与
-> **异步 bulk-IN URB ring**（消除 Melis 同步 bulk-in 超时/取消竞态）后，iPhone
-> 87,820,487 B 文件完整上传：`/Upload HTTP 200`，25.53 s，净吞吐 **3.76 MB/s**
-> （开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`，
-> 主文件 + 1,208 B AppleDouble 均 `commit=1 rc=0`，无 USB assert/PANIC。
-> 当前瓶颈回到单核 CPU 与 SD 写路径：TLS/HTTP 线程 5.95 s、main 4.91 s、RX 线程
-> 2.90 s、SD 3.76 s，`fwrite_us=9.44 s`（约 9.3 MB/s 写卡）；实验 174 已构建
-> （storage 改用 POSIX fd 写去除 newlib stdio 缓冲拷贝、HTTP 读块 16 KiB），待刷机。
+> 修复高重传慢态；实验 173 以 **CE 硬件 AES-128-CTR 卸载** + **异步 bulk-IN URB ring**
+> 稳定上传。实验 178 的 lwIP 16 KiB pbuf 池与 Melis slab 堆交互导致 /Upload 握手崩溃，
+> 已回退；实验 180 保留回退后的稳定基线，并将 CE 解密拆成 `start/finish`，让 CPU 在执行
+> GHASH 时与 CE AES-CTR 硬件重叠。iPhone 87,820,487 B 文件完整上传：`/Upload HTTP 200`，
+> **23.65 s，主文件净吞吐 3.71 MB/s**（perf `total_MBps=4.10`，开窗 `open_MBps=7.20`，
+> `out/perf/live180.log`，CRC `8b611ae9`），`rx_retry=4.6%`，主文件 + 1,208 B
+> AppleDouble 均 `commit=1 rc=0`，无 USB assert/PANIC。TLS 线程 CPU 从 6.16 s 降到
+> 4.87 s（GHASH 2.21 s、CE 非重叠 1.60 s）；当前主瓶颈转为 SD 写路径
+> （`fwrite_us=13.69 s`，约 6.4 MB/s，TLS 因队列满等待 `feed_ms=8.09 s`）与 main/RX 开销。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
 ## 硬件与接法
@@ -144,7 +145,7 @@ make -C tests && ./tests/test_airdrop
 - [x] RTL8852CU BT：USB 复合设备 reset、内嵌 `rtl8852cu_fw_v2.bin`+`config.bin`、HCI 0xfc20 下载、BD_ADDR/BLE 控制器就绪
 - [~] RTL8852CU BLE 广播已由 iPhone 扫描 App 验证；AirDrop 面板可见性仍不稳定，需核对 Wi-Fi 发射和服务发现
 - [x] AirDrop 接收链路真机打通：iPhone 发送 87,820,487 B 文件完整落盘（+ 1,208 B AppleDouble），TLS `/Discover`/`/Ask`/`/Upload` 与 `close_notify` 正常
-- [~] 大文件吞吐优化（目标 10 MB/s）：实验 168 最佳 40.03 s / 2.39 MB/s；实验 169–170 曾出现无线侧 ~95% 重传慢态，实验 171 修复（20 ms 延迟 ACK、共存钉 Wi-Fi、BA 安全刷新）后两次稳定在 31.35 s / 3.06 MB/s（`live171.log`）与 37.84 s / 2.53 MB/s（`live171b.log`）。实验 172 启用 D1s CE 硬件 AES-128-CTR 卸载并暴露/定位 Melis 同步 bulk-IN 超时 URB 竞态；实验 173 以异步 bulk-IN URB ring 替代同步 workers 后完整上传 **25.53 s / 3.76 MB/s**（开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`、`commit=1 rc=0`、无 USB 错误。当前 CPU：TLS 5.95 s + main 4.91 s + RX 2.90 s + SD 3.76 s，`fwrite_us=9.44 s`；实验 174（POSIX fd 写卡去 stdio 缓冲 + HTTP 16 KiB 读块）已构建待验证
+- [~] 大文件吞吐优化（目标 10 MB/s）：实验 168 最佳 40.03 s（perf `total_MBps=2.39`）；实验 169–170 曾出现无线侧 ~95% 重传慢态，实验 171 修复后稳定在 31.35 s / perf 3.06 MB/s（`live171.log`）与 37.84 s / 2.53 MB/s（`live171b.log`）。实验 172–173 启用 D1s CE AES-128-CTR 卸载并将同步 bulk-IN workers 改为异步 URB ring，完整上传 25.53 s / perf `total_MBps=3.76`（开窗 6.10 MB/s，`live173.log`，CRC `7c9d4a95`）。实验 174 POSIX fd/HTTP 16 KiB、177 drop_sd 优先级 23 保留；实验 175 4 块 GHASH/256 KiB SD、178 PBUF 池 16 KiB 均回退（后者触发 slab 堆异常）。**实验 180**（CE `start/finish` 与 GHASH 重叠，`live180.log`，CRC `8b611ae9`）：**23.65 s，主文件净吞吐 3.71 MB/s**（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`，TLS CPU 4.87 s、main 5.06 s、RX 3.20 s、drop_sd 3.57 s、tcpip 0.65 s；SD `fwrite_us=13.69 s`（~6.4 MB/s）、`feed_ms=8.09 s` 成为当前主瓶颈。下一步优先优化 SD 写路径，再降 main/bridge 与 RX 拷贝开销
 - [x] RTL8822CU 旧链路保留可编译（`RTL_WIFI_DRIVER=8822cu`）
 
 进度以 [TODO.md](TODO.md) 为准。

@@ -214,6 +214,13 @@ extern volatile uint32_t lwip_tcp_rx_drop;
 extern volatile uint32_t lwip_tcp_ack_delay_set;
 extern volatile uint32_t lwip_tcp_ack_delay_flush;
 extern volatile int lwip_tcp_ack_immediate;
+extern volatile uint64_t gcm_diag_ghash_ns;
+extern volatile uint64_t gcm_diag_ce_ns;
+extern volatile uint64_t gcm_diag_sw_ns;
+extern volatile uint64_t gcm_diag_ce_bytes;
+extern volatile uint64_t gcm_diag_sw_bytes;
+extern volatile uint64_t gcm_diag_updates;
+extern void lwip_gcm_diag_reset(void);
 extern void lwip_tcp_diag_reset(void);
 
 #define PERF_SAMPLES 64
@@ -445,6 +452,7 @@ static void perf_begin(unsigned long long now_ms, unsigned wakes)
     }
     lwip_tcp_ack_wnd_reset();
     lwip_tcp_diag_reset();
+    lwip_gcm_diag_reset();
     memset(g_rx_rate_retry_hist, 0, sizeof(g_rx_rate_retry_hist));
     memset(g_rx_bw_hist, 0, sizeof(g_rx_bw_hist));
     memset(g_rx_bw_retry_hist, 0, sizeof(g_rx_bw_retry_hist));
@@ -682,6 +690,15 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             rssi_avg - 110,
             (unsigned long long)d_snrc, snr_avg,
             (int)cur.snr_min, (int)cur.snr_max);
+    fprintf(stderr,
+            "[perf] gcrypto ghash_ms=%llu ce_ms=%llu sw_ms=%llu "
+            "ce_bytes=%llu sw_bytes=%llu updates=%llu\n",
+            (unsigned long long)(gcm_diag_ghash_ns / 1000000ull),
+            (unsigned long long)(gcm_diag_ce_ns / 1000000ull),
+            (unsigned long long)(gcm_diag_sw_ns / 1000000ull),
+            (unsigned long long)gcm_diag_ce_bytes,
+            (unsigned long long)gcm_diag_sw_bytes,
+            (unsigned long long)gcm_diag_updates);
     {
         unsigned rr1 = 0, rr2 = 0;
         for (unsigned r = 1; r < 512; r++) {

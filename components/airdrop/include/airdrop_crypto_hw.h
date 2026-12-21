@@ -15,6 +15,13 @@ extern "C" {
 int airdrop_ce_aes_ctr128(const uint8_t key[16], const uint8_t ctr[16],
                           const uint8_t *in, uint8_t *out, size_t len);
 
+/* Split start/finish variant: begin() starts CE AES-CTR and returns while the
+ * engine runs; finish() waits for completion and copies the plaintext to the
+ * original out buffer.  Must be paired, not nested, single flight only. */
+int airdrop_ce_aes_ctr128_begin(const uint8_t key[16], const uint8_t ctr[16],
+                                const uint8_t *in, uint8_t *out, size_t len);
+int airdrop_ce_aes_ctr128_finish(void);
+
 /* One-time availability probe (runs a fixed AES-CTR known-answer test). */
 int airdrop_ce_available(void);
 

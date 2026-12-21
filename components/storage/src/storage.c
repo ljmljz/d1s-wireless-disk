@@ -120,7 +120,7 @@ int storage_init(const struct storage_config *cfg)
         completed = rt_sem_create("sddone", 0, RT_IPC_FLAG_FIFO);
         pending = rt_mb_create("sdwrite", SD_BLOCKS, RT_IPC_FLAG_FIFO);
         rt_thread_t task = pool && completed && pending ?
-            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 21, 5) : NULL;
+            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 23, 5) : NULL;
         if (!task || rt_thread_startup(task) != RT_EOK) {
             if (task) rt_thread_delete(task);
             if (completed) rt_sem_delete(completed);

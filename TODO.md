@@ -1,4 +1,4 @@
-# TODO / 进度
+> 最后更新：2026-12-21 · 阶段：**RTL8852CU 实验 180 为目前最佳完整上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，23.65 s，主文件净吞吐 3.71 MB/s（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`；实验 178 PBUF 池已回退，CE start/finish 与 GHASH 重叠使 TLS CPU 降到 4.87 s；当前主瓶颈转为 SD 写卡（`fwrite_us=13.69 s`，~6.4 MB/s）与 `feed_ms=8.09 s`。** 见 [10 MB/s 优化计划](docs/07-performance.md)# TODO / 进度
 
 > 最后更新：2026-12-21 · 阶段：**RTL8852CU 实验 158 已恢复稳定上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，50.00 s，净吞吐 1.92 MB/s（开窗 2.87 MB/s），主文件与 1,208 B AppleDouble 均完整落盘（`commit=1 rc=0`，`out/perf/live158.log`）。实验 139–148 引入的 bring-up 早期 bulk-IN drain/连续 RX sink 接管被 A/B 定位为导致硬件 ACK/BA 失效与极慢上传的回归，已回退；P-MAC TX path 强制与 5 GHz EDCCA park 也已撤回，当前保留 host 写 ADDR_CAM+BSSID_CAM（含 bit14）**。下一步对照 `rtw88-wireless-disk`（Windows nekodrop 同芯片 26 MB/s）优化 TX A-MPDU/ACK 合并、AWDL 开窗利用率与 USB RX ring，目标 10 MB/s。见 [10 MB/s 优化计划](docs/07-performance.md)
 
@@ -205,9 +205,12 @@
 - [x] 修复 8852CU BLE 不出空口 / iPhone 找不到设备：补齐 Linux `rtw8852c_btc_init_cfg` 的 late PTA 初始化（RF LUT trx mask、WLSEL、WLAN-active scoreboard `0x81004003`、`R_AX_BT_PLT=0x111`），按 2.4G/5G 调用 vendor `halbb_ctrl_btg_8852c`，使共享天线 BT RF 实际发射；HCI 补 `LE Set Event Mask`/LE Meta，让板端扫描可收到 LE Advertising Report（验证 BT RF 收发）
 - [x] 真机验证 AirDrop 发现与接收：iPhone AirDrop 面板出现 `RTL8852CU-Drop`；发送 87,820,487 B 文件后板端 `/Upload` 收完并落盘 `IMG_4274.MOV`（87,820,487 B）+ `._IMG_4274.MOV`（1,208 B），TLS/HTTP 200/peer close_notify 正常；`out/perf/upload123.log`、`out/perf/after123.log`。iPhone 界面在传输中显示“等待中”但文件完整落盘（与实验 103 现象一致）
 - [~] Kestrel 吞吐基线：本次 87.8 MB 主文件约 52 s 收到 83.9 MB（收尾日志在抓包空档未完整记录，预计总耗时 ~54 s、约 1.6 MB/s），`rxdata=61887`、`tx=32294`、`openms=45878`、`txfail=0`、`usb crc/errs=0`；当前仍用 `--no-rxba` 单帧路径且临时开启 BLE 诊断扫描/日志（待清理后抓完整 `[perf]` 基线）
-- [~] 实验 125–171：BLE 空口与发现链路恢复；exp171 修复高重传慢态（20 ms 延迟 ACK、共存钉 Wi-Fi、BA 安全信道刷新），两次完整上传 31.35 s / 3.06 MB/s 与 37.84 s / 2.53 MB/s。
+- [x] 实验 125–171：BLE 空口与发现链路恢复；exp171 修复高重传慢态（20 ms 延迟 ACK、共存钉 Wi-Fi、BA 安全信道刷新），两次完整上传 31.35 s / 3.06 MB/s 与 37.84 s / 2.53 MB/s。
 - [x] 实验 172/173：开启 D1s CE 硬件 AES-128-CTR 卸载（NIST 自检通过）；发现并修复 Melis 同步 bulk-IN 超时/取消导致 URB sem 断言卡死，改为异步 bulk-IN URB ring。完整上传 25.53 s、净吞吐 **3.76 MB/s**（开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`、`commit=1 rc=0`、无 USB assert/PANIC。
-- [~] 实验 174：storage 改 POSIX fd 写去除 newlib stdio 缓冲拷贝 + HTTP 读块 8192→16384；镜像已构建（CRC `d2eecc0e`）待刷机验证。下一步继续优化 GHASH/RX 拷贝/SD 写路径，目标 10 MB/s。
+- [x] 实验 174–177：storage POSIX fd 写与 HTTP 16 KiB 读块无显著 SD CPU 收益但保留；4 块 GHASH/256 KiB SD（175）回退；drop_sd 优先级 21→23（177）保留；`gcrypto` 分项计时显示 GHASH 2.82 s / CE 3.60 s（176）。
+- [x] 实验 178–179：lwIP `PBUF_POOL` 16 KiB×24（178）在 `/Upload` TLS 握手时触发 Melis slab 堆 page fault，已完全回退；179 恢复完整上传 33.2 s / 2.65 MB/s（`live179.log`，CRC `d653ad3e`）。
+- [x] 实验 180（`live180.log`，CRC `8b611ae9`）：CE 驱动新增 `do_aes_crypto_start/finish`，GCM 解密将 CE CTR 与 CPU GHASH 重叠；完整上传 **23.65 s / 主文件 3.71 MB/s**（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`，TLS CPU 4.87 s、main 5.06 s、RX 3.20 s、drop_sd 3.57 s。
+- [~] 下一步（逼近 10 MB/s）：优先定位 SD 写路径 `fwrite_us=13.69 s`（~6.4 MB/s，50 MHz 4-bit 卡写、busy-wait/FatFS 写块/优先级）与 `feed_ms=8.09 s`；再优化 main `poll_us=2.93 s`/`bridge_us=2.06 s` 与 RX 拷贝；同时继续复验发现/MGMT bulk-OUT 长时稳定性。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 
