@@ -359,3 +359,4 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - **实验 181（A-MSDU 零拷贝 + 跳过校验和验证，CRC `23cad200`）**：失败回退，`/Upload` TLS 握手阶段在 slab 分配器 `z_freechunk` 处触发 page fault（与 exp178 同位置）；未取得性能数据。
 - **实验 182（恢复镜像，CRC `97492797`，`out/perf/live182.log`）**：26.53 s / 主文件 3.31 MB/s（perf `total_MBps=3.66`，开窗 6.23 MB/s），`commit=1 rc=0`；TLS 4.87 s、main 5.22 s、RX 3.68 s、drop_sd 3.44 s，SD `fwrite_us=12.68 s`。
 - **实验 183（寄存器内多块 GHASH，CRC `8c4c4458`，`out/perf/live183.log`）**：24.06 s / 主文件 3.65 MB/s（perf `total_MBps=4.04`，开窗 6.71 MB/s），`commit=1 rc=0`；`ghash_ms=2010`（exp182 2408，降约 17%）、`ce_ms=1610`、TLS CPU 4.67 s、main 4.94 s、RX 3.32 s、drop_sd 3.17 s；`feed_ms=8380`、SD `fwrite_us=14.07 s`。下一步实验 184 扩大异步 SD 队列到 3 MiB。
+- **实验 184（异步 SD 池 3 MiB，CRC `fba21d89`，`out/perf/live184.log`）**：**21.60 s / 主文件 4.07 MB/s**（perf `total_MBps=4.50`，开窗 6.65 MB/s），`commit=1 rc=0`；`feed_ms` 8.38→2.55 s，SD `fwrite_us=16.56 s`、`drain_us=67 ms`；TLS 4.69 s、main 5.08 s、RX 3.55 s、drop_sd 3.31 s。下一步实验 185 试 6 MiB 池。

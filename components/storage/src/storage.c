@@ -22,7 +22,10 @@ extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
 #define STORAGE_BUFFER_SIZE (128u * 1024u)
 
 #ifdef AIRDROP_ASYNC_SD
-#define SD_BLOCKS 8
+/* Keep a deeper ring (3 MiB) so AWDL open-window bursts can be handed off
+ * without stalling the TLS/HTTP thread while the lower-priority SD worker
+ * drains.  The previous 1 MiB pool filled repeatedly (feed_ms ~8 s). */
+#define SD_BLOCKS 24
 struct sd_block {
     storage_writer *owner;
     size_t len;

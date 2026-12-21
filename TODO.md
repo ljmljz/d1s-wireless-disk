@@ -212,7 +212,8 @@
 - [x] 实验 180（`live180.log`，CRC `8b611ae9`）：CE 驱动新增 `do_aes_crypto_start/finish`，GCM 解密将 CE CTR 与 CPU GHASH 重叠；完整上传 **23.65 s / 主文件 3.71 MB/s**（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`，TLS CPU 4.87 s、main 5.06 s、RX 3.20 s、drop_sd 3.57 s。
 - [x] 实验 181 接收路径零拷贝/跳过 TCP 校验和验证在 `/Upload` TLS 握手阶段触发 slab page fault，已完整回退；实验 182 恢复稳定（26.53 s / 主文件 3.31 MB/s，`live182.log`）。
 - [x] 实验 183（CRC `8c4c4458`，`live183.log`）：`gcm_ghash_blocks()` 寄存器内连续多块 GHASH，`ghash_ms` 2.408→2.010 s、TLS CPU 4.67 s；完整上传 24.06 s / 主文件 3.65 MB/s（perf 4.04，开窗 6.71 MB/s），`commit=1 rc=0`。
-- [~] 下一步（逼近 10 MB/s）：实验 184 将异步 SD 池从 128 KiB×8=1 MiB 扩到 ×24=3 MiB，减少 `feed_ms=8.38 s` 队列满阻塞；再优化 main `poll_us=2.84 s`/`bridge_us=1.96 s`、RX 拷贝与 SD 写路径；同时继续复验发现/MGMT bulk-OUT 长时稳定性，并定位 TLS 握手阶段偶发 slab 堆损坏根因。
+- [x] 实验 184（CRC `fba21d89`，`live184.log`）：异步 SD 池 128 KiB×24=3 MiB；完整上传 **21.60 s / 主文件 4.07 MB/s**（perf `total_MBps=4.50`，开窗 6.65 MB/s），`commit=1 rc=0`；`feed_ms` 8.38→2.55 s，SD `fwrite_us=16.56 s`、`drain_us=67 ms`，TLS 4.69 s、main 5.08 s、RX 3.55 s、drop_sd 3.31 s。
+- [~] 下一步（逼近 10 MB/s）：实验 185 试 6 MiB SD 池；继续优化 main `poll_us=2.84 s`/`bridge_us=2.00 s`、RX 拷贝与 SD 写路径；同时继续复验发现/MGMT bulk-OUT 长时稳定性，并定位 TLS 握手阶段偶发 slab 堆损坏根因。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 
