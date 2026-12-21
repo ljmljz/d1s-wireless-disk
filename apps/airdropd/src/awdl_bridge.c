@@ -217,11 +217,14 @@ static void unwrap_awdl_llc(const uint8_t **pp, size_t *lenp)
     *lenp = len;
 }
 
-static int decode_awdl_payload(const uint8_t *payload, size_t len,
-                               const uint8_t dst[6], const uint8_t src[6],
-                               uint8_t *eth, size_t eth_cap)
+/* Parse the Ethernet header and return a pointer to the IPv6/IPv4 body in
+ * place, avoiding a full payload copy before the TCP join buffer. */
+static int parse_awdl_payload_parts(const uint8_t *payload, size_t len,
+                                    const uint8_t dst[6], const uint8_t src[6],
+                                    uint8_t hdr[14], const uint8_t **body,
+                                    size_t *body_len)
 {
-    if (!payload || len < 16 || !eth || eth_cap < 14)
+    if (!payload || len < 16 || !hdr || !body || !body_len)
         return 0;
     unwrap_awdl_llc(&payload, &len);
     if (len < 16)
@@ -233,13 +236,32 @@ static int decode_awdl_payload(const uint8_t *payload, size_t len,
         return -1;
     uint16_t ethertype = rd16be(&payload[8 + 6]);
     size_t plen = len - 16;
-    if (14 + plen > eth_cap)
-        return -1;
-    memcpy(eth, dst, 6);
-    memcpy(eth + 6, src, 6);
-    wr16be(eth + 12, ethertype);
-    memcpy(eth + 14, payload + 16, plen);
+    memcpy(hdr, dst, 6);
+    memcpy(hdr + 6, src, 6);
+    wr16be(hdr + 12, ethertype);
+    *body = payload + 16;
+    *body_len = plen;
     return (int)(14 + plen);
+}
+
+static int decode_awdl_payload(const uint8_t *payload, size_t len,
+                               const uint8_t dst[6], const uint8_t src[6],
+                               uint8_t *eth, size_t eth_cap)
+{
+    if (!payload || len < 16 || !eth || eth_cap < 14)
+        return 0;
+    uint8_t hdr[14];
+    const uint8_t *body = NULL;
+    size_t body_len = 0;
+    int n = parse_awdl_payload_parts(payload, len, dst, src, hdr, &body,
+                                     &body_len);
+    if (n <= 0)
+        return n;
+    if ((size_t)n > eth_cap)
+        return -1;
+    memcpy(eth, hdr, 14);
+    memcpy(eth + 14, body, body_len);
+    return n;
 }
 
 int awdl_bridge_decode_data(const uint8_t *frame, uint32_t len,
@@ -640,16 +662,17 @@ static void bridge_flush_join(struct awdl_bridge *b, uint64_t now_us)
         (void)bridge_emit_eth(b, b->join.buf, (size_t)n);
 }
 
-static int bridge_feed_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
+static int bridge_feed_parts(struct awdl_bridge *b, const uint8_t hdr[14],
+                             const uint8_t *body, size_t body_len)
 {
-    if (!b || !eth || n < 14)
+    if (!b || !hdr || !body)
         return 0;
-    if (eth[12] != 0x86 || eth[13] != 0xdd)
+    if (hdr[12] != 0x86 || hdr[13] != 0xdd)
         return 0;
     uint64_t now = (uint64_t)ktime_get() / 1000;
     for (;;) {
         enum awdl_tcp_join_result rc =
-            awdl_tcp_join_offer(&b->join, eth, n, now);
+            awdl_tcp_join_offer_parts(&b->join, hdr, body, body_len, now);
         if (rc == AWDL_TCP_JOIN_QUEUED) {
             if (b->join.closed) {
                 bridge_flush_join(b, now);
@@ -663,6 +686,12 @@ static int bridge_feed_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
         }
         if (b->join.len)
             bridge_flush_join(b, now);
+        static uint8_t eth[AWDL_BRIDGE_MAX_FRAME];
+        size_t n = 14u + body_len;
+        if (n > sizeof(eth))
+            return 0;
+        memcpy(eth, hdr, 14);
+        memcpy(eth + 14, body, body_len);
         return bridge_emit_eth(b, eth, n);
     }
 }
@@ -756,7 +785,9 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
     const uint8_t *src = &frame[10];
     const uint8_t *payload = frame + hdr;
     size_t plen = len - hdr;
-    static uint8_t eth[AWDL_BRIDGE_MAX_FRAME];
+    uint8_t eth14[14];
+    const uint8_t *body = NULL;
+    size_t body_len = 0;
     int forwarded = 0;
     if (qos && (qosc & 0x0080)) {
         b->rx_stats.amsdu_frames++;
@@ -768,9 +799,9 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
             if (sublen == 0 || sublen > plen - off - 14)
                 break;
             b->rx_stats.amsdu_subframes++;
-            int n = decode_awdl_payload(payload + off + 14, sublen, da, sa,
-                                        eth, sizeof(eth));
-            if (n > 0 && bridge_feed_eth(b, eth, (size_t)n))
+            int n = parse_awdl_payload_parts(payload + off + 14, sublen,
+                                             da, sa, eth14, &body, &body_len);
+            if (n > 0 && bridge_feed_parts(b, eth14, body, body_len))
                 forwarded = 1;
             else
                 b->rx_stats.amsdu_bad_subframes++;
@@ -783,10 +814,11 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
             b->rx_stats.rx_forwarded++;
         return forwarded;
     }
-    int n = decode_awdl_payload(payload, plen, dst, src, eth, sizeof(eth));
+    int n = parse_awdl_payload_parts(payload, plen, dst, src, eth14,
+                                     &body, &body_len);
     if (n <= 0)
         return 0;
-    if (!bridge_feed_eth(b, eth, (size_t)n))
+    if (!bridge_feed_parts(b, eth14, body, body_len))
         return 0;
     b->rx_stats.rx_forwarded++;
     return 1;

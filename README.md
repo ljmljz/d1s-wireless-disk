@@ -21,10 +21,12 @@
 > `out/perf/live184.log`，CRC `fba21d89`），`commit=1 rc=0`，无 USB assert/PANIC。
 > 当前主瓶颈仍为 SD 写路径（`fwrite_us` 约 13.6–16.6 s）、`feed_ms` 与 main/RX 开销；
 > 实验 185 的 6 MiB SD 池在 TLS 握手阶段触发 slab page fault 已回退；实验 186 恢复 3 MiB 基线。
-> 实验 188 修正 8852C RX 带宽字段解析（旧日志 `bw=1` 实际为 80MHz），并优化合并校验和，
-> 实测 iPhone 以 80MHz VHT2SS MCS9/8 发送（`rate=0x119/0x118`），但整段吞吐仍受 AWDL 开窗
-> 占空比/TCP 供数与主机路径限制；MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明
-> MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
+> 实验 188 修正 8852C RX 带宽字段解析（旧日志 `bw=1` 实际为 80MHz），实测 iPhone 以 80MHz
+> VHT2SS MCS9/8 发送；实验 189 将 lwIP 接收窗口扩到 2 MiB（`TCP_RCV_SCALE=5`），
+> 消除接收窗口耗尽（`tcpwnd avg≈1.7 MB`）；实验 190 启用 A-MSDU 子帧零拷贝 join，
+> main `bridge_us` 降到 1.16 s，完整上传 **21.98 s / 主文件 3.99 MB/s**（perf 4.49，开窗 71%，
+> `out/perf/live190.log`，CRC `b5b119a0`）。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能
+> 声明 MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
 ## 硬件与接法
@@ -151,7 +153,7 @@ make -C tests && ./tests/test_airdrop
 - [x] RTL8852CU BT：USB 复合设备 reset、内嵌 `rtl8852cu_fw_v2.bin`+`config.bin`、HCI 0xfc20 下载、BD_ADDR/BLE 控制器就绪
 - [~] RTL8852CU BLE 广播已由 iPhone 扫描 App 验证；AirDrop 面板可见性仍不稳定，需核对 Wi-Fi 发射和服务发现
 - [x] AirDrop 接收链路真机打通：iPhone 发送 87,820,487 B 文件完整落盘（+ 1,208 B AppleDouble），TLS `/Discover`/`/Ask`/`/Upload` 与 `close_notify` 正常
-- [~] 大文件吞吐优化（目标 10 MB/s）：实验 168 最佳 40.03 s（perf `total_MBps=2.39`）；实验 169–170 曾出现无线侧 ~95% 重传慢态，实验 171 修复后稳定在 31.35 s / perf 3.06 MB/s（`live171.log`）与 37.84 s / 2.53 MB/s（`live171b.log`）。实验 172–173 启用 D1s CE AES-128-CTR 卸载并将同步 bulk-IN workers 改为异步 URB ring，完整上传 25.53 s / perf `total_MBps=3.76`（开窗 6.10 MB/s，`live173.log`，CRC `7c9d4a95`）。实验 174 POSIX fd/HTTP 16 KiB、177 drop_sd 优先级 23 保留；实验 175 4 块 GHASH/256 KiB SD、178 PBUF 池 16 KiB 均回退（后者触发 slab 堆异常）。**实验 180**（CE `start/finish` 与 GHASH 重叠，`live180.log`，CRC `8b611ae9`）：**23.65 s，主文件净吞吐 3.71 MB/s**（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`，TLS CPU 4.87 s、main 5.06 s、RX 3.20 s、drop_sd 3.57 s；实验 181 接收路径改动在 TLS 握手阶段触发 slab page fault 已回退，实验 182 恢复稳定，实验 183 寄存器内多块 GHASH 将 `ghash_ms` 降至 2.01 s、TLS CPU 4.67 s（24.06 s / 3.65 MB/s，perf 4.04，`live183.log`，CRC `8c4c4458`）。**实验 184**（异步 SD 池 3 MiB，`live184.log`，CRC `fba21d89`）：**21.60 s / 主文件 4.07 MB/s**（perf `total_MBps=4.50`，开窗 6.65 MB/s），`feed_ms` 8.38→2.55 s，`commit=1 rc=0`；TLS 4.69 s、main 5.08 s、RX 3.55 s、drop_sd 3.31 s、SD `fwrite_us=16.56 s`。实验 185（6 MiB SD 池）在 TLS 握手阶段触发 slab page fault 已回退；实验 186 恢复 3 MiB 基线；实验 187/188 优化 TCP 合并校验和（main `bridge_us` 2002→1474 ms）并修正 8852C RX BW 为 3-bit（旧 `bw=1` 实为 80MHz），确认 `rate=0x119/0x118` 即 80MHz VHT2SS MCS9/8，同时将 D1s TX 默认 MCS 提到 9（`live188.log`，CRC `5ad7e35f`，`commit=1 rc=0`）。下一步继续降低 main/RX/SD 路径开销，并处理 TLS 握手阶段偶发 slab 堆损坏根因
+- [~] 大文件吞吐优化（目标 10 MB/s）：实验 168 最佳 40.03 s（perf `total_MBps=2.39`）；实验 169–170 曾出现无线侧 ~95% 重传慢态，实验 171 修复后稳定在 31.35 s / perf 3.06 MB/s（`live171.log`）与 37.84 s / 2.53 MB/s（`live171b.log`）。实验 172–173 启用 D1s CE AES-128-CTR 卸载并将同步 bulk-IN workers 改为异步 URB ring，完整上传 25.53 s / perf `total_MBps=3.76`（开窗 6.10 MB/s，`live173.log`，CRC `7c9d4a95`）。实验 174 POSIX fd/HTTP 16 KiB、177 drop_sd 优先级 23 保留；实验 175 4 块 GHASH/256 KiB SD、178 PBUF 池 16 KiB 均回退（后者触发 slab 堆异常）。**实验 180**（CE `start/finish` 与 GHASH 重叠，`live180.log`，CRC `8b611ae9`）：**23.65 s，主文件净吞吐 3.71 MB/s**（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`，TLS CPU 4.87 s、main 5.06 s、RX 3.20 s、drop_sd 3.57 s；实验 181 接收路径改动在 TLS 握手阶段触发 slab page fault 已回退，实验 182 恢复稳定，实验 183 寄存器内多块 GHASH 将 `ghash_ms` 降至 2.01 s、TLS CPU 4.67 s（24.06 s / 3.65 MB/s，perf 4.04，`live183.log`，CRC `8c4c4458`）。**实验 184**（异步 SD 池 3 MiB，`live184.log`，CRC `fba21d89`）：**21.60 s / 主文件 4.07 MB/s**（perf `total_MBps=4.50`，开窗 6.65 MB/s），`feed_ms` 8.38→2.55 s，`commit=1 rc=0`；TLS 4.69 s、main 5.08 s、RX 3.55 s、drop_sd 3.31 s、SD `fwrite_us=16.56 s`。实验 185（6 MiB SD 池）在 TLS 握手阶段触发 slab page fault 已回退；实验 186 恢复 3 MiB 基线；实验 187/188 优化 TCP 合并校验和并修正 8852C RX BW 为 3-bit（旧 `bw=1` 实为 80MHz，确认 80MHz VHT2SS MCS9/8），D1s TX 默认 MCS 提到 9（`live188.log`，CRC `5ad7e35f`）；实验 189 将 lwIP TCP 窗口扩到 2 MiB（scale 5），`tcpwnd avg 1.76 MB / min 940 KB`，`feed_ms` 降到 1.9 s（`live189.log`，CRC `4eda8d2e`）；实验 190 启用 A-MSDU 子帧零拷贝 join，`bridge_us` 降到 1.16 s、main 3.94 s、RX 2.98 s，完整上传 **21.98 s / 主文件 3.99 MB/s**（perf 4.49，开窗 71%，`live190.log`，CRC `b5b119a0`，`commit=1 rc=0`）。下一步继续降低 TLS/RX/SD/main 剩余开销，并处理 TLS 握手阶段偶发 slab 堆损坏根因
 - [x] RTL8822CU 旧链路保留可编译（`RTL_WIFI_DRIVER=8822cu`）
 
 进度以 [TODO.md](TODO.md) 为准。

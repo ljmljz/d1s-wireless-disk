@@ -57,20 +57,23 @@ static uint16_t tcp_checksum(const uint8_t *eth, size_t len)
     return (uint16_t)~sum;
 }
 
-/* Validate a candidate segment and return its TCP header length, or 0 when
- * the frame must be delivered unjoined. */
-static size_t mergeable_header(const uint8_t *eth, size_t len)
+/* Parse a candidate segment header without requiring a contiguous Ethernet
+ * frame prefix.  The body starts at the IPv6 header.  TCP checksum validation
+ * is intentionally left to the link/TLS layers; the joined packet's checksum
+ * is recomputed in awdl_tcp_join_finish(). */
+static size_t mergeable_tcp_header(const uint8_t eth14[14],
+                                   const uint8_t *body, size_t body_len)
 {
-    if (len < ETH_HLEN + IP6_HLEN + TCP_MIN_HLEN ||
-        len > AWDL_TCP_JOIN_MAX_PACKET)
+    if (body_len < IP6_HLEN + TCP_MIN_HLEN ||
+        ETH_HLEN + body_len > AWDL_TCP_JOIN_MAX_PACKET)
         return 0;
-    if (eth[12] != 0x86 || eth[13] != 0xdd)
+    if (eth14[12] != 0x86 || eth14[13] != 0xdd)
         return 0;
-    const uint8_t *ip6 = eth + ETH_HLEN;
+    const uint8_t *ip6 = body;
     if (ip6[0] >> 4 != 6 || ip6[6] != 6)
         return 0;
     size_t plen = rd16be(ip6 + 4);
-    if (ETH_HLEN + IP6_HLEN + plen != len)
+    if (IP6_HLEN + plen != body_len)
         return 0;
     const uint8_t *tcp = ip6 + IP6_HLEN;
     size_t hlen = (size_t)(tcp[12] >> 4) * 4u;
@@ -94,10 +97,6 @@ static size_t mergeable_header(const uint8_t *eth, size_t len)
             return 0;
         at += olen;
     }
-    /* The 802.11 CRC/ICV already dropped corrupt frames and the TLS record
-     * authenticates the payload; skip a full per-segment checksum pass over
-     * every upload byte on the single core.  The joined packet's checksum is
-     * recomputed in awdl_tcp_join_finish(). */
     return hlen;
 }
 
@@ -119,23 +118,23 @@ void awdl_tcp_join_reset(struct awdl_tcp_join *j)
     j->last_us = 0;
 }
 
-enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
-                                              const uint8_t *eth, size_t len,
-                                              uint64_t now_us)
+static enum awdl_tcp_join_result join_offer_parts_impl(
+    struct awdl_tcp_join *j, const uint8_t eth14[14],
+    const uint8_t *body, size_t body_len, uint64_t now_us)
 {
-    if (!j || !eth)
-        return AWDL_TCP_JOIN_DIRECT;
     j->stats.offered++;
-    size_t hlen = mergeable_header(eth, len);
+    size_t hlen = mergeable_tcp_header(eth14, body, body_len);
     if (!hlen) {
         j->stats.direct++;
         return AWDL_TCP_JOIN_DIRECT;
     }
-    const uint8_t *ip6 = eth + ETH_HLEN;
+    const uint8_t *ip6 = body;
     const uint8_t *tcp = ip6 + IP6_HLEN;
+    size_t len = ETH_HLEN + body_len;
     size_t data_len = (size_t)rd16be(ip6 + 4) - hlen;
     if (!j->len) {
-        memcpy(j->buf, eth, len);
+        memcpy(j->buf, eth14, ETH_HLEN);
+        memcpy(j->buf + ETH_HLEN, body, body_len);
         j->len = (uint16_t)len;
         j->segments = 1;
         j->closed = (tcp[13] & 0x08u) != 0;
@@ -151,7 +150,7 @@ enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
     size_t held_data_len = (size_t)rd16be(held_ip6 + 4) - held_hlen;
     bool can_append = !j->closed && j->segments < AWDL_TCP_JOIN_MAX_SEGMENTS &&
         held_hlen == hlen && j->len + data_len <= sizeof(j->buf) &&
-        memcmp(held, eth, 12) == 0 &&
+        memcmp(held, eth14, 12) == 0 &&
         memcmp(held_ip6, ip6, 4) == 0 &&
         memcmp(held_ip6 + 6, ip6 + 6, IP6_HLEN - 6) == 0 &&
         memcmp(held_tcp, tcp, 4) == 0 &&
@@ -172,6 +171,30 @@ enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
     j->last_us = now_us;
     j->stats.segments++;
     return AWDL_TCP_JOIN_QUEUED;
+}
+
+enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
+                                              const uint8_t *eth, size_t len,
+                                              uint64_t now_us)
+{
+    if (!j || !eth)
+        return AWDL_TCP_JOIN_DIRECT;
+    if (len < ETH_HLEN) {
+        j->stats.offered++;
+        j->stats.direct++;
+        return AWDL_TCP_JOIN_DIRECT;
+    }
+    return join_offer_parts_impl(j, eth, eth + ETH_HLEN, len - ETH_HLEN,
+                                 now_us);
+}
+
+enum awdl_tcp_join_result awdl_tcp_join_offer_parts(
+    struct awdl_tcp_join *j, const uint8_t eth14[14],
+    const uint8_t *body, size_t body_len, uint64_t now_us)
+{
+    if (!j || !eth14 || !body)
+        return AWDL_TCP_JOIN_DIRECT;
+    return join_offer_parts_impl(j, eth14, body, body_len, now_us);
 }
 
 bool awdl_tcp_join_ready(const struct awdl_tcp_join *j, uint64_t now_us,

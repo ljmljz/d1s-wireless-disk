@@ -52,6 +52,12 @@ enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
                                               const uint8_t *eth, size_t len,
                                               uint64_t now_us);
 
+/* Variant that avoids materializing a contiguous Ethernet frame first:
+ * eth14 is the 14-byte Ethernet header and body starts at the IPv6 header. */
+enum awdl_tcp_join_result awdl_tcp_join_offer_parts(
+    struct awdl_tcp_join *j, const uint8_t eth14[14],
+    const uint8_t *body, size_t body_len, uint64_t now_us);
+
 /* Whether the pending packet should be flushed now (PSH, segment/length cap,
  * or quiet timeout). `hold_us == 0` means flush immediately. */
 bool awdl_tcp_join_ready(const struct awdl_tcp_join *j, uint64_t now_us,
