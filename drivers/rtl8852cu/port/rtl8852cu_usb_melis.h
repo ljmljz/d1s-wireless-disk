@@ -33,6 +33,15 @@ int rtl8852cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
 int rtl8852cu_usb_wifi_bulk_in(uint8_t ep, void *data, uint32_t len,
                                uint32_t timeout_ms, uint32_t *actual);
 int rtl8852cu_usb_wifi_clear_halt(uint8_t ep);
+/* Async bulk-IN URB ring: keeps n_urbs 32 KiB-class URBs in flight on the
+ * Wi-Fi bulk-IN endpoint, invokes cb() in the caller thread for each completed
+ * transfer, and stops cleanly when should_stop(stop_ctx) returns nonzero.
+ * Avoids the Melis synchronous usb_bulk_msg timeout/unlink path entirely. */
+typedef void (*rtl8852cu_usb_rx_cb)(const uint8_t *data, uint32_t len,
+                                    void *ctx);
+int rtl8852cu_usb_wifi_rx_loop(uint32_t buf_size, int n_urbs,
+                               rtl8852cu_usb_rx_cb cb, void *ctx,
+                               int (*should_stop)(void *), void *stop_ctx);
 int rtl8852cu_usb_bt_control(uint8_t req_type, uint8_t request,
                              uint16_t value, uint16_t index,
                              void *data, uint16_t len, uint32_t timeout_ms);

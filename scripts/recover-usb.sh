@@ -66,8 +66,11 @@ deep_reset_controller() {
 
 say "开始恢复 USB（$(date '+%F %T')）"
 show_status
-if serial_ok; then
-    say "串口已经在，无需恢复"
+# The USB device node and lsusb entry can stay stale after an OHCI hang, so
+# `serial_ok` alone cannot prove the controller is alive.  Allow forcing the
+# unbind/bind + PCI rescan path with FORCE_RECOVER=1.
+if [[ -z ${FORCE_RECOVER:-} ]] && serial_ok; then
+    say "串口已经在，无需恢复（如控制器仍 hang，请用 FORCE_RECOVER=1 强制恢复）"
     exit 0
 fi
 

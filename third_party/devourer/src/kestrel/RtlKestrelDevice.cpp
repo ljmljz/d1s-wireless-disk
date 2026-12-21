@@ -418,6 +418,7 @@ void RtlKestrelDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
             p.RxAtrib.ppdu_type = f.ppdu_type; /* 7=HE_SU 8=HE_ERSU */
             p.RxAtrib.ppdu_cnt = f.ppdu_cnt;
             p.RxAtrib.tsfl = f.freerun_cnt;
+            p.RxAtrib.physt = true;
             for (int i = 0; i < 4; i++) {
               p.RxAtrib.rssi[i] = _last_physts.rssi[i];
               p.RxAtrib.snr[i] = _last_physts.snr[i];
@@ -459,10 +460,12 @@ void RtlKestrelDevice::SetMonitorChannel(SelectedChannel channel) {
   _channel = channel;
   _hal.set_channel(channel.Channel, channel.ChannelWidth, channel.ChannelOffset, channel.Band);
   /* The AX station MAC needs its width/sub-channel context refreshed after a
-   * channel change (set_channel tunes RF/BB only); re-alert the identity when
-   * one is armed so hardware ACK/BlockAck frames follow the new 80 MHz block. */
+   * channel change (set_channel tunes RF/BB only).  Refresh only WMAC_RFMOD /
+   * TX_SUB_CARRIER; re-running set_station_identity here would overwrite the
+   * address CAM TMA (set to the block-ack peer by AcceptBlockAck) with the
+   * AWDL BSSID and break an active RX BlockAck agreement. */
   if (_station_identity)
-    (void)_hal.set_station_identity(_own.data(), _bssid.data());
+    (void)_hal.refresh_channel_mac();
 }
 
 void RtlKestrelDevice::SetCcaMode(bool disabled) {

@@ -461,5 +461,182 @@ int rtl8852cu_usb_wifi_clear_halt(uint8_t ep)
     return usb_clear_halt(g_wifi.udev, pipe);
 }
 
+/* ---- asynchronous bulk-IN ring -----------------------------------------
+ * The Melis synchronous usb_bulk_msg() path allocates a URB + semaphore per
+ * transfer and, on timeout, unlinks the URB.  With several worker threads
+ * waiting on a 500 ms bulk-IN timeout, AWDL closed windows routinely timed out
+ * and the unlink/giveback race could corrupt the completion semaphore (seen as
+ * rt_sem_release assertion / hcd_ops_unlink_urb PANIC) or leave URBs stuck.
+ * Keep n URBs permanently in flight instead; completion runs in EHCI IRQ
+ * context and only marks the slot + posts a semaphore.  The caller's RX thread
+ * processes completed buffers, then resubmits the same URB. */
+struct wifi_rx_ring;
+struct wifi_rx_slot {
+    struct wifi_rx_ring *ring;
+    struct urb *urb;
+    uint8_t *buf;
+    uint32_t buf_size;
+    int index;
+    volatile int in_flight;
+    volatile int status;
+    volatile int actual;
+};
+
+struct wifi_rx_ring {
+    struct wifi_rx_slot *slots;
+    int n;
+    rt_sem_t sem;
+    volatile uint32_t done_mask;
+    volatile int inflight;
+};
+
+static void wifi_rx_complete(struct urb *urb)
+{
+    struct wifi_rx_slot *s = (struct wifi_rx_slot *)urb->context;
+    struct wifi_rx_ring *r;
+    if (!s || !s->ring || !s->urb)
+        return;
+    r = s->ring;
+    s->status = urb->status;
+    s->actual = urb->actual_length;
+    __atomic_store_n(&s->in_flight, 0, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&r->done_mask, 1u << s->index, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&r->inflight, 1, __ATOMIC_RELEASE);
+    if (r->sem)
+        rt_sem_release(r->sem);
+}
+
+static int wifi_rx_submit(struct wifi_rx_slot *s)
+{
+    struct wifi_rx_ring *r = s->ring;
+    usb_fill_bulk_urb(s->urb, g_wifi.udev,
+                      usb_rcvbulkpipe(g_wifi.udev, g_wifi.ep_in),
+                      s->buf, (int)s->buf_size, wifi_rx_complete, s);
+    __atomic_store_n(&s->in_flight, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&r->inflight, 1, __ATOMIC_RELEASE);
+    int rc = usb_submit_urb(s->urb, 0);
+    if (rc != 0) {
+        __atomic_store_n(&s->in_flight, 0, __ATOMIC_RELEASE);
+        __atomic_sub_fetch(&r->inflight, 1, __ATOMIC_RELEASE);
+    }
+    return rc;
+}
+
+int rtl8852cu_usb_wifi_rx_loop(uint32_t buf_size, int n_urbs,
+                               rtl8852cu_usb_rx_cb cb, void *ctx,
+                               int (*should_stop)(void *), void *stop_ctx)
+{
+    struct wifi_rx_ring *r;
+    int rc = 0;
+    if (!g_wifi.ready || !g_wifi.udev)
+        return -19;
+    if (n_urbs < 1) n_urbs = 1;
+    if (n_urbs > 16) n_urbs = 16;
+    if (buf_size < 512) buf_size = 512;
+    r = (struct wifi_rx_ring *)calloc(1, sizeof(*r));
+    if (!r)
+        return -12;
+    r->slots = (struct wifi_rx_slot *)calloc((size_t)n_urbs, sizeof(*r->slots));
+    r->sem = rt_sem_create("wrxring", 0, RT_IPC_FLAG_FIFO);
+    if (!r->slots || !r->sem) {
+        if (r->sem) rt_sem_delete(r->sem);
+        free(r->slots);
+        free(r);
+        return -12;
+    }
+    r->n = n_urbs;
+    for (int i = 0; i < n_urbs; i++) {
+        struct wifi_rx_slot *s = &r->slots[i];
+        s->ring = r;
+        s->index = i;
+        s->buf_size = buf_size;
+        s->buf = (uint8_t *)hal_malloc_align(buf_size, 64);
+        s->urb = usb_alloc_urb(0);
+        if (!s->buf || !s->urb) {
+            /* Release everything allocated so far and exit. */
+            for (int j = 0; j < i; j++) {
+                usb_free_urb(r->slots[j].urb);
+                hal_free_align(r->slots[j].buf);
+            }
+            if (s->buf) hal_free_align(s->buf);
+            if (s->urb) usb_free_urb(s->urb);
+            rt_sem_delete(r->sem);
+            free(r->slots);
+            free(r);
+            return -12;
+        }
+        rc = wifi_rx_submit(s);
+        if (rc != 0) {
+            printf("[wifi] RX ring submit[%d] rc=%d\n", i, rc);
+            for (int j = 0; j <= i; j++) {
+                if (r->slots[j].in_flight) usb_kill_urb(r->slots[j].urb);
+                usb_free_urb(r->slots[j].urb);
+                hal_free_align(r->slots[j].buf);
+            }
+            rt_sem_delete(r->sem);
+            free(r->slots);
+            free(r);
+            return rc;
+        }
+    }
+    rt_tick_t wait_ticks = rt_tick_from_millisecond(20);
+    for (;;) {
+        if (should_stop && should_stop(stop_ctx))
+            break;
+        if (rt_sem_take(r->sem, wait_ticks) != RT_EOK)
+            continue;
+        for (;;) {
+            uint32_t mask = __atomic_exchange_n(&r->done_mask, 0,
+                                                __ATOMIC_ACQUIRE);
+            if (!mask)
+                break;
+            while (mask) {
+                int idx = __builtin_ctz(mask);
+                mask &= mask - 1u;
+                struct wifi_rx_slot *s = &r->slots[idx];
+                int st = s->status;
+                int act = s->actual;
+                if (act > 0 && cb)
+                    cb(s->buf, (uint32_t)act, ctx);
+                if (should_stop && should_stop(stop_ctx)) {
+                    /* Do not resubmit this slot; loop exit will drain. */
+                    goto stopping;
+                }
+                (void)st;
+                if (wifi_rx_submit(s) != 0)
+                    rt_thread_delay(rt_tick_from_millisecond(2));
+            }
+        }
+    }
+stopping:
+    /* Cancel still-in-flight URBs and wait for their givebacks before freeing
+     * any buffer/URB.  If giveback never arrives, leak rather than UAF. */
+    for (int i = 0; i < r->n; i++) {
+        if (__atomic_load_n(&r->slots[i].in_flight, __ATOMIC_ACQUIRE)) {
+            usb_kill_urb(r->slots[i].urb);
+        }
+    }
+    for (int i = 0; i < 400; i++) {
+        if (__atomic_load_n(&r->inflight, __ATOMIC_ACQUIRE) == 0)
+            break;
+        (void)rt_sem_take(r->sem, rt_tick_from_millisecond(5));
+        /* Clear completion bits; no resubmission on stop. */
+        (void)__atomic_exchange_n(&r->done_mask, 0, __ATOMIC_ACQUIRE);
+    }
+    if (__atomic_load_n(&r->inflight, __ATOMIC_ACQUIRE) == 0) {
+        for (int i = 0; i < r->n; i++) {
+            usb_free_urb(r->slots[i].urb);
+            hal_free_align(r->slots[i].buf);
+        }
+        rt_sem_delete(r->sem);
+        free(r->slots);
+        free(r);
+        return 0;
+    }
+    printf("[wifi] RX ring stop timeout inflight=%d (leaking ring)\n",
+           r->inflight);
+    return -16;
+}
+
 int rtl8852cu_usb_melis_wifi_present(void) { return g_wifi.ready; }
 int rtl8852cu_usb_melis_bt_present(void) { return g_bt.ready; }

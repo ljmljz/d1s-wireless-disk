@@ -1,0 +1,65 @@
+#ifndef AWDL_TCP_JOIN_H
+#define AWDL_TCP_JOIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Reassemble back-to-back in-order IPv6/TCP data segments from one flow into
+ * a single larger TCP segment before handing them to the host stack. This is
+ * the receive-side equivalent of GRO and is what keeps the receiver from
+ * emitting one TCP ACK per two 1460-byte segments: the stack sees one
+ * segment per join and acknowledges much more data at once. */
+
+#define AWDL_TCP_JOIN_MAX_PACKET 32768u
+#define AWDL_TCP_JOIN_MAX_SEGMENTS 16u
+
+enum awdl_tcp_join_result {
+    AWDL_TCP_JOIN_DIRECT = 0, /* not mergeable: flush pending, emit as-is */
+    AWDL_TCP_JOIN_QUEUED = 1, /* accepted into the pending packet */
+    AWDL_TCP_JOIN_RETRY = 2,  /* mergeable, but a pending packet must flush first */
+};
+
+struct awdl_tcp_join_stats {
+    uint64_t offered;
+    uint64_t segments;
+    uint64_t packets;
+    uint64_t joined_segments;
+    uint64_t direct;
+    uint64_t flush_closed;
+    uint64_t flush_full;
+    uint64_t flush_forced;
+};
+
+struct awdl_tcp_join {
+    uint8_t buf[AWDL_TCP_JOIN_MAX_PACKET];
+    uint16_t len;
+    uint8_t segments;
+    bool closed;
+    uint64_t first_us;
+    uint64_t last_us;
+    struct awdl_tcp_join_stats stats;
+};
+
+void awdl_tcp_join_init(struct awdl_tcp_join *j);
+void awdl_tcp_join_reset(struct awdl_tcp_join *j);
+
+/* Offer one complete Ethernet frame (including the 14-byte Ethernet header).
+ * Frames that are not plain IPv6/ACK-only TCP data are reported DIRECT and
+ * never copied. Returns AWDL_TCP_JOIN_RETRY when the caller must flush the
+ * pending packet and offer the frame again. */
+enum awdl_tcp_join_result awdl_tcp_join_offer(struct awdl_tcp_join *j,
+                                              const uint8_t *eth, size_t len,
+                                              uint64_t now_us);
+
+/* Whether the pending packet should be flushed now (PSH, segment/length cap,
+ * or quiet timeout). `hold_us == 0` means flush immediately. */
+bool awdl_tcp_join_ready(const struct awdl_tcp_join *j, uint64_t now_us,
+                         uint64_t quiet_us, uint64_t max_hold_us);
+
+/* Finalize lengths and TCP checksum in place. Returns the Ethernet frame
+ * length, or 0 when there is no pending packet. */
+int awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
+                         uint64_t quiet_us, uint64_t max_hold_us);
+
+#endif /* AWDL_TCP_JOIN_H */

@@ -189,14 +189,25 @@
 - [x] 串口 OTA 上板（`out/perf/flash112.log`）：`[rtl_usb] WiFi iface=2 vid=0bda pid=c85a`、4 bulk-OUT `0x05/06/07/09`、chip_id 0x52、`die-id 0x52 (8852C), cut 1`、`u2_nic (414160 bytes)`、BB/RF/DACK/RX-DCK/IQK、`Kestrel station identity armed`、TX bulk-OUT 0x05/0x09、RX loop 启动
 - [x] 实验 124 硬件 RX BA 基线：87,820,487 B / 48.08 s，净吞吐 1.83 MB/s，`open_MBps=2.94`，见 `out/perf/upload124.log`
 - [x] 实验 158 恢复基线并确认回归根因：87,820,487 B / 50.00 s，净吞吐 1.92 MB/s，`open_MBps=2.87`，`/Upload -> HTTP 200`，`out/perf/live158.log`
-- [ ] 对照 Windows nekodrop（同 RTL8852CU 26 MB/s）：实现/验证 TX A-MPDU、ACK 合并、15/16 开窗利用率与异步 USB RX ring；当前 live158 测得开窗 66%、平均约 2.2 data MPDU/PPDU、板端 TX 32,051 帧（大量 TCP ACK）与 RX 31,650 帧几乎 1:1，主机 poll/bridge/tap 约 14.4 s/50 s CPU
+- [x] 实验 159 异步 bulk-OUT URB ring：32 槽 `usb_submit_urb`，87,820,487 B / 49.70 s，净吞吐 1.93 MB/s、`open_MBps=3.06`、`txstats failed=0`、`tap_us` 5.42→2.15 s（`out/perf/live159.log`）
+- [x] 实验 160 将重排超时改 30 ms 严重退化（107.7 s、HTTP 400、~85 MB），已回退 5 ms（`out/perf/live160.log`）
+- [x] 实验 161 接收侧 TCP 段合并（`awdl_tcp_join.c`，最多 16 段/32 KiB，重算校验和并每轮 poll 刷新）+ 纯 ACK 队列合并阈值 1：87,820,487 B / 49.55 s，净吞吐仍 1.92 MB/s（`open_MBps=3.00`），但 `tx` 32,412→3,526、`tcpdiag rx_segs` 58,722→6,550、`bridge_us` 4.06→1.53 s、`poll_us` 5.21→2.40 s、`tap_us` 2.15→0.38 s、`rxagg ppdus` 20,453→7,725 `maxrun=42`（`out/perf/live161.log`）；瓶颈转向 iPhone 发送节奏/ACK 时序（`ackgen_avg_us=9,105`、`ack2rx_avg_us=5,874`），实验 162 验证 `--ack-now`
+- [x] 实验 162 `--ack-now` 上传仅 5,669,839 B 后 HTTP 400/`commit=0`；同时 32 槽异步 URB 环无完成回收导致 `bulk-OUT` 持续失败、mDNS/ADDBA 停发、设备消失（`out/perf/live162.log`）；已撤回异步环与 `--ack-now`
+- [x] 实验 163 恢复同步 TX + `clear_halt` 恢复并保留 TCP 段合并：87,820,487 B 完整上传（HTTP 200、`commit=1 rc=0`），51.84 s、净吞吐 1.69 MB/s、`total_MBps=1.83`、`open_pct=64%`、`open_MBps=2.85`、`rx_retry=1531`、`missing=211`；设备发现恢复（`out/perf/live163.log`，CRC `28ecf111`）
+- [x] 实验 164 MIF HT/VHT 对齐 OWL 标准：87,820,487 B 完整上传，52.62 s、`total_MBps=1.80`、`open_pct=58%`、`open_MBps=3.06`、`rx_retry=2407`、`missing=425`，未见改善（`out/perf/live164.log`，CRC `0c8d1116`）
+- [x] 实验 165 VHT Rx MCS map 限 2SS MCS0–7：速率 `0x114/0x113`，但 `rx_retry=7736`、`missing=270`，61.87 s、`total_MBps=1.53`/`open_MBps=2.32`，HTTP 200/`commit=1 rc=0`，无收益（`out/perf/live165.log`，CRC `77bffd7a`）；已恢复 MCS0–9
+- [x] 实验 168 撤回 `--ack-now` 并记录 RSSI/SNR：87,820,487 B / 40.03 s，净吞吐 **2.39 MB/s**（`open_MBps=3.47`），HTTP 200/`commit=1 rc=0`，RSSI -54 dBm、SNR 原始均值 68、MCS9/7（`out/perf/live168.log`，CRC `b88dfc22`）；`idle_pct=36%`，TLS 处理约 14.4 s、异步 SD 写 11.6 s，开窗内单核 CPU 近饱和是 3.5 MB/s 平台主因
+- [ ] 实验 169 优化 mbedTLS GCM（8-bit GHASH/直接 AES、`-O2`、优先 AES-128-GCM）并加每线程/每 500 ms CPU 统计（CRC `3ea87bd8`）；另查空闲约 385 s 后 MGMT bulk-OUT `-116` 卡死（约 1757 次提交后）的页回收/恢复
+- [ ] 对照 Windows nekodrop（同 RTL8852CU 26 MB/s）：继续验证 ACK/TCP 时序与空口丢帧/重传；PR #133（Intel TX 聚合环 128→256）是发送方向经验，不直接用于当前 iPhone→D1s 接收；后续 D1s→iPhone 需重做 256 深度的可靠异步 TX ring
 - [x] 解决 8852CU BT：参照 rtl-wireless-disk 的固件路径/下载语义，已内嵌 `rtl8852cu_fw_v2.bin`+`rtl8852cu_config.bin` 到驱动（`rtl8852cu_bt_fw_data.c`）并自动回退；修复 Melis USB 超时码 `-116` 映射、复合设备 `usb_reset_device`、BT 三端点 `clear_halt`；实测 ROM/FW 版本查询成功（`lmp_subver=0x7225`）、BD_ADDR 读取与 BLE 控制器就绪（`out/perf/flash121.log`）
 - [x] 修复 Kestrel bulk-OUT 卡死：`tx_sync` 首帧/失败自动 `clear_halt` + 一次重试，`tx_async` 超时限制 250ms，失败日志限流（实验 113，CRC `5c848156` 已串口 OTA `out/perf/flash113c.log`）
 - [x] 串口 OTA 可靠性：`serial_upgrade.c` 接收 UART 帧期间进入 `rt_enter_critical()`，避免异步日志/调度打断 1.5 Mbaud 帧；后续多次 OTA 一次成功（`flash120/121/122/123.log`）
 - [x] 修复 8852CU BLE 不出空口 / iPhone 找不到设备：补齐 Linux `rtw8852c_btc_init_cfg` 的 late PTA 初始化（RF LUT trx mask、WLSEL、WLAN-active scoreboard `0x81004003`、`R_AX_BT_PLT=0x111`），按 2.4G/5G 调用 vendor `halbb_ctrl_btg_8852c`，使共享天线 BT RF 实际发射；HCI 补 `LE Set Event Mask`/LE Meta，让板端扫描可收到 LE Advertising Report（验证 BT RF 收发）
 - [x] 真机验证 AirDrop 发现与接收：iPhone AirDrop 面板出现 `RTL8852CU-Drop`；发送 87,820,487 B 文件后板端 `/Upload` 收完并落盘 `IMG_4274.MOV`（87,820,487 B）+ `._IMG_4274.MOV`（1,208 B），TLS/HTTP 200/peer close_notify 正常；`out/perf/upload123.log`、`out/perf/after123.log`。iPhone 界面在传输中显示“等待中”但文件完整落盘（与实验 103 现象一致）
 - [~] Kestrel 吞吐基线：本次 87.8 MB 主文件约 52 s 收到 83.9 MB（收尾日志在抓包空档未完整记录，预计总耗时 ~54 s、约 1.6 MB/s），`rxdata=61887`、`tx=32294`、`openms=45878`、`txfail=0`、`usb crc/errs=0`；当前仍用 `--no-rxba` 单帧路径且临时开启 BLE 诊断扫描/日志（待清理后抓完整 `[perf]` 基线）
-- [~] 实验 125–132：BLE 空口已由扫描 App 验证。排查切到 149 后仅收 action、没有 `/Discover`，以及约 1550 个 MIF 后 ep05/09 超时；`clear_halt` 未解决持续阻塞。恢复发现后再测同一大文件，目标 10 MB/s。
+- [~] 实验 125–171：BLE 空口与发现链路恢复；exp171 修复高重传慢态（20 ms 延迟 ACK、共存钉 Wi-Fi、BA 安全信道刷新），两次完整上传 31.35 s / 3.06 MB/s 与 37.84 s / 2.53 MB/s。
+- [x] 实验 172/173：开启 D1s CE 硬件 AES-128-CTR 卸载（NIST 自检通过）；发现并修复 Melis 同步 bulk-IN 超时/取消导致 URB sem 断言卡死，改为异步 bulk-IN URB ring。完整上传 25.53 s、净吞吐 **3.76 MB/s**（开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`、`commit=1 rc=0`、无 USB assert/PANIC。
+- [~] 实验 174：storage 改 POSIX fd 写去除 newlib stdio 缓冲拷贝 + HTTP 读块 8192→16384；镜像已构建（CRC `d2eecc0e`）待刷机验证。下一步继续优化 GHASH/RX 拷贝/SD 写路径，目标 10 MB/s。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 

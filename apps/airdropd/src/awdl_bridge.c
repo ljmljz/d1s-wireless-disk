@@ -1,4 +1,5 @@
 #include "awdl_bridge.h"
+#include "awdl_tcp_join.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +93,7 @@ struct awdl_bridge {
     uint16_t last_seq[16];
     uint8_t last_seq_valid[16];
     unsigned seq_diag_printed;
+    struct awdl_tcp_join join;
 };
 
 void awdl_bridge_reset_seq_diag(struct awdl_bridge *b)
@@ -410,7 +412,7 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     /* Fold a newer cumulative ACK for the same flow onto an already queued
      * pure ACK.  Only merge strictly advancing ACK numbers so duplicate ACKs
      * (needed for fast retransmit) stay distinct. */
-    if (tcp_ack && b->tx_count >= 32) {
+    if (tcp_ack && b->tx_count > 0) {
         for (int i = 0; i < b->tx_count; i++) {
             int idx = (b->tx_head + i) % AWDL_TXQ_SIZE;
             if (b->txq[idx].tcp_ack && b->txq[idx].ack_hash == ack_hash &&
@@ -542,6 +544,7 @@ struct awdl_bridge *awdl_bridge_open(const struct awdl_bridge_config *cfg,
         return NULL;
     }
     memcpy(b->self_mac, cfg->self_mac, 6);
+    awdl_tcp_join_init(&b->join);
     b->tx_notify = cfg->tx_notify;
     if (cfg->bssid && cfg->bssid[0] | cfg->bssid[1] | cfg->bssid[2] |
         cfg->bssid[3] | cfg->bssid[4] | cfg->bssid[5])
@@ -600,7 +603,7 @@ const uint8_t *awdl_bridge_ipv6(const struct awdl_bridge *b)
     return b ? b->ipv6 : NULL;
 }
 
-static int bridge_feed_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
+static int bridge_emit_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
 {
     if (!b || !eth || n < 14)
         return 0;
@@ -628,6 +631,47 @@ static int bridge_feed_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
         b->last_ack_tx_us = 0;
     }
     return 1;
+}
+
+static void bridge_flush_join(struct awdl_bridge *b, uint64_t now_us)
+{
+    int n = awdl_tcp_join_finish(&b->join, now_us, 0, 0);
+    if (n > 0)
+        (void)bridge_emit_eth(b, b->join.buf, (size_t)n);
+}
+
+static int bridge_feed_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
+{
+    if (!b || !eth || n < 14)
+        return 0;
+    if (eth[12] != 0x86 || eth[13] != 0xdd)
+        return 0;
+    uint64_t now = (uint64_t)ktime_get() / 1000;
+    for (;;) {
+        enum awdl_tcp_join_result rc =
+            awdl_tcp_join_offer(&b->join, eth, n, now);
+        if (rc == AWDL_TCP_JOIN_QUEUED) {
+            if (b->join.closed) {
+                bridge_flush_join(b, now);
+                return 1;
+            }
+            return 1;
+        }
+        if (rc == AWDL_TCP_JOIN_RETRY) {
+            bridge_flush_join(b, now);
+            continue;
+        }
+        if (b->join.len)
+            bridge_flush_join(b, now);
+        return bridge_emit_eth(b, eth, n);
+    }
+}
+
+void awdl_bridge_rx_flush(struct awdl_bridge *b, uint64_t now_us)
+{
+    if (!b || !b->join.len)
+        return;
+    bridge_flush_join(b, now_us);
 }
 
 int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
@@ -754,6 +798,14 @@ void awdl_bridge_get_rx_stats(const struct awdl_bridge *b,
     if (!b || !out)
         return;
     *out = b->rx_stats;
+    out->join_offered = b->join.stats.offered;
+    out->join_segments = b->join.stats.segments;
+    out->join_packets = b->join.stats.packets;
+    out->join_joined = b->join.stats.joined_segments;
+    out->join_direct = b->join.stats.direct;
+    out->join_flush_closed = b->join.stats.flush_closed;
+    out->join_flush_full = b->join.stats.flush_full;
+    out->join_flush_forced = b->join.stats.flush_forced;
 }
 
 void awdl_bridge_get_tx_stats(const struct awdl_bridge *b,

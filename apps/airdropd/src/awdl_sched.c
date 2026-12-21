@@ -637,9 +637,12 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     memcpy(&b[p], AIRDROP_FLAGS_TXT, AIRDROP_FLAGS_TXT_LEN);
     p += AIRDROP_FLAGS_TXT_LEN;
     if (wide80) {
-        /* Apple-compatible 2SS / 40 MHz HT capabilities element. */
+        /* OWL/nekodrop 80 MHz form: HT caps 0x11EE (40 MHz + SGI20/40),
+         * A-MPDU params 0x1B, and both MCS streams 0-7.  The old 9-byte
+         * 0x016F variant made the TLV length odd and left the VHT path
+         * inconsistent with what iOS expects from an Apple peer. */
         static const uint8_t ht80[] = {
-            0x00, 0x00, 0x6f, 0x01, 0x17, 0xff, 0xff, 0x00, 0x00
+            0x00, 0x00, 0xee, 0x11, 0x1b, 0xff, 0xff, 0x00
         };
         b[p++] = 0x07;
         b[p++] = (uint8_t)sizeof(ht80);
@@ -654,19 +657,6 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
         b[p++] = 0x1b;
         b[p++] = 0xff;
         b[p++] = 0x00; b[p++] = 0x00;
-    }
-    if (m->vht20 && channel > 14) {
-        static const uint8_t vht20[] = {
-            0xbf, 12, 0x00, 0x00, 0x80, 0x03, 0xfc, 0xff,
-            0, 0, 0xfc, 0xff, 0, 0
-        };
-        static const uint8_t vht80[] = {
-            0xbf, 12, 0x32, 0x00, 0x80, 0x03, 0xfa, 0xff,
-            0, 0, 0xfa, 0xff, 0, 0
-        };
-        const uint8_t *vht = wide80 ? vht80 : vht20;
-        b[p++] = 17; b[p++] = 14; b[p++] = 0;
-        memcpy(b + p, vht, 14); p += 14;
     }
     size_t hn = strlen(m->instance);
     if (hn > 20)
@@ -724,6 +714,22 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
             b[sync_off + 33] = (uint8_t)(counter >> 8);
             put16(&b[sync_off + 34], slave_5g ? 0 : counter);
         }
+    }
+    if (m->vht20 && channel > 14) {
+        /* Match nekodrop frame_fixup_sent: VHT capabilities are appended at
+         * the end of the MIF, with info 0x03800020 (1 MiB A-MPDU, SGI80,
+         * no RX-LDPC claim) and 2SS MCS0-9 maps. */
+        static const uint8_t vht20[] = {
+            0xbf, 12, 0x00, 0x00, 0x80, 0x03, 0xfc, 0xff,
+            0, 0, 0xfc, 0xff, 0, 0
+        };
+        static const uint8_t vht80[] = {
+            0xbf, 12, 0x20, 0x00, 0x80, 0x03, 0xfa, 0xff,
+            0, 0, 0xfa, 0xff, 0, 0
+        };
+        const uint8_t *vht = wide80 ? vht80 : vht20;
+        b[p++] = 17; b[p++] = 14; b[p++] = 0;
+        memcpy(b + p, vht, 14); p += 14;
     }
     return p;
 }
@@ -785,6 +791,13 @@ size_t awdl_sched_step(uint32_t now_us, uint8_t *out, size_t cap)
         m.phase_us = 0;
         m.cur_aw_seq = (uint16_t)(now_us >> 14);
     }
+    /* Limit MIF rate to 2/s.  Each MIF is a broadcast action frame on the
+     * MGMT queue; at 10/s (one per open slot) the Kestrel MGMT bulk-OUT
+     * endpoint runs out of WD/PLE pages after ~1500 frames (~2.5 min active)
+     * and every later TX fails with bulk-OUT timeout (-116).  Two per second
+     * keeps AWDL peer timing fresh while cutting page consumption 5x. */
+    if (post && g.have_last_mif && now_us - g.last_mif_us < 500000u)
+        post = false;
     if (!post)
         return 0;
     size_t len = build_mif(out, cap, &m);

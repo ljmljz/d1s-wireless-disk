@@ -377,6 +377,9 @@ public:
   /* Makes the MAC acknowledge frames for `own` in BSS `bssid`: names them in
    * the address CAM, leaves sniffer mode, and lets responses ignore Bluetooth. */
   bool set_station_identity(const uint8_t own[6], const uint8_t bssid[6]);
+  /* Re-apply only the channel-width/sub-channel MAC context after set_channel
+   * without touching the address/BSSID/BA CAM entries. */
+  bool refresh_channel_mac();
   /* Back to `inject_sa` with no link, sniffer mode and the Bluetooth wait. */
   bool clear_station_identity(const uint8_t inject_sa[6]);
   /* After set_station_identity: names `peer` in the address CAM entry of

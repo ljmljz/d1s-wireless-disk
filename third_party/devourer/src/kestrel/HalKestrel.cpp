@@ -1808,6 +1808,11 @@ void HalKestrel::set_channel_mac(unsigned width_mhz) {
                                         r::B_AX_RTS_LIMIT_IN_OFDM6);
 }
 
+bool HalKestrel::refresh_channel_mac() {
+  set_channel_mac(_cur_width_mhz);
+  return true;
+}
+
 bool HalKestrel::set_station_identity(const uint8_t own[6],
                                       const uint8_t bssid[6]) {
   namespace r = kestrel::reg;

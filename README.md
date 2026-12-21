@@ -9,12 +9,16 @@
 - BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
 
 > 状态（2026-12-21）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板。
-> 实验 158 恢复“定位后晚启动 bulk-IN drain + 标准 RX loop”后，iPhone 87,820,487 B
-> 文件再次完整上传：`/Upload HTTP 200`，50.00 s，净吞吐 **1.92 MB/s**（开窗 2.87 MB/s），
-> 主文件 + 1,208 B AppleDouble 均 `commit=1 rc=0`（`out/perf/live158.log`）。
-> 实验 141–148 的 bring-up 早期 drain/连续 RX sink 接管会导致硬件 ACK/BA 失效和
-> 极慢上传，已回退；下一步按 [docs/07-performance.md](docs/07-performance.md) 对比
-> nekodrop 的 TX A-MPDU/ACK 合并/窗口调度与 USB RX ring，目标 10 MB/s。见 [TODO.md](TODO.md)。
+> 实验 171（20 ms 延迟 ACK 快定时、收到数据即钉 Wi-Fi-only 共存、BA 安全信道刷新）
+> 连续两次完整上传，慢态未再复现；实验 173 叠加 **CE 硬件 AES-128-CTR 卸载**与
+> **异步 bulk-IN URB ring**（消除 Melis 同步 bulk-in 超时/取消竞态）后，iPhone
+> 87,820,487 B 文件完整上传：`/Upload HTTP 200`，25.53 s，净吞吐 **3.76 MB/s**
+> （开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`，
+> 主文件 + 1,208 B AppleDouble 均 `commit=1 rc=0`，无 USB assert/PANIC。
+> 当前瓶颈回到单核 CPU 与 SD 写路径：TLS/HTTP 线程 5.95 s、main 4.91 s、RX 线程
+> 2.90 s、SD 3.76 s，`fwrite_us=9.44 s`（约 9.3 MB/s 写卡）；实验 174 已构建
+> （storage 改用 POSIX fd 写去除 newlib stdio 缓冲拷贝、HTTP 读块 16 KiB），待刷机。
+> 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
 ## 硬件与接法
 
@@ -140,7 +144,7 @@ make -C tests && ./tests/test_airdrop
 - [x] RTL8852CU BT：USB 复合设备 reset、内嵌 `rtl8852cu_fw_v2.bin`+`config.bin`、HCI 0xfc20 下载、BD_ADDR/BLE 控制器就绪
 - [~] RTL8852CU BLE 广播已由 iPhone 扫描 App 验证；AirDrop 面板可见性仍不稳定，需核对 Wi-Fi 发射和服务发现
 - [x] AirDrop 接收链路真机打通：iPhone 发送 87,820,487 B 文件完整落盘（+ 1,208 B AppleDouble），TLS `/Discover`/`/Ask`/`/Upload` 与 `close_notify` 正常
-- [~] 大文件吞吐优化：实验 124 启用硬件 RX BA，48.08 s，净吞吐 1.83 MB/s（`out/perf/upload124.log`），目标 10 MB/s
+- [~] 大文件吞吐优化（目标 10 MB/s）：实验 168 最佳 40.03 s / 2.39 MB/s；实验 169–170 曾出现无线侧 ~95% 重传慢态，实验 171 修复（20 ms 延迟 ACK、共存钉 Wi-Fi、BA 安全刷新）后两次稳定在 31.35 s / 3.06 MB/s（`live171.log`）与 37.84 s / 2.53 MB/s（`live171b.log`）。实验 172 启用 D1s CE 硬件 AES-128-CTR 卸载并暴露/定位 Melis 同步 bulk-IN 超时 URB 竞态；实验 173 以异步 bulk-IN URB ring 替代同步 workers 后完整上传 **25.53 s / 3.76 MB/s**（开窗 6.10 MB/s，`out/perf/live173.log`，CRC `7c9d4a95`），`rx_retry=0.6%`、`commit=1 rc=0`、无 USB 错误。当前 CPU：TLS 5.95 s + main 4.91 s + RX 2.90 s + SD 3.76 s，`fwrite_us=9.44 s`；实验 174（POSIX fd 写卡去 stdio 缓冲 + HTTP 16 KiB 读块）已构建待验证
 - [x] RTL8822CU 旧链路保留可编译（`RTL_WIFI_DRIVER=8822cu`）
 
 进度以 [TODO.md](TODO.md) 为准。

@@ -57,6 +57,7 @@
 #define rtl8822cu_dev_set_cca            rtl8852cu_dev_set_cca
 #define rtl8822cu_dev_set_tx_power_offset rtl8852cu_dev_set_tx_power_offset
 #define rtl8822cu_dev_set_ack_responder  rtl8852cu_dev_set_ack_responder
+#define rtl8822cu_dev_bt_coex_shared     rtl8852cu_dev_bt_coex_shared
 #define rtl8822cu_dev_set_ampdu_mode     rtl8852cu_dev_set_ampdu_mode
 #define rtl8822cu_dev_set_mac_loopback   rtl8852cu_dev_set_mac_loopback
 #define rtl8822cu_dev_read_reg32         rtl8852cu_dev_read_reg32
@@ -146,7 +147,11 @@ static struct mdns_responder *g_mdns;
 static struct rtl8822cu_dev *g_radio;
 static const uint8_t k_awdl_self_mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
 static uint64_t g_rx_data_frames, g_rx_data_bytes, g_rx_agg_frames;
-static uint64_t g_rx_rate_hist[256];
+static uint64_t g_rx_rate_hist[512];
+static uint64_t g_rx_rate_retry_hist[512];
+static uint64_t g_rx_bw_hist[4], g_rx_bw_retry_hist[4];
+static uint64_t g_rx_retry_frames;
+static uint64_t g_rx_mgmt_other, g_rx_ctrl_frames;
 static uint16_t g_rx_last_rate;
 static uint8_t g_rx_last_bw;
 static uint16_t g_ba_seq;
@@ -239,6 +244,16 @@ struct perf_sample {
     uint16_t tx, drop, coal;
     uint32_t rx_frames, rx_bytes, eth_bytes, eth_frames;
     uint32_t poll_calls, wakes;
+    uint8_t busy_pct;
+};
+
+#define PERF_TASKS 32
+struct perf_task {
+    void *tcb;
+    void *entry;
+    char name[RT_NAME_MAX + 1];
+    uint8_t prio;
+    rt_tick_t tick;
 };
 
 static struct {
@@ -249,7 +264,98 @@ static struct {
     struct perf_snap start;
     struct perf_snap prev;
     struct perf_sample samples[PERF_SAMPLES];
+    rt_tick_t idle_tick_start;
+    rt_tick_t prev_idle_ticks;
+    bool idle_tick_ok;
+    struct perf_task tasks[PERF_TASKS];
+    int task_n;
 } g_perf;
+
+static void perf_snapshot_tasks(void)
+{
+    g_perf.task_n = 0;
+    struct rt_object_information *info =
+        rt_object_get_information(RT_Object_Class_Thread);
+    if (!info)
+        return;
+    rt_enter_critical();
+    for (rt_list_t *node = info->object_list.next;
+         node != &info->object_list && g_perf.task_n < PERF_TASKS;
+         node = node->next) {
+        struct rt_object *obj =
+            rt_list_entry(node, struct rt_object, list);
+        rt_thread_t t = (rt_thread_t)obj;
+        struct perf_task *pt = &g_perf.tasks[g_perf.task_n++];
+        memset(pt, 0, sizeof(*pt));
+        pt->tcb = t;
+        pt->entry = t->entry;
+        pt->prio = t->current_priority;
+        pt->tick = t->cputime;
+        memcpy(pt->name, t->name, RT_NAME_MAX);
+        pt->name[RT_NAME_MAX] = 0;
+    }
+    rt_exit_critical();
+}
+
+static void perf_report_tasks(void)
+{
+    struct rt_object_information *info =
+        rt_object_get_information(RT_Object_Class_Thread);
+    if (!info)
+        return;
+    struct perf_task extra[PERF_TASKS];
+    int extra_n = 0;
+    rt_tick_t total = 0;
+    rt_enter_critical();
+    for (rt_list_t *node = info->object_list.next;
+         node != &info->object_list; node = node->next) {
+        struct rt_object *obj =
+            rt_list_entry(node, struct rt_object, list);
+        rt_thread_t t = (rt_thread_t)obj;
+        rt_tick_t base = 0;
+        bool found = false;
+        for (int i = 0; i < g_perf.task_n; i++) {
+            if (g_perf.tasks[i].tcb == t) {
+                base = g_perf.tasks[i].tick;
+                found = true;
+                break;
+            }
+        }
+        if (!found && extra_n < PERF_TASKS) {
+            struct perf_task *e = &extra[extra_n++];
+            memset(e, 0, sizeof(*e));
+            e->tcb = t;
+            e->entry = t->entry;
+            e->prio = t->current_priority;
+            e->tick = t->cputime;
+            memcpy(e->name, t->name, RT_NAME_MAX);
+            e->name[RT_NAME_MAX] = 0;
+            base = 0;
+        }
+        rt_tick_t d = t->cputime >= base ? t->cputime - base : 0;
+        if (!d)
+            continue;
+        total += d;
+        fprintf(stderr,
+                "[perf] task name=%s prio=%u entry=0x%lx cpu_ms=%llu\n",
+                t->name, (unsigned)t->current_priority,
+                (unsigned long)(uintptr_t)t->entry,
+                (unsigned long long)(d * 1000ull / RT_TICK_PER_SECOND));
+    }
+    rt_exit_critical();
+    for (int i = 0; i < extra_n; i++) {
+        struct perf_task *e = &extra[i];
+        if (!e->tick)
+            continue;
+        fprintf(stderr,
+                "[perf] task+ name=%s prio=%u entry=0x%lx cpu_ms=%llu\n",
+                e->name, (unsigned)e->prio,
+                (unsigned long)(uintptr_t)e->entry,
+                (unsigned long long)(e->tick * 1000ull / RT_TICK_PER_SECOND));
+    }
+    fprintf(stderr, "[perf] task_total_ms=%llu\n",
+            (unsigned long long)(total * 1000ull / RT_TICK_PER_SECOND));
+}
 
 static void perf_take(struct perf_snap *s, unsigned long long now_ms,
                       unsigned wakes)
@@ -339,6 +445,17 @@ static void perf_begin(unsigned long long now_ms, unsigned wakes)
     }
     lwip_tcp_ack_wnd_reset();
     lwip_tcp_diag_reset();
+    memset(g_rx_rate_retry_hist, 0, sizeof(g_rx_rate_retry_hist));
+    memset(g_rx_bw_hist, 0, sizeof(g_rx_bw_hist));
+    memset(g_rx_bw_retry_hist, 0, sizeof(g_rx_bw_retry_hist));
+    g_rx_retry_frames = 0;
+    {
+        rt_thread_t idle = rt_thread_idle_gethandler();
+        g_perf.idle_tick_ok = idle != RT_NULL;
+        g_perf.idle_tick_start = idle ? idle->cputime : 0;
+        g_perf.prev_idle_ticks = g_perf.idle_tick_start;
+    }
+    perf_snapshot_tasks();
 }
 
 static void perf_record(unsigned long long now_ms, unsigned wakes,
@@ -368,6 +485,21 @@ static void perf_record(unsigned long long now_ms, unsigned wakes,
         ps->eth_frames = (uint32_t)(cur.eth_frames - g_perf.prev.eth_frames);
         ps->poll_calls = (uint32_t)(cur.poll_calls - g_perf.prev.poll_calls);
         ps->wakes = (uint32_t)(cur.wakes - g_perf.prev.wakes);
+        if (g_perf.idle_tick_ok) {
+            rt_thread_t idle = rt_thread_idle_gethandler();
+            rt_tick_t idle_now = idle ? idle->cputime : 0;
+            rt_tick_t d_idle = idle_now >= g_perf.prev_idle_ticks ?
+                idle_now - g_perf.prev_idle_ticks : 0;
+            rt_tick_t total_ticks =
+                (rt_tick_t)(dt_ms * RT_TICK_PER_SECOND / 1000ull);
+            if (total_ticks) {
+                unsigned long busy = total_ticks > d_idle ?
+                    (unsigned long)(total_ticks - d_idle) * 100ul /
+                    (unsigned long)total_ticks : 0;
+                ps->busy_pct = (uint8_t)(busy > 100 ? 100 : busy);
+            }
+            g_perf.prev_idle_ticks = idle_now;
+        }
     }
     g_perf.prev = cur;
 }
@@ -400,14 +532,15 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
         if (sl > slots_max) slots_max = sl;
         fprintf(stderr,
                 "[perf] s%d dt=%u open=%u sched=%u ext=%u slots=%d "
-                "rx=%u/%u eth=%u/%u tx=%u drop=%u coal=%u poll=%u wakes=%u\n",
+                "rx=%u/%u eth=%u/%u tx=%u drop=%u coal=%u poll=%u wakes=%u "
+                "busy=%u\n",
                 i, g_perf.samples[i].dt_ms, g_perf.samples[i].open_ms,
                 g_perf.samples[i].sched_ms, g_perf.samples[i].ext_ms,
                 sl, g_perf.samples[i].rx_frames, g_perf.samples[i].rx_bytes,
                 g_perf.samples[i].eth_frames, g_perf.samples[i].eth_bytes,
                 g_perf.samples[i].tx, g_perf.samples[i].drop,
                 g_perf.samples[i].coal, g_perf.samples[i].poll_calls,
-                g_perf.samples[i].wakes);
+                g_perf.samples[i].wakes, g_perf.samples[i].busy_pct);
     }
     if (slots_max < 0) slots_max = 0;
     uint64_t total_bps = dur_ms ? (rx_bytes * 1000ull) / dur_ms : 0;
@@ -428,12 +561,24 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
     unsigned wakes_d = cur.wakes - g_perf.start.wakes;
     uint32_t wcnt = lwip_ack_wnd_count;
     uint32_t wavg = wcnt ? (uint32_t)(lwip_ack_wnd_sum / wcnt) : 0;
+    unsigned long long idle_pct = 0;
+    if (g_perf.idle_tick_ok) {
+        rt_thread_t idle = rt_thread_idle_gethandler();
+        rt_tick_t idle_now = idle ? idle->cputime : 0;
+        rt_tick_t total_ticks = (rt_tick_t)(dur_ms * RT_TICK_PER_SECOND / 1000ull);
+        rt_tick_t d_idle = idle_now >= g_perf.idle_tick_start ?
+            idle_now - g_perf.idle_tick_start : 0;
+        if (total_ticks)
+            idle_pct = (unsigned long long)d_idle * 100ull / total_ticks;
+        if (idle_pct > 100)
+            idle_pct = 100;
+    }
     fprintf(stderr,
-            "[perf] summary dur_ms=%llu open_ms=%llu open_pct=%llu "
+            "[perf] summary dur_ms=%llu idle_pct=%llu open_ms=%llu open_pct=%llu "
             "sched_pct=%llu ext_ms=%llu slots_min=%d slots_max=%d "
             "rxdata=%llu rxbytes=%llu total_MBps=%llu.%02llu "
             "open_MBps=%llu.%02llu\n",
-            dur_ms, (unsigned long long)open_ms,
+            dur_ms, idle_pct, (unsigned long long)open_ms,
             (unsigned long long)(open_ms * 100 / dur_ms),
             (unsigned long long)(sched_ms * 100 / dur_ms),
             (unsigned long long)ext_ms, slots_min, slots_max,
@@ -537,6 +682,34 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             rssi_avg - 110,
             (unsigned long long)d_snrc, snr_avg,
             (int)cur.snr_min, (int)cur.snr_max);
+    {
+        unsigned rr1 = 0, rr2 = 0;
+        for (unsigned r = 1; r < 512; r++) {
+            if (g_rx_rate_retry_hist[r] > g_rx_rate_retry_hist[rr1])
+                rr2 = rr1, rr1 = r;
+            else if (r != rr1 &&
+                     g_rx_rate_retry_hist[r] > g_rx_rate_retry_hist[rr2])
+                rr2 = r;
+        }
+        fprintf(stderr,
+                "[perf] rxretry frames=%llu data=%llu rate=0x%x/0x%x "
+                "bw=%llu,%llu,%llu,%llu bwr=%llu,%llu,%llu,%llu "
+                "mgmt_other=%llu ctrl=%llu\n",
+                (unsigned long long)g_rx_retry_frames,
+                (unsigned long long)rx_frames,
+                rr1, rr2,
+                (unsigned long long)g_rx_bw_hist[0],
+                (unsigned long long)g_rx_bw_hist[1],
+                (unsigned long long)g_rx_bw_hist[2],
+                (unsigned long long)g_rx_bw_hist[3],
+                (unsigned long long)g_rx_bw_retry_hist[0],
+                (unsigned long long)g_rx_bw_retry_hist[1],
+                (unsigned long long)g_rx_bw_retry_hist[2],
+                (unsigned long long)g_rx_bw_retry_hist[3],
+                (unsigned long long)g_rx_mgmt_other,
+                (unsigned long long)g_rx_ctrl_frames);
+    }
+    perf_report_tasks();
 }
 
 static int spawn_pthread(pthread_t *tid, void *(*fn)(void *), void *arg,
@@ -601,6 +774,13 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     (void)ctx;
     const uint8_t *f = (const uint8_t *)frame;
     g_rx_any_frames++;
+    if (len >= 2) {
+        unsigned ftype = f[0] & 0x0cu;
+        if (ftype == 0x00u && f[0] != 0xd0)
+            g_rx_mgmt_other++;
+        else if (ftype == 0x04u)
+            g_rx_ctrl_frames++;
+    }
     if (len >= 2 && f[0] == 0xd0)
         g_rx_action_frames++;
     if (len >= 24 && memcmp(f + 10, k_awdl_self_mac, 6) != 0) {
@@ -619,7 +799,15 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             g_rx_amsdu_frames++;
         if (ampdu)
             g_rx_agg_frames++;
-        g_rx_rate_hist[rate & 0xff]++;
+        g_rx_rate_hist[rate & 0x1ff]++;
+        if (bw < 4)
+            g_rx_bw_hist[bw]++;
+        if (f[1] & 0x08u) {
+            g_rx_retry_frames++;
+            g_rx_rate_retry_hist[rate & 0x1ff]++;
+            if (bw < 4)
+                g_rx_bw_retry_hist[bw]++;
+        }
         if (awdl_sched_window_open(tsfl))
             g_rx_open_frames++;
         else
@@ -1747,6 +1935,17 @@ int main(int argc, char **argv)
     uint8_t current_width = width;
     uint8_t pending_channel = 0;
     uint32_t pending_since = 0;
+    unsigned long long upload_started_ms = 0;
+    unsigned long long upload_live_next_ms = 0;
+    unsigned long long upload_watch_next_ms = 0;
+    bool upload_retuned = false;
+    bool live_prev_valid = false;
+    struct awdl_bridge_rx_stats live_prev_brx;
+    struct rtl8822cu_dev_rx_timing live_prev_rt;
+    uint64_t live_prev_rx_frames = 0, live_prev_rx_bytes = 0;
+    uint64_t live_prev_eth = 0, live_prev_eth_bytes = 0;
+    uint64_t live_prev_tx = 0;
+    uint64_t watch_prev_retry = 0, watch_prev_calls = 0;
     while (!g_stop) {
         if (radio) {
             uint64_t poll_t0 = host_mono_us();
@@ -1754,7 +1953,10 @@ int main(int argc, char **argv)
             g_poll_calls++;
             if (poll_frames > 0)
                 g_poll_frames += (uint64_t)poll_frames;
-            g_poll_us += mono_elapsed_us(poll_t0, host_mono_us());
+            uint64_t poll_end_us = host_mono_us();
+            g_poll_us += mono_elapsed_us(poll_t0, poll_end_us);
+            if (g_bridge)
+                awdl_bridge_rx_flush(g_bridge, poll_end_us);
             uint64_t tsf = 0;
             /* raw_get_tsf caches the hardware TSF read for 50 ms and
              * extrapolates with the host monotonic clock; resync often so the
@@ -1885,6 +2087,24 @@ int main(int argc, char **argv)
             if (g_bridge)
                 awdl_bridge_reset_seq_diag(g_bridge);
             next_report = now + stats_interval_ms;
+            upload_started_ms = now;
+            upload_live_next_ms = now + 5000;
+            upload_watch_next_ms = now + 1000;
+            upload_retuned = false;
+            live_prev_valid = true;
+            live_prev_rx_frames = g_rx_data_frames;
+            live_prev_rx_bytes = g_rx_data_bytes;
+            live_prev_tx = g_tx_frames;
+            memset(&live_prev_brx, 0, sizeof(live_prev_brx));
+            if (g_bridge)
+                awdl_bridge_get_rx_stats(g_bridge, &live_prev_brx);
+            live_prev_eth = live_prev_brx.eth_frames;
+            live_prev_eth_bytes = live_prev_brx.eth_bytes;
+            watch_prev_calls = live_prev_brx.rx_calls;
+            watch_prev_retry = live_prev_brx.rx_retry;
+            memset(&live_prev_rt, 0, sizeof(live_prev_rt));
+            if (g_radio)
+                (void)rtl8822cu_dev_rx_timing_stats(g_radio, &live_prev_rt);
         }
         if (upload_active) {
             unsigned long long sample_interval = 500;
@@ -1892,10 +2112,95 @@ int main(int argc, char **argv)
                 perf_record(now, wakes, now_us);
                 g_perf.next_sample_ms = now + sample_interval;
             }
+            if (g_bridge && g_radio && !upload_retuned &&
+                now >= upload_watch_next_ms) {
+                upload_watch_next_ms = now + 1000;
+                struct awdl_bridge_rx_stats wb;
+                awdl_bridge_get_rx_stats(g_bridge, &wb);
+                uint64_t dc = wb.rx_calls - watch_prev_calls;
+                uint64_t dr = wb.rx_retry - watch_prev_retry;
+                watch_prev_calls = wb.rx_calls;
+                watch_prev_retry = wb.rx_retry;
+                if (now - upload_started_ms >= 3000 && dc >= 8 &&
+                    dr * 100 >= dc * 60) {
+                    int rrc = rtl8822cu_dev_set_channel(
+                        radio, current_channel, current_width);
+                    upload_retuned = true;
+                    fprintf(stderr,
+                            "[recover] upload retry storm calls+%llu/retry+%llu "
+                            "-> retune ch%u/%uMHz rc=%d\n",
+                            (unsigned long long)dc, (unsigned long long)dr,
+                            (unsigned)current_channel,
+                            (unsigned)current_width, rrc);
+                    last_open = false;
+                    was_tx_open = false;
+                }
+            }
+            if (live_prev_valid && now >= upload_live_next_ms) {
+                upload_live_next_ms = now + 5000;
+                struct awdl_bridge_rx_stats lb;
+                memset(&lb, 0, sizeof(lb));
+                if (g_bridge)
+                    awdl_bridge_get_rx_stats(g_bridge, &lb);
+                struct rtl8822cu_dev_rx_timing lrt;
+                memset(&lrt, 0, sizeof(lrt));
+                if (g_radio)
+                    (void)rtl8822cu_dev_rx_timing_stats(g_radio, &lrt);
+                uint64_t dr = lb.rx_retry - live_prev_brx.rx_retry;
+                uint64_t dc = lb.rx_calls - live_prev_brx.rx_calls;
+                unsigned lr1 = 0, lr2 = 0;
+                for (unsigned r = 1; r < 512; r++) {
+                    if (g_rx_rate_hist[r] > g_rx_rate_hist[lr1])
+                        lr2 = lr1, lr1 = r;
+                    else if (r != lr1 &&
+                             g_rx_rate_hist[r] > g_rx_rate_hist[lr2])
+                        lr2 = r;
+                }
+                int coex = -1;
+#if defined(RTL8852CU_DRIVER)
+                if (g_radio)
+                    coex = rtl8822cu_dev_bt_coex_shared(g_radio);
+#endif
+                fprintf(stderr,
+                        "[upload] t=%llums rx=+%llu/%lluB eth=+%llu/%lluB "
+                        "brx=+%llu retry=+%llu/%llu "
+                        "tx=+%llu rate=0x%x/0x%x bw=%u retry_frames=%llu/%llu "
+                        "ppdu=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu "
+                        "coex=%d\n",
+                        now - upload_started_ms,
+                        (unsigned long long)(g_rx_data_frames - live_prev_rx_frames),
+                        (unsigned long long)(g_rx_data_bytes - live_prev_rx_bytes),
+                        (unsigned long long)(lb.eth_frames - live_prev_eth),
+                        (unsigned long long)(lb.eth_bytes - live_prev_eth_bytes),
+                        (unsigned long long)dc,
+                        (unsigned long long)dr,
+                        (unsigned long long)dc,
+                        (unsigned long long)(g_tx_frames - live_prev_tx),
+                        lr1, lr2, g_rx_last_bw,
+                        (unsigned long long)g_rx_retry_frames,
+                        (unsigned long long)g_rx_data_frames,
+                        (unsigned long long)(lrt.data_ppdu_hist[0] - live_prev_rt.data_ppdu_hist[0]),
+                        (unsigned long long)(lrt.data_ppdu_hist[1] - live_prev_rt.data_ppdu_hist[1]),
+                        (unsigned long long)(lrt.data_ppdu_hist[2] - live_prev_rt.data_ppdu_hist[2]),
+                        (unsigned long long)(lrt.data_ppdu_hist[3] - live_prev_rt.data_ppdu_hist[3]),
+                        (unsigned long long)(lrt.data_ppdu_hist[4] - live_prev_rt.data_ppdu_hist[4]),
+                        (unsigned long long)(lrt.data_ppdu_hist[5] - live_prev_rt.data_ppdu_hist[5]),
+                        (unsigned long long)(lrt.data_ppdu_hist[6] - live_prev_rt.data_ppdu_hist[6]),
+                        (unsigned long long)(lrt.data_ppdu_hist[7] - live_prev_rt.data_ppdu_hist[7]),
+                        coex);
+                live_prev_brx = lb;
+                live_prev_rt = lrt;
+                live_prev_rx_frames = g_rx_data_frames;
+                live_prev_rx_bytes = g_rx_data_bytes;
+                live_prev_eth = lb.eth_frames;
+                live_prev_eth_bytes = lb.eth_bytes;
+                live_prev_tx = g_tx_frames;
+            }
         }
         if (was_upload_active && !upload_active) {
             perf_finish(now, wakes, now_us);
             next_report = now;
+            live_prev_valid = false;
         }
         was_upload_active = upload_active;
         if (now >= next_report && !upload_active) {
@@ -1935,7 +2240,7 @@ int main(int argc, char **argv)
                         dt_ms = 1;
                     prev_report_ms = now;
                     unsigned r1 = 0, r2 = 0;
-                    for (unsigned r = 1; r < 256; r++) {
+                    for (unsigned r = 1; r < 512; r++) {
                         if (g_rx_rate_hist[r] > g_rx_rate_hist[r1]) {
                             r2 = r1;
                             r1 = r;
@@ -2036,7 +2341,10 @@ int main(int argc, char **argv)
                         fprintf(stderr,
                                 "[airdropd] brx calls=%llu fwd=%llu eth=%llu "
                                 "bytes=%llu amsdu=%llu subs=%llu badsub=%llu "
-                                "retry=%llu seqdup=%llu seqgap=%llu seqqoo=%llu\n",
+                                "retry=%llu seqdup=%llu seqgap=%llu seqqoo=%llu "
+                                "join_segs=%llu join_pkts=%llu join_joined=%llu "
+                                "join_direct=%llu join_closed=%llu join_full=%llu "
+                                "join_forced=%llu\n",
                                 (unsigned long long)(brx.rx_calls - prev_brx.rx_calls),
                                 (unsigned long long)(brx.rx_forwarded - prev_brx.rx_forwarded),
                                 (unsigned long long)(brx.eth_frames - prev_brx.eth_frames),
@@ -2047,7 +2355,14 @@ int main(int argc, char **argv)
                                 (unsigned long long)(brx.rx_retry - prev_brx.rx_retry),
                                 (unsigned long long)(brx.rx_seq_dup - prev_brx.rx_seq_dup),
                                 (unsigned long long)(brx.rx_seq_gap - prev_brx.rx_seq_gap),
-                                (unsigned long long)(brx.rx_seq_ooo - prev_brx.rx_seq_ooo));
+                                (unsigned long long)(brx.rx_seq_ooo - prev_brx.rx_seq_ooo),
+                                (unsigned long long)(brx.join_segments - prev_brx.join_segments),
+                                (unsigned long long)(brx.join_packets - prev_brx.join_packets),
+                                (unsigned long long)(brx.join_joined - prev_brx.join_joined),
+                                (unsigned long long)(brx.join_direct - prev_brx.join_direct),
+                                (unsigned long long)(brx.join_flush_closed - prev_brx.join_flush_closed),
+                                (unsigned long long)(brx.join_flush_full - prev_brx.join_flush_full),
+                                (unsigned long long)(brx.join_flush_forced - prev_brx.join_flush_forced));
                         prev_brx = brx;
                     }
                     struct awdl_rx_reorder_stats rs;

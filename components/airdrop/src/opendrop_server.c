@@ -483,7 +483,7 @@ static int ub_feed(struct upload_body *b, const uint8_t *p, size_t len)
     return b->failed ? -1 : 0;
 }
 
-#define HTTP_READ_SIZE 8192u
+#define HTTP_READ_SIZE 16384u
 
 static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
                              uint8_t *buf, size_t len, size_t hdr_len,

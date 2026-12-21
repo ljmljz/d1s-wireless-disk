@@ -1,10 +1,12 @@
 #include "storage.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #ifdef AIRDROP_ASYNC_SD
 #include <rtthread.h>
 #endif
@@ -34,12 +36,11 @@ static void sd_worker(void *arg);
 #endif
 
 struct storage_writer {
-    FILE *fp;
+    int fd;
     char final_path[STORAGE_PATH_MAX];
     char temp_path[STORAGE_PATH_MAX];
     bool append;
     bool failed;
-    char *buffer;
 #ifdef AIRDROP_ASYNC_SD
     struct sd_block *partial;
     bool async;
@@ -147,9 +148,10 @@ int storage_open(const char *name, bool append, storage_writer **out)
         return -1;
     }
     w->append = append;
+    w->fd = -1;
     if (append) {
         snprintf(w->temp_path, sizeof(w->temp_path), "%s", w->final_path);
-        w->fp = fopen(w->final_path, "ab");
+        w->fd = open(w->final_path, O_WRONLY | O_APPEND | O_CREAT, 0666);
     } else {
         /* Concurrent uploads of the same name must not share a staging file. */
 #ifdef AIRDROP_ASYNC_SD
@@ -163,25 +165,18 @@ int storage_open(const char *name, bool append, storage_writer **out)
             free(w);
             return -1;
         }
-        w->fp = fopen(w->temp_path, "wb");
+        w->fd = open(w->temp_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     }
-    if (!w->fp) {
+    if (w->fd < 0) {
         free(w);
         return -1;
     }
-    /* Coalesce small archive fragments into multi-sector writes. The stream
-     * owns the use of this allocation until fclose, including its final flush. */
     if (!append) {
 #ifdef AIRDROP_ASYNC_SD
-        /* One producer owns the ring until close. Other files use stdio
-         * directly, so an idle partial writer cannot block another open. */
+        /* One producer owns the ring until close. Other files write directly,
+         * so an idle partial writer cannot block another open. */
         w->async = __atomic_exchange_n(&sd_idle, 0, __ATOMIC_ACQUIRE);
 #endif
-        w->buffer = malloc(STORAGE_BUFFER_SIZE);
-        if (w->buffer && setvbuf(w->fp, w->buffer, _IOFBF, STORAGE_BUFFER_SIZE) != 0) {
-            free(w->buffer);
-            w->buffer = NULL;
-        }
     }
 #ifdef AIRDROP_STORAGE_TIMING
     w->fat_w0 = fsys_pwrite_calls;
@@ -196,7 +191,14 @@ static int write_block(storage_writer *w, const void *data, size_t len)
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t start = ktime_get_ns();
 #endif
-    size_t written = fwrite(data, 1, len, w->fp);
+    size_t written = 0;
+    const uint8_t *p = (const uint8_t *)data;
+    while (written < len) {
+        ssize_t n = write(w->fd, p + written, len - written);
+        if (n <= 0)
+            break;
+        written += (size_t)n;
+    }
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t us = (ktime_get_ns() - start) / 1000;
     w->write_us += us;
@@ -205,7 +207,7 @@ static int write_block(storage_writer *w, const void *data, size_t len)
     w->bytes += written;
     w->calls++;
 #endif
-    return written == len && !ferror(w->fp) ? 0 : -1;
+    return written == len ? 0 : -1;
 }
 
 #ifdef AIRDROP_ASYNC_SD
@@ -255,7 +257,7 @@ static void submit_block(storage_writer *w)
 
 int storage_write(storage_writer *w, const void *data, size_t len)
 {
-    if (!w || !w->fp || w->failed)
+    if (!w || w->fd < 0 || w->failed)
         return -1;
     if (!len)
         return 0;
@@ -326,10 +328,9 @@ int storage_close(storage_writer *w, bool commit)
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t start = ktime_get_ns();
 #endif
-    if (w->fp && fclose(w->fp) != 0)
+    if (w->fd >= 0 && close(w->fd) != 0)
         rc = -1;
-    w->fp = NULL;
-    free(w->buffer);
+    w->fd = -1;
     if (!w->append) {
         if (commit && rc == 0 && rename(w->temp_path, w->final_path) != 0)
             rc = -1;

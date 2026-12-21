@@ -44,6 +44,7 @@ void awdl_bridge_report_tx(struct awdl_bridge *b);
  * forwarded. */
 int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
                          uint32_t len);
+void awdl_bridge_rx_flush(struct awdl_bridge *b, uint64_t now_us);
 
 struct awdl_bridge_rx_stats {
     uint64_t rx_calls;
@@ -57,6 +58,14 @@ struct awdl_bridge_rx_stats {
     uint64_t rx_seq_dup;
     uint64_t rx_seq_gap;
     uint64_t rx_seq_ooo;
+    uint64_t join_offered;
+    uint64_t join_segments;
+    uint64_t join_packets;
+    uint64_t join_joined;
+    uint64_t join_direct;
+    uint64_t join_flush_closed;
+    uint64_t join_flush_full;
+    uint64_t join_flush_forced;
 };
 void awdl_bridge_reset_seq_diag(struct awdl_bridge *b);
 void awdl_bridge_get_rx_stats(const struct awdl_bridge *b,

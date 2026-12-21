@@ -49,10 +49,14 @@ test_melis_rx_ring: test_melis_rx_ring.cpp ../drivers/rtl8822cu/port/melis_rx_ri
 test_awdl_sched: test_awdl_sched.c ../apps/airdropd/src/awdl_sched.c ../apps/airdropd/src/awdl_sched.h
 	$(CC) $(CFLAGS) -o $@ $< ../apps/airdropd/src/awdl_sched.c
 
-check: test_airdrop test_melis_rx_ring test_awdl_sched
+test_awdl_tcp_join: test_awdl_tcp_join.c ../apps/airdropd/src/awdl_tcp_join.c ../apps/airdropd/src/awdl_tcp_join.h
+	$(CC) $(CFLAGS) -o $@ test_awdl_tcp_join.c ../apps/airdropd/src/awdl_tcp_join.c
+
+check: test_airdrop test_melis_rx_ring test_awdl_sched test_awdl_tcp_join
 	./test_airdrop
 	./test_melis_rx_ring
 	./test_awdl_sched
+	./test_awdl_tcp_join
 
 clean:
-	rm -f test_airdrop test_melis_rx_ring test_awdl_sched
+	rm -f test_airdrop test_melis_rx_ring test_awdl_sched test_awdl_tcp_join

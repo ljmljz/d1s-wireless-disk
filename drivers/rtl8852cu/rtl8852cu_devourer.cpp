@@ -158,7 +158,10 @@ public:
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len, unsigned timeout_ms) override {
     /* Kestrel's bulk-OUT is a store-and-forward frame plane: 475B on HS
      * completes in microseconds, so cap the wait and recover a wedged
-     * endpoint below instead of blocking the single-core AWDL loop for 1 s. */
+     * endpoint below instead of blocking the single-core AWDL loop for 1 s.
+     * The earlier 32-slot URB ring had no completion timeout/recovery; one
+     * failed URB left the endpoint wedged and all later MIF/mDNS TX failed,
+     * so keep the synchronous path with clear_halt recovery. */
     unsigned tmo = timeout_ms ? timeout_ms : 200u;
     if (tmo > 250u)
       tmo = 250u;
@@ -208,47 +211,37 @@ public:
   }
   void rx_loop(int buf_size, int n_xfers, const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override {
-    unsigned workers = n_xfers > 0 ? (unsigned)n_xfers : 1U;
-    if (workers > 16U)
-      workers = 16U;
     if (buf_size < 512) buf_size = 512;
-    auto worker = [&]() {
-      std::vector<uint8_t> buf((size_t)buf_size);
-      while (!should_stop()) {
-        uint32_t act = 0;
-        int rc = rtl8852cu_usb_wifi_bulk_in(info_.ep_in, buf.data(),
-                                            (uint32_t)buf_size, 500, &act);
-        if (rc == 0 && act > 0) {
-          rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
-          rx_bytes_.fetch_add(act, std::memory_order_relaxed);
-          uint32_t prev = rx_max_len_.load(std::memory_order_relaxed);
-          while (act > prev &&
-                 !rx_max_len_.compare_exchange_weak(prev, act,
-                                                    std::memory_order_relaxed))
-            ;
-          {
-            std::lock_guard<std::mutex> lk(rx_parse_mu);
-            on_data(buf.data(), (int)act);
-          }
-          if (rx_notify_) rx_notify_();
-        } else if (rc == -110 || rc == -116) {
-          rx_timeouts_.fetch_add(1, std::memory_order_relaxed);
-        } else if (rc != 0) {
-          rx_errs_.fetch_add(1, std::memory_order_relaxed);
-          usleep(2000);
-        }
-      }
+    struct RxLoopCtx {
+      MelisTransport *self;
+      const std::function<void(const uint8_t *, int)> *on_data;
+      const std::function<bool()> *should_stop;
     };
-    if (workers == 1U) {
-      worker();
-      return;
-    }
-    std::vector<std::thread> threads;
-    threads.reserve(workers);
-    for (unsigned i = 0; i < workers; ++i)
-      threads.emplace_back(worker);
-    for (auto &t : threads)
-      t.join();
+    RxLoopCtx c{this, &on_data, &should_stop};
+    auto data_cb = +[](const uint8_t *data, uint32_t len, void *p) {
+      RxLoopCtx *cc = static_cast<RxLoopCtx *>(p);
+      MelisTransport *self = cc->self;
+      self->rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
+      self->rx_bytes_.fetch_add(len, std::memory_order_relaxed);
+      uint32_t prev = self->rx_max_len_.load(std::memory_order_relaxed);
+      while (len > prev &&
+             !self->rx_max_len_.compare_exchange_weak(
+                 prev, len, std::memory_order_relaxed))
+        ;
+      {
+        std::lock_guard<std::mutex> lk(self->rx_parse_mu);
+        if (cc->on_data && *cc->on_data)
+          (*cc->on_data)(data, (int)len);
+      }
+      if (self->rx_notify_)
+        self->rx_notify_();
+    };
+    auto stop_cb = +[](void *p) -> int {
+      RxLoopCtx *cc = static_cast<RxLoopCtx *>(p);
+      return (cc->should_stop && *cc->should_stop && (*cc->should_stop)()) ? 1 : 0;
+    };
+    (void)rtl8852cu_usb_wifi_rx_loop((uint32_t)buf_size, n_xfers, data_cb,
+                                     &c, stop_cb, &c);
   }
   int rx_raw(uint8_t *buf, int len, int timeout_ms) override {
     uint32_t act = 0;
@@ -1014,13 +1007,23 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
                 std::lock_guard<std::mutex> lk(dev->rx_mu);
                 frames = dev->rx_data_frames;
             }
-            if (frames - dev->bt_coex_seen_frames >= 5)
+            /* Any received station data frame pins the antenna grant to
+             * Wi-Fi for 3 s.  The old threshold (>=5 frames per 100 ms, i.e.
+             * >50 frames/s) left a slow/crawling link on the shared BT grant
+             * indefinitely, so BT traffic could keep stealing RX/TX time and
+             * prevent the link from ever reaching the threshold. */
+            if (frames > dev->bt_coex_seen_frames)
                 dev->bt_coex_busy_until_us = now + 3000000;
             dev->bt_coex_seen_frames = frames;
             const bool want_shared = now >= dev->bt_coex_busy_until_us;
             if (want_shared != dev->bt_coex_shared &&
-                dev->radio->SetBluetoothCoex(want_shared))
+                dev->radio->SetBluetoothCoex(want_shared)) {
                 dev->bt_coex_shared = want_shared;
+                fprintf(stderr,
+                        "[wifi] BT coex -> %s (rx_data_frames=%llu)\n",
+                        want_shared ? "HW-PTA/shared" : "Wi-Fi-only",
+                        (unsigned long long)frames);
+            }
         }
     }
     if (!dev->rxq)
@@ -1380,6 +1383,12 @@ extern "C" int rtl8852cu_dev_set_bluetooth_coex(struct rtl8852cu_dev *dev,
     } catch (...) {
         return -1;
     }
+}
+
+extern "C" int rtl8852cu_dev_bt_coex_shared(struct rtl8852cu_dev *dev) {
+    if (!dev)
+        return -1;
+    return dev->bt_coex_shared ? 1 : 0;
 }
 
 extern "C" void rtl8852cu_dev_log_tx_path(struct rtl8852cu_dev *dev) {
