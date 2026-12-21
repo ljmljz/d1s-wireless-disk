@@ -202,7 +202,7 @@ int airdrop_start(void)
         struct airdrop_ble_config bcfg = {
             .advertise_ms = 120000,
             .watch_ms = 0,
-            .scan = true, /* temporary coexistence/diagnostic probe */
+            .scan = false,
             .continuous = true,
         };
         if (airdrop_ble_init(g_airdrop.bt, &bcfg) == 0 &&

@@ -8,11 +8,13 @@
 - 设备反向把文件分享给附近 Apple 设备（可选，视 AWDL 双向能力而定）
 - BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
 
-> 状态（2026-12-20）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板，
-> BT 固件下载、BLE 唤醒广播、iPhone AirDrop 发现（`RTL8852CU-Drop`）已打通；
-> 真机 iPhone 发送 87,820,487 B 文件已完整落盘（主文件 + 1,208 B AppleDouble）。
-> 当前大文件约 1.6 MB/s，下一步按 [docs/07-performance.md](docs/07-performance.md)
-> 优化 Kestrel RX 聚合/Block Ack/异步 TX，目标 10 MB/s。见 [TODO.md](TODO.md)。
+> 状态（2026-12-21）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板。
+> 实验 158 恢复“定位后晚启动 bulk-IN drain + 标准 RX loop”后，iPhone 87,820,487 B
+> 文件再次完整上传：`/Upload HTTP 200`，50.00 s，净吞吐 **1.92 MB/s**（开窗 2.87 MB/s），
+> 主文件 + 1,208 B AppleDouble 均 `commit=1 rc=0`（`out/perf/live158.log`）。
+> 实验 141–148 的 bring-up 早期 drain/连续 RX sink 接管会导致硬件 ACK/BA 失效和
+> 极慢上传，已回退；下一步按 [docs/07-performance.md](docs/07-performance.md) 对比
+> nekodrop 的 TX A-MPDU/ACK 合并/窗口调度与 USB RX ring，目标 10 MB/s。见 [TODO.md](TODO.md)。
 
 ## 硬件与接法
 
@@ -113,6 +115,10 @@ make -C tests && ./tests/test_airdrop
 
 产物：`sdk/d1s-melis/out/d1s-wireless-disk/melis_d1s-wireless-disk_uart0_8Mnor.img`
 
+### VirtualBox 串口丢失
+
+在这台 Linux 虚拟机中，若 `journalctl -k -g 'HC died|frame counter'` 显示 OHCI 停止且秦恒 `1a86:55d3` 串口消失，可在项目根目录运行 `sudo ./scripts/recover-usb.sh`。先停止串口采集和烧录、卸载 USB 存储；恢复过程会断开控制器上的设备。恢复后用 `ls -l /dev/serial/by-id/` 确认串口，编号可能变化。此操作仅处理虚拟机 USB，无法复位板上 Wi-Fi 发送队列。
+
 ## 当前状态
 
 - [x] 目录骨架、脚本、文档
@@ -132,9 +138,9 @@ make -C tests && ./tests/test_airdrop
 - [x] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口，chip id 0x13）
 - [x] RTL8852CU（Kestrel C8852C，0bda:c85a）独立驱动上板：Wi-Fi raw TX/RX、AWDL、TSF、station identity/硬件 ACK 与 BlockAck
 - [x] RTL8852CU BT：USB 复合设备 reset、内嵌 `rtl8852cu_fw_v2.bin`+`config.bin`、HCI 0xfc20 下载、BD_ADDR/BLE 控制器就绪
-- [x] RTL8852CU BLE 发现修复：补齐 8852C BTC v1 晚初始化（RF LUT trx mask、WLSEL、WLAN-active scoreboard、BT_PLT、2.4G/5G BTG 路由），HCI 事件掩码启用 LE Advertising Report；iPhone AirDrop 面板可见 `RTL8852CU-Drop`
+- [~] RTL8852CU BLE 广播已由 iPhone 扫描 App 验证；AirDrop 面板可见性仍不稳定，需核对 Wi-Fi 发射和服务发现
 - [x] AirDrop 接收链路真机打通：iPhone 发送 87,820,487 B 文件完整落盘（+ 1,208 B AppleDouble），TLS `/Discover`/`/Ask`/`/Upload` 与 `close_notify` 正常
-- [~] 大文件吞吐优化：首轮 RTL8852CU 约 1.6 MB/s（`out/perf/upload123.log`），继续优化 Kestrel RX 聚合/BA、异步 TX 与调度，目标 10 MB/s
+- [~] 大文件吞吐优化：实验 124 启用硬件 RX BA，48.08 s，净吞吐 1.83 MB/s（`out/perf/upload124.log`），目标 10 MB/s
 - [x] RTL8822CU 旧链路保留可编译（`RTL_WIFI_DRIVER=8822cu`）
 
 进度以 [TODO.md](TODO.md) 为准。

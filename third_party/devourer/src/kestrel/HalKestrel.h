@@ -3,8 +3,10 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 #include "ChipVariant.h"
+#include "KestrelAddrCam.h"
 #include "KestrelFw.h"
 #include "MacRegAx.h" /* mac_ax role enums */
 #include "RtlAdapter.h"
@@ -287,6 +289,89 @@ public:
                                /*bmc=*/false) &&
          ok;
     return ok;
+  }
+
+  /* Internal address of address-CAM entry `idx`. Stride is per die (vendor
+   * get_addr_cam_size + mac_upd_addr_cam): 0x40 on the 8852B, 0x20 on the
+   * 8852C; 128 entries on both. */
+  uint32_t addr_cam_entry_addr(uint8_t idx) const {
+    const uint32_t stride = _variant == ChipVariant::C8852C
+                                ? reg::ADDR_CAM_ENT_SHORT_SIZE
+                                : reg::ADDR_CAM_ENT_LONG_SIZE;
+    return reg::ADDR_CAM_MEM_BASE + idx * stride;
+  }
+
+  /* Write one dword of the MAC's internal table SRAM (the write half of
+   * read_mac_mem32). */
+  bool write_mac_mem32(uint32_t internal_addr, uint32_t value) {
+    return _device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr) &&
+           _device.rtw_write32_wide(reg::R_AX_INDIR_ACCESS_ENTRY, value);
+  }
+
+  /* One dword of the MAC's internal table SRAM (rtw89 mac_mem_read). */
+  uint32_t read_mac_mem32(uint32_t internal_addr) {
+    _device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr);
+    return _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
+  }
+
+  bool clear_addr_cam_entry(uint8_t idx) {
+    return write_mac_mem32(addr_cam_entry_addr(idx), 0u);
+  }
+
+  /* Write the physical address-CAM station entry from the host. The 8852C
+   * firmware ignores the addr_cam H2C (neither CAM entry commits), so this
+   * die uses the vendor's no-firmware indirect SRAM write path instead. */
+  bool write_addr_cam_sta(uint8_t idx, const uint8_t own[6],
+                          const uint8_t tma[6], uint8_t net_type,
+                          uint8_t macid, uint8_t bssid_cam_idx) {
+    const auto w =
+        addr_cam_sta_entry(own, tma, net_type, bssid_cam_idx, macid);
+    const uint32_t base = addr_cam_entry_addr(idx);
+    /* VALID off first, then the body, then VALID last, so the RMAC never
+     * matches a half-written entry. */
+    if (!write_mac_mem32(base, 0u))
+      return false;
+    for (int i = 7; i >= 1; --i)
+      if (!write_mac_mem32(base + 4 * i, w[i]))
+        return false;
+    return write_mac_mem32(base, w[0]);
+  }
+
+  /* Host-write a BSSID-CAM entry (8 bytes: dword0 has VALID/mask/BSSID0-1,
+   * dword1 has BSSID2-5). The 8852C addr_cam H2C does not commit both CAM
+   * tables, so the host writes the BSSID entry too, keeping it in sync with
+   * the address entry's bssid_cam_idx. */
+  bool write_bssid_cam_entry(uint8_t idx, const uint8_t bssid[6]) {
+    const auto w = bssid_cam_entry(bssid);
+    const uint32_t base =
+        reg::BSSID_CAM_MEM_BASE + static_cast<uint32_t>(idx) * 8u;
+    if (!write_mac_mem32(base, 0u))
+      return false;
+    if (!write_mac_mem32(base + 4u, w[1]))
+      return false;
+    return write_mac_mem32(base, w[0]);
+  }
+
+  bool bssid_cam_holds(uint8_t idx, const uint8_t bssid[6]) {
+    const auto w = bssid_cam_entry(bssid);
+    const uint32_t base =
+        reg::BSSID_CAM_MEM_BASE + static_cast<uint32_t>(idx) * 8u;
+    return read_mac_mem32(base) == w[0] &&
+           read_mac_mem32(base + 4u) == w[1];
+  }
+
+  /* Verify a host-written entry reads back exactly. Dword 5 is not backed on
+   * the 8852C (it reads 0xdeadbeef whatever is written), so skip it. */
+  bool addr_cam_sta_holds(uint8_t idx, const uint8_t own[6],
+                          const uint8_t tma[6], uint8_t net_type,
+                          uint8_t macid, uint8_t bssid_cam_idx) {
+    const auto w =
+        addr_cam_sta_entry(own, tma, net_type, bssid_cam_idx, macid);
+    const uint32_t base = addr_cam_entry_addr(idx);
+    for (int i = 0; i < 8; ++i)
+      if (i != 5 && read_mac_mem32(base + 4 * i) != w[i])
+        return false;
+    return true;
   }
 
   /* Makes the MAC acknowledge frames for `own` in BSS `bssid`: names them in

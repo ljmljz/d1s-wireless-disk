@@ -199,7 +199,7 @@ int mdns_responder_poll(struct mdns_responder *r)
             continue;
         uint16_t qd = (uint16_t)((pkt[4] << 8) | pkt[5]);
         uint16_t an = (uint16_t)((pkt[6] << 8) | pkt[7]);
-        if (qd == 0)
+        if (qd == 0 && an == 0)
             continue;
         struct airdrop_mdns_info info;
         bool is_query = (pkt[2] & 0x80) == 0;
@@ -264,7 +264,11 @@ int mdns_responder_poll(struct mdns_responder *r)
             ann, sizeof(ann), r->instance, r->port, r->ipv6, 1019,
             r->display_name);
         if (alen) {
-            (void)send_mcast(r, ann, alen);
+            int rc = send_mcast(r, ann, alen);
+            static unsigned attempts;
+            if (++attempts <= 6 || rc || attempts % 10 == 0)
+                fprintf(stderr, "[mdns] announce #%u len=%u rc=%d errno=%d\n",
+                        attempts, (unsigned)alen, rc, rc ? errno : 0);
         }
     }
     return handled;

@@ -695,6 +695,10 @@ constexpr uint32_t H2C_BA_CAM_BMAP_OVER_64 = 4;
  * use the LONG entry, every later chip including the 8852C the SHORT one. */
 constexpr uint8_t ADDR_CAM_ENT_LONG_SIZE = 0x40;
 constexpr uint8_t ADDR_CAM_ENT_SHORT_SIZE = 0x20;
+/* ADDR_CAM in the MAC table SRAM (rtw89 ADDR_CAM_BASE_ADDR), read/written
+ * through the FILTER_MODEL_ADDR / INDIR_ACCESS_ENTRY window. */
+constexpr uint32_t ADDR_CAM_MEM_BASE = 0x18850000;
+constexpr uint32_t BSSID_CAM_MEM_BASE = 0x18853000;
 constexpr uint8_t BSSID_CAM_ENT_SIZE = 0x08;
 /* BSSID CAM byte mask: one bit per BSSID byte that must match (rtw89
  * RTW89_BSSID_MATCH_ALL). */
@@ -1593,8 +1597,16 @@ constexpr uint32_t MAC_AX_CMAC_AC_SEL_BK = 1;
 /* trxptcl_init */
 constexpr uint16_t R_AX_TRXPTCL_RESP_0 = 0xCC04;
 /* R_AX_TRXPTCL_RESP_0 [28:23], all set out of reset, are what must be idle
- * for a response to be sent (rtw89 reg.h); this one is Bluetooth. */
+ * for a response to be sent (rtw89 reg.h). */
+constexpr uint32_t B_AX_RSP_CHK_CCA = 1u << 23;
+constexpr uint32_t B_AX_RSP_CHK_EDCCA = 1u << 24;
 constexpr uint32_t B_AX_RSP_CHK_BTCCA = 1u << 25;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_20 = 1u << 26;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_40 = 1u << 27;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_80 = 1u << 28;
+constexpr uint32_t B_AX_RSP_CHK_ALL =
+    B_AX_RSP_CHK_CCA | B_AX_RSP_CHK_EDCCA | B_AX_RSP_CHK_BTCCA |
+    B_AX_RSP_CHK_SEC_CCA_20 | B_AX_RSP_CHK_SEC_CCA_40 | B_AX_RSP_CHK_SEC_CCA_80;
 constexpr uint8_t B_AX_WMAC_SPEC_SIFS_CCK_SH = 0;
 constexpr uint32_t B_AX_WMAC_SPEC_SIFS_CCK_MSK = 0xff;
 constexpr uint32_t WMAC_SPEC_SIFS_CCK = 0xA;
@@ -1800,7 +1812,11 @@ constexpr uint32_t CMAC_FUNC_EN_BITS = /* CRPRT|CMAC_EN|TXEN|RXEN|PHYINTF|DMA|PT
 constexpr uint16_t R_AX_PHYINFO_ERR_IMR = 0xCCFC;
 constexpr uint8_t B_AX_PHYINTF_TIMEOUT_THR_SH = 0;
 constexpr uint32_t B_AX_PHYINTF_TIMEOUT_THR_MSK = 0x3f;
+constexpr uint16_t R_AX_SER_DBG_INFO = 0x8424;
 constexpr uint16_t R_AX_DMAC_ERR_IMR = 0x8520;
+constexpr uint16_t R_AX_DMAC_ERR_ISR = 0x8524;
+constexpr uint16_t R_AX_HAXI_IDCT_MSK = 0x10B8;
+constexpr uint16_t R_AX_HAXI_IDCT = 0x10BC;
 constexpr uint16_t R_AX_CMAC_ERR_IMR = 0xC160;
 
 

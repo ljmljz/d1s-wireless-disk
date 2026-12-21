@@ -17,7 +17,20 @@
 
 - 修复 8852CU BT（USB 复合 reset、超时 `-116`、内嵌 `RTL8852CU_fw_v2.bin`+config）并补齐 8852C 共存晚初始化（`HalKestrel::coex_mac_init_late`：RF LUT trx mask、WLSEL、`R_AX_SCOREBOARD` WLAN-active、`R_AX_BT_PLT=0x111`，以及 `kestrel_halbb_ctrl_btg()` 按 2.4G/5G 路由）后，iPhone AirDrop 面板成功看到 `RTL8852CU-Drop`（`out/perf/flash123.log`）。同时用 HCI Set Event Mask/LE Meta + 临时 BLE scan 确认板端 BT RF 能收到附近 Apple/通用 BLE 广播（`adv_report`），排除了 BT RF 静默。
 - 首次真机 87,820,487 B 上传（`out/perf/upload123.log`、`out/perf/after123.log`）：`/Discover` 200、`/Ask` 200、`/Upload` 在 52.1 s 已收到 83,892,582 B，随后 `peers=1 ok=2 fail=0 announced=87821695B`；板端文件验证 `IMG_4274.MOV=87,820,487 B` + AppleDouble `1,208 B`。估测全程约 54 s、主文件净吞吐约 1.6 MB/s（抓包在完成瞬间有空档，缺完整 `[perf] summary`）。本次 `rxdata=61887`、`rxbytes=95789659`、`tx=32294`、`txfail=0`、`rxagg paggr=0 maxrun=4 amsdu=0`，仍为 `--no-rxba` 单帧 + `--no-amsdu` + 5 ms 隐式重排 + 同步 TX 的基线，且临时开启 BLE 扫描/日志。
-- 下一步实验 124：先恢复 BLE adv-only 并去掉高频诊断输出，抓完整 `[perf]` 基线；再在 Kestrel 上验证硬件 `AcceptBlockAck`/RX BA + A-MSDU/A-MPDU（对照 `--no-rxba`）、RX worker/缓冲、异步批量 TX，目标 10 MB/s。
+
+### 0.2 RTL8852CU 硬件 BA 与发现回归（实验 124–132）
+
+- 124（`937f9bc9`）：关闭诊断扫描、启用硬件 RX BA，`resp_amsdu=0 hw_ba=1`。`out/perf/upload124.log`：HTTP 200、`write_rc=0`、peer close_notify，87,820,487 B / 48.08 s = **1.83 MB/s**。无线接收 95,115,902 B，全程 1.97 MB/s、开窗 32.303 s（67%）内 2.94 MB/s。`rx_retry=451`、`oos=2291`、重排超时 26 次、跳过 333 个序号、迟到 194 帧。`tx_us` 下溢，不能用于归因。
+- 125–127、129–132 未复现发现，128 为标准 BLE 广播对照；没有 A-MSDU 上传样本，不能评价其吞吐。130、132 在未见 ADDBA 时已出现发现失败，随后管理帧累计约 1,550 帧时 bulk-OUT 超时。比较 `out/perf/upload{124,125,130,132}.log` 时需分开统计首次超时前后。`mif_tx` 只统计 USB 提交成功，无法确认空口发射。
+
+- 133/134：两次均观察到 `rfmod=2 txsc=a4` 和 mDNS 公告提交成功，未进入上传。133 后段 `ofdm_on` 固定 1329 且 USB 仍接受提交；134 更改 MIF 剩余 AW 长度和 AP 对齐字段后仍未恢复发现。区分初期发现失败与后期停发，详见 `DEBUG.md` 5.28。
+
+### 0.3 RTL8852CU ACK/BA 回归定位与实验 158 恢复基线（实验 135–158，2026-12-21）
+
+- 实验 139–148 期间为修 8852C quirks 先后加入：host 写 ADDR_CAM（后来补写 BSSID_CAM）、清全部 response-abort gates、P-MAC TX path 选择、5 GHz EDCCA park、bring-up 早期 `start_wp_drain()`（`intf_init` 之后立即启动 bulk-IN）以及 `StartRxLoop` 的连续 RX sink 接管。结果真机出现 ADDBA 反复重发、收到的数据帧几乎全部 `retry=1`、TLS 反复失败、上传约 20–40 KB/s（`out/perf/live148.log`、`live152.log`）；临时 `--rx-workers 1` 只进一步恶化。
+- 实验 153–158 用对照回退定位：exp153 补 BSSID_CAM、exp154 改回 H2C addr_cam、exp155 恢复 host ADDR+BSSID CAM、exp156 撤回 5 GHz EDCCA park、exp157 撤回 P-MAC 强制、exp158 把 `RtlKestrelDevice.cpp` 的早期 drain/连续 sink 接管整体退回 6 节点基线（`initWrite` 末尾才启动 WP-release drain，`StartRxLoop` 先 `stop_wp_drain()` 再启动标准 `bulk_read_async_loop(32768, 8, handler)`）。最终证明 **exp141 之后的早期 bulk-IN drain + 连续 RX sink 接管是破坏硬件 ACK/BA 的回归来源**；P-MAC 与 5 GHz EDCCA park 不是必要修复，已撤回。当前保留 host 写 ADDR_CAM+BSSID_CAM（ADDR 条目含 vendor bit14）和仅 6 GHz 的 EDCCA park。
+- **实验 158 真机结果**（`out/perf/live158.log`，`capture_upload.py` 返回 0）：`/Discover 200`、`/Ask 200`、`POST /Upload`、`/Upload -> HTTP/1.1 200 read=87817200 elapsed_ms=50000 write_rc=0`；`[storage] bytes=87820487 commit=1 rc=0`，AppleDouble `1208 B commit=1 rc=0`。全程 50.00 s，净吞吐 **1.92 MB/s**；开窗 33.370 s（66%），开窗内 `open_MBps=2.87`；无线接收 96,032,782 B（31,650 data frames，`rx_retry=1256`，`rxagg paggr=0 maxrun=32 amsdu=30316`，平均约 2.2 data MPDU/PPDU）；板端 TX 32,051 帧（`tx_batches=14466`，几乎与 RX 帧 1:1，主要是 TCP ACK/桥接帧）；主机 `poll_us=5.07 s`、`bridge_us=3.89 s`、`tap_us=5.42 s`（单核约 29% 时间）；`[perf]` 采样显示 ad-hoc 调度常为 9/16 或 15/16 时隙。
+- 备注：exp158 启动日志仍可见 8852C `halt=0x30000024/derr=0x4000/haxi=2`（晚启动 drain 前的 L1 pre-error/断言状态），但本次 50 s 持续上传 TX 未出现 bulk-OUT 超时且 `txstats failed=0`；后续需继续观察长时间稳定性。下一步按 nekodrop（同芯片 Windows USB 26 MB/s）对照：TX A-MPDU/延迟 ACK 合并减少 32k 板端小帧占空、提高 15/16 开窗利用、以及把 8 个同步 `usb_bulk_msg` 线程改为真正异步 URB ring（同时修复 Melis HCD `hcd_ops_unlink_urb` 超时取消路径）。
 
 ## 1. 本机实测与证据边界
 

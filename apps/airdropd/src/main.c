@@ -1503,6 +1503,10 @@ int main(int argc, char **argv)
         else
             fprintf(stderr, "[airdropd] hardware ACK responder unavailable\n");
 #endif
+#if defined(RTL8852CU_DRIVER)
+        rtl8852cu_dev_log_rx_path(radio);
+        rtl8852cu_dev_log_cam(radio);
+#endif
         {
             bool cca_p = false, cca_e = false;
             if (rtl8822cu_dev_get_cca(radio, &cca_p, &cca_e) == 0) {
@@ -1728,7 +1732,6 @@ int main(int argc, char **argv)
     fprintf(stderr, "[airdropd] started: name=\"%s\" save=%s tx=batch%d servers=%d\n",
             cfg.device_name, cfg.save_dir, TX_BATCH_MAX,
             srv_thread_started + srv2_thread_started);
-
     unsigned long long stats_interval_ms = 5000;
     const char *sme = env_get("AIRDROP_STATS_MS");
     if (sme && atoi(sme) >= 100)

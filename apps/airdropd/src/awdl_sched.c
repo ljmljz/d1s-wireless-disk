@@ -713,15 +713,16 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
             else if (delta < -32)
                 delta += 64;
             uint16_t counter = (uint16_t)(m->cur_aw_seq + delta);
-            uint16_t remaining = down > 48 ? (uint16_t)(down - 48) : 0;
+            uint16_t remaining = down % 16u;
+            if (!remaining)
+                remaining = 16;
             b[sync_off + 4] = (uint8_t)down;
             b[sync_off + 5] = (uint8_t)(down >> 8);
             b[sync_off + 18] = (uint8_t)remaining;
             b[sync_off + 19] = (uint8_t)(remaining >> 8);
             b[sync_off + 32] = (uint8_t)counter;
             b[sync_off + 33] = (uint8_t)(counter >> 8);
-            b[sync_off + 34] = (uint8_t)counter;
-            b[sync_off + 35] = (uint8_t)(counter >> 8);
+            put16(&b[sync_off + 34], slave_5g ? 0 : counter);
         }
     }
     return p;

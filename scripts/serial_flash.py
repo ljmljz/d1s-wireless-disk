@@ -8,6 +8,11 @@ def die(msg):
 class TTY:
     def __init__(self, path, baud=115200):
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.fd)
+            die('serial port locked: stop capture or flash first: ' + path)
         self.set_baud(baud)
         self.buf = b''
 

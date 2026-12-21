@@ -1815,14 +1815,35 @@ bool HalKestrel::set_station_identity(const uint8_t own[6],
    * wider channel matter to the MAC. */
   if (_cur_width_mhz != 20)
     set_channel_mac(_cur_width_mhz);
-  const bool ok = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
-                                      /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0,
-                                      bssid);
+  bool ok = false;
+  if (_variant == ChipVariant::C8852C) {
+    /* Host-write both CAM entries (vendor no-fw path) so the 8852C has the
+     * complete station identity regardless of firmware H2C commit timing. */
+    ok = write_addr_cam_sta(/*idx=*/0, own, bssid, r::MAC_AX_NET_TYPE_ADHOC,
+                            /*macid=*/0, /*bssid_cam_idx=*/0);
+    if (ok && !write_bssid_cam_entry(/*idx=*/0, bssid))
+      ok = false;
+    for (int tries = 0; ok && tries < 5; ++tries) {
+      if (addr_cam_sta_holds(/*idx=*/0, own, bssid,
+                             r::MAC_AX_NET_TYPE_ADHOC, /*macid=*/0,
+                             /*bssid_cam_idx=*/0) &&
+          bssid_cam_holds(/*idx=*/0, bssid))
+        break;
+      ok = false;
+      delay_us(1000);
+    }
+    if (!ok)
+      _logger->error("Kestrel: host ADDR_CAM/BSSID_CAM station entry "
+                     "write/readback failed");
+  } else {
+    ok = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
+                             /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid);
+  }
   field32(r::R_AX_PORT_CFG_P0, r::MAC_AX_NET_TYPE_ADHOC, r::B_AX_NET_TYPE_P0_MSK,
           r::B_AX_NET_TYPE_P0_SH);
   clr32(r::R_AX_RX_FLTR_OPT, r::B_AX_SNIFFER_MODE | kRxFromPeerOnly);
   clr32(r::R_AX_CCA_CONTROL, r::B_AX_SIFS_CHK_BTCCA);
-  clr32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_BTCCA);
+  clr32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_ALL);
   return ok;
 }
 
@@ -1830,9 +1851,17 @@ bool HalKestrel::accept_block_ack(const uint8_t own[6], const uint8_t bssid[6],
                                   const uint8_t peer[6], uint8_t tid,
                                   uint16_t ssn, uint16_t buffer_size) {
   namespace r = kestrel::reg;
-  const bool named =
-      _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
-                          /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid, peer);
+  bool named = false;
+  if (_variant == ChipVariant::C8852C) {
+    named = write_addr_cam_sta(/*idx=*/0, own, peer, r::MAC_AX_NET_TYPE_ADHOC,
+                               /*macid=*/0, /*bssid_cam_idx=*/0) &&
+            addr_cam_sta_holds(/*idx=*/0, own, peer, r::MAC_AX_NET_TYPE_ADHOC,
+                               /*macid=*/0, /*bssid_cam_idx=*/0);
+  } else {
+    named = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
+                                /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid,
+                                peer);
+  }
   return _fw.fw_ba_cam(/*macid=*/0, tid, ssn, buffer_size, /*entry_idx=*/0,
                        /*valid=*/true) &&
          named;
@@ -1885,13 +1914,18 @@ bool HalKestrel::clear_station_identity(const uint8_t inject_sa[6]) {
   if (_cur_width_mhz != 20)
     set_channel_mac(20);
   const bool ok =
-      _fw.fw_upd_addr_cam(/*macid=*/0, inject_sa, r::MAC_AX_NET_TYPE_NO_LINK,
-                          /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0);
+      (_variant == ChipVariant::C8852C)
+          ? write_addr_cam_sta(/*idx=*/0, inject_sa, inject_sa,
+                               r::MAC_AX_NET_TYPE_NO_LINK, /*macid=*/0,
+                               /*bssid_cam_idx=*/0)
+          : _fw.fw_upd_addr_cam(/*macid=*/0, inject_sa,
+                                r::MAC_AX_NET_TYPE_NO_LINK,
+                                /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0);
   field32(r::R_AX_PORT_CFG_P0, r::MAC_AX_NET_TYPE_NO_LINK,
           r::B_AX_NET_TYPE_P0_MSK, r::B_AX_NET_TYPE_P0_SH);
   set32(r::R_AX_RX_FLTR_OPT, r::B_AX_SNIFFER_MODE | kRxFromPeerOnly);
   set32(r::R_AX_CCA_CONTROL, r::B_AX_SIFS_CHK_BTCCA);
-  set32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_BTCCA);
+  set32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_ALL);
   return ok;
 }
 
@@ -2679,24 +2713,28 @@ void HalKestrel::vnd_bb_ctrl_bw_ch(uint8_t pri_ch, uint8_t center,
                 : bw == CHANNEL_WIDTH_10 ? 7
                                          : static_cast<uint8_t>(bw);
   kestrel_halbb_ctrl_bw_ch(_halbb_ctx, pri_ch, center, hbw, band_type);
-  /* 6 GHz: with the BB table's EDCCA level the MAC EDCCA gate latches busy
-   * (measured: 1/300 delivered vs 300/300 with that one gate cleared, both
-   * buses, both 8852CE cards and the 8852CU) because the receiver's own
-   * floor as the BB measures it (-67..-69 dBm, every radio, every band)
-   * sits inside the default's hysteresis band. Program the vendor's
-   * unlinked EDCCA_NORMAL_MODE level (never busy) there; 2.4/5 GHz keep the
-   * table default the carrier-sense TX measurement was taken with. The
-   * report line is the per-band evidence (pwdB = the BB's energy reading). */
+  /* 5/6 GHz: with the BB table's EDCCA level the MAC EDCCA gate latches busy
+   * (the receiver's own floor as the BB measures it stays inside the default's
+   * hysteresis band), stalling TX even on an idle channel. Program the
+   * vendor's unlinked EDCCA_NORMAL_MODE level (never busy) there; 2.4 GHz
+   * keeps (and restores) the table default the carrier-sense TX measurement
+   * was taken with. Preamble carrier sense stays on. */
+  bool restored = false;
   if (band_type == 2)
-    kestrel_halbb_edcca_6g(_halbb_ctx, hbw);
+    kestrel_halbb_edcca_park(_halbb_ctx, band_type, hbw);
+  else
+    restored = kestrel_halbb_edcca_restore(_halbb_ctx, hbw) != 0;
   delay_us(5000);
   int rpt[8] = {0};
   kestrel_halbb_edcca_report(_halbb_ctx, rpt);
-  _logger->info("Kestrel PHY: EDCCA band{} pwdB fb={} p20={} path0={} busy={}{}",
-                band_type, rpt[0], rpt[1], rpt[6], rpt[3],
-                band_type == 2 ? " (6 GHz: energy-detect parked at the vendor's "
-                                 "unlinked level; preamble CCA stays on)"
-                               : "");
+  _logger->info("Kestrel PHY: EDCCA band{} level={} pwdB fb={} p20={} path0={} "
+                "busy={}{}",
+                band_type, kestrel_halbb_edcca_level(_halbb_ctx), rpt[0],
+                rpt[1], rpt[6], rpt[3],
+                band_type == 2 ? " (6 GHz: energy-detect parked; preamble CCA "
+                                  "stays on)"
+                : restored ? " (table level restored after a parked band)"
+                           : "");
 }
 
 bool HalKestrel::nhm_noise_floor(int8_t &dbm, uint16_t mntr_time_ms) {

@@ -1,7 +1,6 @@
 #include "airdrop_ble.h"
 #include "bt_ble.h"
 
-#include <stdio.h>
 #include <string.h>
 
 static const uint8_t kWakeAdv[AIRDROP_BLE_WAKE_LEN] = {
@@ -95,56 +94,8 @@ int airdrop_ble_poll(void)
 {
     if (!g_ble.ready || !g_ble.running)
         return 0;
-    if (g_ble.cfg.continuous) {
-        /* Diagnostic continuous mode: keep the BLE wake adv running but also
-         * poll the throttled HCI event queue and log nearby advertisers. This
-         * proves whether the controller's own adv is on air when scan+adv
-         * run together, and whether the BT RF receive path hears anything. */
-        static uint32_t last_poll_ms, last_report_ms;
-        static unsigned reports, wakes, apple, air;
-        uint32_t now = bt_hci_now_ms();
-        if (!last_poll_ms || (uint32_t)(now - last_poll_ms) >= 100) {
-            last_poll_ms = now;
-            (void)bt_ble_poll();
-        }
-        struct bt_ble_adv_report rep;
-        while (bt_ble_next_report(&rep) == 0) {
-            reports++;
-            if (bt_ble_is_airdrop_wake(rep.data, rep.len))
-                wakes++;
-            if (rep.len >= 4 && rep.data[1] == 0xff && rep.data[2] == 0x4c &&
-                rep.data[3] == 0x00) {
-                apple++;
-                if (rep.len >= 6 && rep.data[4] == 0x05 && rep.data[5] == 0x12)
-                    air++;
-            }
-            if (reports <= 32 || (rep.len >= 4 && rep.data[1] == 0xff &&
-                                  rep.data[2] == 0x4c && rep.data[3] == 0x00)) {
-                char hex[64];
-                size_t n = rep.len < 24 ? rep.len : 24;
-                static const char hd[] = "0123456789abcdef";
-                for (size_t i = 0; i < n; i++) {
-                    hex[i * 2] = hd[rep.data[i] >> 4];
-                    hex[i * 2 + 1] = hd[rep.data[i] & 0xf];
-                }
-                hex[n * 2] = 0;
-                printf("[ble] adv_report %u addr=%02x:%02x:%02x:%02x:%02x:%02x "
-                       "type=%u rssi=%d len=%u data=%s\n",
-                       reports, rep.addr[0], rep.addr[1], rep.addr[2],
-                       rep.addr[3], rep.addr[4], rep.addr[5], rep.addr_type,
-                       (int)rep.rssi, (unsigned)rep.len, hex);
-            } else if (reports == 33) {
-                printf("[ble] further adv reports suppressed (summary follows)\n");
-            }
-        }
-        if (!last_report_ms || (uint32_t)(now - last_report_ms) >= 5000) {
-            last_report_ms = now;
-            if (reports)
-                printf("[ble] scan totals reports=%u wake=%u apple=%u airdrop=%u\n",
-                       reports, wakes, apple, air);
-        }
+    if (g_ble.cfg.continuous)
         return 0;
-    }
     (void)bt_ble_poll();
     struct bt_ble_adv_report rep;
     while (bt_ble_next_report(&rep) == 0) {

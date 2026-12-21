@@ -166,6 +166,9 @@ int rtl8852cu_dev_set_ampdu_mode(struct rtl8852cu_dev *dev, bool enabled,
                                  uint8_t max_num, bool no_ack);
 int rtl8852cu_dev_set_bluetooth_coex(struct rtl8852cu_dev *dev, bool shared);
 int rtl8852cu_dev_set_mac_loopback(struct rtl8852cu_dev *dev, bool enable);
+void rtl8852cu_dev_log_tx_path(struct rtl8852cu_dev *dev);
+void rtl8852cu_dev_log_rx_path(struct rtl8852cu_dev *dev);
+void rtl8852cu_dev_log_cam(struct rtl8852cu_dev *dev);
 int rtl8852cu_dev_read_reg32(struct rtl8852cu_dev *dev, uint16_t reg,
                              uint32_t *out);
 

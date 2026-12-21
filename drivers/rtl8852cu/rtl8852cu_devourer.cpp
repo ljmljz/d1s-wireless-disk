@@ -32,6 +32,7 @@
 #include "Transport.h"
 #include "kestrel/RtlKestrelDevice.h"
 #include "kestrel/ChipVariant.h"
+#include "kestrel/MacRegAx.h"
 #include "rtl8852cu_usb_melis.h"
 #include "SignalStop.h"
 #include "logger.h"
@@ -189,7 +190,7 @@ public:
       int err = rc ? rc : devourer::kTxShortWriteRc;
       tx_failed_.fetch_add(1, std::memory_order_relaxed);
       tx_last_rc_.store(err, std::memory_order_relaxed);
-      tx_last_timeout_.store(rc == -110, std::memory_order_relaxed);
+      tx_last_timeout_.store(rc == -110 || rc == -116, std::memory_order_relaxed);
       uint32_t nlog = tx_fail_logs_.fetch_add(1, std::memory_order_relaxed);
       if (nlog < 8 || (nlog % 1000u) == 0)
         printf("[wifi] TX ep=0x%02x fail attempt=%u rc=%d act=%u/%u\n",
@@ -230,7 +231,7 @@ public:
             on_data(buf.data(), (int)act);
           }
           if (rx_notify_) rx_notify_();
-        } else if (rc == -110) {
+        } else if (rc == -110 || rc == -116) {
           rx_timeouts_.fetch_add(1, std::memory_order_relaxed);
         } else if (rc != 0) {
           rx_errs_.fetch_add(1, std::memory_order_relaxed);
@@ -1379,6 +1380,87 @@ extern "C" int rtl8852cu_dev_set_bluetooth_coex(struct rtl8852cu_dev *dev,
     } catch (...) {
         return -1;
     }
+}
+
+extern "C" void rtl8852cu_dev_log_tx_path(struct rtl8852cu_dev *dev) {
+    namespace r = kestrel::reg;
+    if (!dev || !dev->transport)
+        return;
+    auto &usb = *dev->transport;
+    // halbb_cr_info_8852c.h: high/low halves count OFDM TXEN/TXON.
+    // Read via the BB window, separately from USB submission statistics.
+    const uint32_t phy = usb.read32_wide(0x11a40);
+    if (phy == 0xffffffffu) {
+        printf("[wifi] TX probe BB read unavailable\n");
+        return;
+    }
+    printf("[wifi] TX probe ofdm_en=%u ofdm_on=%u rfmod=%x txsc=%x "
+           "cca=%08x drv=%08x gnt_sw=%08x gnt=%08x wde=%08x ple=%08x "
+           "halt=%08x/%08x derr=%08x wdrls=%08x rls=%08x/%08x\n",
+           phy >> 16, phy & 0xffffu, usb.read32_wide(r::R_AX_WMAC_RFMOD) & 3u,
+           usb.read32_wide(r::R_AX_TX_SUB_CARRIER_VALUE),
+           usb.read32_wide(r::R_AX_CCA_CFG_0), usb.read32_wide(r::R_AX_CTN_DRV_TXEN),
+           usb.read32_wide(r::R_AX_GNT_SW_CTRL), usb.read32_wide(r::R_AX_GNT_VAL_V1),
+           usb.read32(r::R_AX_WDE_PKTBUF_CFG), usb.read32(r::R_AX_PLE_PKTBUF_CFG),
+           usb.read32(r::R_AX_HALT_C2H_CTRL), usb.read32(r::R_AX_HALT_C2H),
+           usb.read32(r::R_AX_DMAC_ERR_ISR), usb.read32(r::R_AX_WDRLS_CFG),
+           usb.read32(r::R_AX_RLSRPT0_CFG0), usb.read32(r::R_AX_RLSRPT0_CFG1));
+}
+
+extern "C" void rtl8852cu_dev_log_rx_path(struct rtl8852cu_dev *dev) {
+    namespace r = kestrel::reg;
+    if (!dev || !dev->transport)
+        return;
+    auto &usb = *dev->transport;
+    uint32_t fltr = usb.read32(r::R_AX_RX_FLTR_OPT);
+    printf("[wifi] RX path fltr=%08x rcr=%08x port=%08x cca_ctrl=%08x "
+           "resp0=%08x rfmod=%x txsc=%08x cam=%08x fltr_opt=%08x "
+           "mg=%08x ct=%08x da=%08x respba=%08x bsrc=%08x\n",
+           fltr, usb.read32(r::R_AX_RCR),
+           usb.read32(r::R_AX_PORT_CFG_P0),
+           usb.read32(r::R_AX_CCA_CONTROL),
+           usb.read32(r::R_AX_TRXPTCL_RESP_0),
+           usb.read32(r::R_AX_WMAC_RFMOD) & 3u,
+           usb.read32(r::R_AX_TX_SUB_CARRIER_VALUE),
+           usb.read32(r::R_AX_ADDR_CAM_CTRL),
+           usb.read32(r::R_AX_RX_FLTR_OPT),
+           usb.read32(r::R_AX_MGNT_FLTR),
+           usb.read32(r::R_AX_CTRL_FLTR),
+           usb.read32(r::R_AX_DATA_FLTR),
+           usb.read32(r::R_AX_RESPBA_CAM_CTRL),
+           usb.read32(r::R_AX_BSSID_SRC_CTRL));
+}
+
+static uint32_t mac_mem_read(devourer::ITransport &usb, uint32_t addr) {
+    namespace r = kestrel::reg;
+    usb.write32_wide(r::R_AX_FILTER_MODEL_ADDR, addr);
+    return usb.read32_wide(r::R_AX_INDIR_ACCESS_ENTRY);
+}
+
+extern "C" void rtl8852cu_dev_log_cam(struct rtl8852cu_dev *dev) {
+    namespace r = kestrel::reg;
+    if (!dev || !dev->transport)
+        return;
+    auto &usb = *dev->transport;
+    usleep(20000);
+    uint32_t ac[8], bc[2], ct[4];
+    for (int i = 0; i < 8; i++)
+        ac[i] = mac_mem_read(usb, 0x18850000u + (uint32_t)i * 4u);
+    for (int i = 0; i < 2; i++)
+        bc[i] = mac_mem_read(usb, 0x18853000u + (uint32_t)i * 4u);
+    for (int i = 0; i < 4; i++)
+        ct[i] = mac_mem_read(usb, 0x18840000u + (uint32_t)i * 4u);
+    const uint32_t idmem = mac_mem_read(usb, 0x2020FD40u);
+    printf("[wifi] CAM ctrl=%08x ac=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x "
+           "bc=%08x,%08x ct=%08x,%08x,%08x,%08x idmem=%08x fm=%08x ind=%08x "
+           "halt=%08x/%08x derr=%08x haxi=%08x/%08x\n",
+           usb.read32(r::R_AX_ADDR_CAM_CTRL), ac[0], ac[1], ac[2], ac[3], ac[4],
+           ac[5], ac[6], ac[7], bc[0], bc[1], ct[0], ct[1], ct[2], ct[3],
+           idmem, usb.read32(r::R_AX_FILTER_MODEL_ADDR),
+           usb.read32_wide(r::R_AX_INDIR_ACCESS_ENTRY),
+           usb.read32(r::R_AX_HALT_C2H_CTRL), usb.read32(r::R_AX_HALT_C2H),
+           usb.read32(r::R_AX_DMAC_ERR_ISR),
+           usb.read32(r::R_AX_HAXI_IDCT), usb.read32(r::R_AX_HAXI_IDCT_MSK));
 }
 
 extern "C" int rtl8852cu_dev_read_reg32(struct rtl8852cu_dev *dev,

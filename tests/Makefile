@@ -46,9 +46,13 @@ test_airdrop: $(SRC) $(HDRS)
 test_melis_rx_ring: test_melis_rx_ring.cpp ../drivers/rtl8822cu/port/melis_rx_ring.h
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -I../drivers/rtl8822cu/port -o $@ $<
 
-check: test_airdrop test_melis_rx_ring
+test_awdl_sched: test_awdl_sched.c ../apps/airdropd/src/awdl_sched.c ../apps/airdropd/src/awdl_sched.h
+	$(CC) $(CFLAGS) -o $@ $< ../apps/airdropd/src/awdl_sched.c
+
+check: test_airdrop test_melis_rx_ring test_awdl_sched
 	./test_airdrop
 	./test_melis_rx_ring
+	./test_awdl_sched
 
 clean:
-	rm -f test_airdrop test_melis_rx_ring
+	rm -f test_airdrop test_melis_rx_ring test_awdl_sched

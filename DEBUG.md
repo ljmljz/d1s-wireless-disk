@@ -529,7 +529,7 @@ PC monitor（RTL8852CU 被动监听 ch149/80MHz）观察到：空闲期 ch149 �
 - 本机构建 `out/build-rtl8852cu-12.log`（text 3,673,376 / data 2,201,448 / bss 433,744）；`pack -a sdcard` 生成 1,425,408 B CRC `8f9f1a51`。串口 OTA 成功（`out/perf/flash114c.log`）：内嵌固件下载尝试到达 HCI 0xfc20，但首个 fragment 返回 `wait complete failed rc=-5`（`fw fragment 0/286 idx=0x00 failed rc=-1 rlen=2 status=0`），说明控制命令发出后 BT 中断事件端点仍是 halt/未清状态；对照 `rtl-wireless-disk` 的 BT 打开流程已补 `rtl8852cu_usb_bt_clear_halt` 在 HCI 前清除 BT out/in/intr 三个端点，并已在 `out/build-rtl8852cu-12.log` 之后构建（待重新打包刷入验证）。同时初始化完成后把 devourer 日志级别降到 Warn（除非 `AIRDROP_DRIVER_LOG`），避免 Kestrel `tx.report` Info 每 100ms 刷串口并干扰 OTA/CPU。
 - 串口 OTA 干扰定位：旧 `serial_flash.py` 的 `read_ack` 会把板端异步日志中的 `A/N` 字节误当 ACK（日志与 1.5Mbaud 帧窗口重叠时导致 chunk 随机失败）。已在 `scripts/serial_flash.py` 增加日志行过滤、帧前静默检测，并观察一次 5s 日志突发后在突发之间的安全窗口发送，避免与 SFW ACK 冲突；本次 `flash114c.log` 一次成功（约 40 KB/s，`SFW_DONE size=1425408 crc=8f9f1a51`）。
 
-### 5.26 实验 115–123：RTL8852CU BT/BLE 发现修复与首次真机 AirDrop 上传成功（2026-12-20）
+### 5.26 实验 115–123：RTL8852CU BT/BLE 初始化与首次真机 AirDrop 上传成功（2026-12-20）
 
 - **BT USB/固件路径（实验 115–121）**：实测 Melis `usb_control_msg`/`usb_bulk_msg` 超时返回 `-116`（非 Linux `-110`），修正 `rtl8852cu_bt_melis` 超时映射并保留 raw_rc 日志；复合 RTL8852CU（WiFi iface2 + BT iface0）在未做 USB 复合设备 reset 前 BT HCI 控制请求超时，`rtl8852cu_usb_melis_reset()` 调 `usb_reset_device()` 后 BT 控制读 `C0/5` 返回 `0x52`，HCI 0x20/0、0xfc6d 正常；BT 必须先于 Kestrel WiFi init 启动。内嵌 `rtl8852cu_fw_v2.bin`（112,953 B）+ `rtl8852cu_config.bin`（6 B）通过 0xfc20 286 片下载成功，`out/perf/flash121.log`：ROM `hci_rev=0x000c lmp_subver=0x8852`、ROM version=1 → 下载后 `hci_rev=0x040d lmp_subver=0x7225`、`BLE ready: bd_addr=b3:4a:f9:06:ba:94`。串口 OTA 补 `rt_enter_critical()` 后 17/18 及后续多次 OTA 一次成功。
 - **BLE 不出空口根因与修复（实验 122–123）**：原 Kestrel 驱动只启用了 `BTC_CFG` 基本位，HCI LE Set Adv 命令均返回成功但 iPhone 完全看不到设备；对照 Linux `rtw8852c_btc_init_cfg`/`rtw89_mac_coex_init_v1`，补 `HalKestrel::coex_mac_init_late()`（在 vendored BB/RF + RFK 之后执行）：
@@ -540,5 +540,26 @@ PC monitor（RTL8852CU 被动监听 ch149/80MHz）观察到：空闲期 ch149 �
   启动日志 `out/perf/flash123.log` 确认 `8852C late PTA ready (shared=1 rfe=0x01 ... PLT=0x00000111)`。
 - **BT RF 自检与 HCI 事件掩码**：`bt_ble_init()` 补 HCI Set Event Mask（bit61 LE Meta）+ LE Set Event Mask（LE Advertising Report）；`bt_ble_scan_start()` 临时启用被动扫描，`airdrop_ble_poll()` 在 continuous 模式下每 100ms 轮询事件并打印前 32 条 adv_report 与 5s 汇总。`out/perf/flash123.log` 立即收到大量附近 BLE 广播（含 Apple `ff 4c 00`），证明 BT RF 收发正常；`adv enabled ... tx_power=0 dBm` 确认控制器广播状态。
 - **首次真机 AirDrop 发现/上传成功**：补齐 late PTA 后 iPhone AirDrop 面板立即出现 `RTL8852CU-Drop`。用户发送 87,820,487 B 文件，日志 `out/perf/upload123.log`/`out/perf/after123.log`：`/Discover` 200、`/Ask` 200、`/Upload` 收到 `upload body=83892582 read_ms=52110`，最终 `peers=1 ok=2 fail=0 announced=87821695B`、`rxdata=61887 rxbytes=95789659 tx=32294 txfail=0`；板端 shell `ls -l /mnt/E/airdrop` 验证 `IMG_4274.MOV` = 87,820,487 B、`._IMG_4274.MOV` = 1,208 B。iPhone 界面在传输期间显示“等待中”，但文件完整落盘（与实验 103 一致，不作为失败判据）；传输后 iPhone 又发起一次 `/Discover`。抓包在完成瞬间有小段空档，未抓到完整 `[perf] summary`，按 52.1 s 收到 83.9 MB 估计全程约 54 s、约 1.6 MB/s。
-- **当前临时诊断状态**：`components/airdrop/src/airdrop.c` 暂设 `scan=true`、`bt_ble.c`/`airdrop_ble.c` 仍打印 adv_report 与 scan totals；Kestrel 仍沿用 `--no-rxba` 单帧 + `--no-amsdu` + 5 ms 隐式重排 + 同步 `tx_async` 基线。下一步先清理诊断扫描/刷屏并抓完整 `[perf]` 基线，再针对 Kestrel RX BA/A-MPDU/A-MSDU、TX 批量/异步与单核 CPU 开销优化到 10 MB/s。
 
+### 5.27 实验 124–132：发现回归与两类 USB 故障（2026-12-21）
+
+- 124：关闭扫描，硬件 RX BA 接受，87,820,487 B 上传成功，48.08 s。125：允许 A-MSDU 后没有收到 ADDBA，重启后有一次相关 mDNS 查询，未见 `/Discover`，末段 ep05 超时。126：10 s 广播、2.5 s 静默并刷新匿名字段无改善。127：恢复扫描，可收附近广播，曾出现 `-19`，区别于 `-116` 超时。
+- 128：标准带名广播在 Android 和 iPhone BLE 扫描 App 可见，系统蓝牙设置页不适合作为扫描判据。129：v3 30 ms 未恢复发现，采集启动较晚。130：v3 加 RTLD，iPhone 扫描 RSSI −51 至 −46 dBm，AirDrop 仍不可见。131：恢复 v1 20 ms 并轮询 HCI；132：再换 BLE 随机静态地址，均未恢复。之前仅凭本机扫描推断 BT 发射、凭 GNT_VAL 区分成功失败均不可靠。
+- `upload132.log`：从 ch6 跟随至 149/80，收到 952 个 action 帧时 `rxdata=0`，尚无 USB 发送失败；`mif_tx=1562` 后出现 `-116`。`upload130.log` 后段 ep05、ep09 都无法恢复，`clear_halt` 返回 0 仍无进展。先确认基带 TXON 与 mDNS sendto，再判断是否需要调整时隙。`master` 与 2fd2edb 的调度和桥接源码一致。
+- 虚拟机内 `journalctl -k`：08:56:50、09:33:52 OHCI `0000:00:06.0` 报 `frame counter not updating; disabled` 和 `HC died`。两次执行 `sudo ./scripts/recover-usb.sh` 后串口均恢复。尚未证明编译负载是原因。OTA 前须停止串口读进程，避免抢走 ACK（131）。
+
+### 5.28 发现诊断设计
+
+- 133：恢复 124 的 BLE 配置，保持 132 的 BA 设置。空闲时每次统计读 8852C BB `0x1a40`（OFDM TXEN/TXON）、MAC RFMOD/TXSC、CCA、队列使能与 PTA。149/80 中心 155，预计 `rfmod=2 txsc=a4`。记录 mDNS 周期公告 sendto 结果，允许无问题、有答案的响应进入解析器。前者只证明本地发送，后者影响板端发现其他设备。
+- 对照 NekoDrop `scripts/patch-awdl.py` 第 15 节：原 MIF 在 down≤48 时剩余 AW 长度写 0，5 GHz 从节点还把 AW 序号写入 AP alignment。独立测试覆盖 5 个边界用例。时序修正与 133 发射诊断分开验证。
+- 133（`5d993318`）：`upload133.log` 里 ch6 上 `ofdm_on` 与 `mif_tx` 同增；切至 149/80 后 `rfmod=2 txsc=a4`，公告 `len=323 rc=0`，未见相关查询。`mif_tx=1300` 时 `ofdm_on` 已停在 1329，之后 `mif_tx=1533 tx=57` 时仍为 1329，随后 ep05 `-116`。同一次启动可见 `gnt=607/647`，无从按单次采样判定成败。
+- 134（`8dea367e`）：只改变上述 TLV4 两字段。`upload134.log` 在 `mif_tx=760 tx=56` 时 `ofdm_on=1632`，已提交第 50 次公告，`rxact=1066`，仍不可见。本轮计数约为提交数两倍，计数只能用来观察进展。需独立接收端核对实际发射的 MIF 与 mDNS。
+
+### 5.29 实验 135–158：ACK/BA 回归定位与恢复（2026-12-21）
+
+- 135–139：确认 8852C host 写 ADDR_CAM 条目读回 `ac=3d030003,00000000,00000002,25000100,7394ff00,deadbeef,00004000,00000000`，`resp0=0000110a`；`out/perf/live139.log` 中 ADDBA 成功、`rxdata=6718`、上传 17.7 MB/16.6 s 后 TLS 关闭（HTTP 400），说明该阶段硬件 ACK/BA 仍工作。
+- 140–148：加入 P-MAC TX path 强制、5 GHz EDCCA park、bring-up 早期 bulk-IN drain/连续 RX sink 接管、BSSID_CAM host 写等后，`out/perf/live148.log`/`live152.log` 出现 iPhone ADDBA 反复、数据帧 `retry=1`/重复、TLS 失败、上传约 20–40 KB/s；`live147.log` 用 1 RX worker 进一步恶化。`out/perf/flash149.log`/`flash150/151` 读回 BA CAM `00000003,00000100` 已写入；启动后 `halt=0x999/0x30000024` 与 `hcd_ops_unlink_urb not in ep->urb_list` 日志仍在。
+- 153–158 对照回退：exp153 补 BSSID_CAM（读回 `bc=250000fd,7394ff00`）、exp154 改回 H2C addr_cam、exp155 恢复 host ADDR+BSSID、exp156 撤回 5 GHz EDCCA park、exp157 撤回 P-MAC、exp158 将 `RtlKestrelDevice.cpp` 退回基线（`InitWrite` 末尾才启动 WP-release drain；`StartRxLoop` 停掉 drain 后重新开标准 `bulk_read_async_loop(32768, 8, handler)`）。
+- **根因判定**：早期 bulk-IN drain + `StartRxLoop` 连续 sink 接管（exp141 后引入）是 ACK/BA 失效与慢上传的回归来源；P-MAC 强制、5 GHz EDCCA park 非必要，已移除；当前保留 host 写 ADDR_CAM(bit14)+BSSID_CAM 与仅 6 GHz EDCCA park。
+- **exp158 结果**：`out/perf/live158.log`（capture 返回 0）`/Upload -> HTTP/1.1 200 read=87817200 elapsed_ms=50000 write_rc=0`，`[storage] bytes=87820487 commit=1 rc=0`，元数据 1208 B `commit=1 rc=0`；净吞吐 1.92 MB/s，开窗 66%/2.87 MB/s；`rxdata=31800 rxbytes=96261269 tx=32203 txstats failed=0`，`rx_retry=1259`、`rxagg paggr=0 maxrun=32 amsdu=30316`，主机 `poll_us=5.07s bridge_us=3.89s tap_us=5.42s`。启动时仍见 `halt=0x30000024/derr=0x4000/haxi=2`，但本次 50 s 上传未出现 bulk-OUT 超时。
+- 待优化（对照 `/mnt/PWorkspace/rtw88-wireless-disk` nekodrop 26 MB/s）：TX A-MPDU/ACK 合并、15/16 开窗利用、异步 URB RX ring 与单核主机 RX/TLS/存储路径开销；并持续验证长时稳定性。

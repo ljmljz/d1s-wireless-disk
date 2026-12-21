@@ -24,6 +24,7 @@
 !/out/.gitkeep
 /tests/test_airdrop
 /tests/test_melis_rx_ring
+/tests/test_awdl_sched
 build/
 *.o
 *.a
