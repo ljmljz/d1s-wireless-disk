@@ -1,6 +1,5 @@
-> 最后更新：2026-12-21 · 阶段：**RTL8852CU 实验 180 为目前最佳完整上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，23.65 s，主文件净吞吐 3.71 MB/s（perf `total_MBps=4.10`，开窗 7.20 MB/s），`commit=1 rc=0`；实验 178 PBUF 池已回退，CE start/finish 与 GHASH 重叠使 TLS CPU 降到 4.87 s；当前主瓶颈转为 SD 写卡（`fwrite_us=13.69 s`，~6.4 MB/s）与 `feed_ms=8.09 s`。** 见 [10 MB/s 优化计划](docs/07-performance.md)# TODO / 进度
+> 最后更新：2026-12-22 · 阶段：**RTL8852CU 实验 195 为目前最佳完整上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，19.86 s，主文件净吞吐 4.42 MB/s（perf `total_MBps=4.95`，开窗 58% / 8.47 MB/s），`commit=1 rc=0`；CE 输入对齐 + TLS 零拷贝读 + 固定槽 RX 环使 TLS 4.03 s、main 3.24 s、RX 2.54 s。** 见 [10 MB/s 优化计划](docs/07-performance.md) # TODO / 进度
 
-> 最后更新：2026-12-21 · 阶段：**RTL8852CU 实验 158 已恢复稳定上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，50.00 s，净吞吐 1.92 MB/s（开窗 2.87 MB/s），主文件与 1,208 B AppleDouble 均完整落盘（`commit=1 rc=0`，`out/perf/live158.log`）。实验 139–148 引入的 bring-up 早期 bulk-IN drain/连续 RX sink 接管被 A/B 定位为导致硬件 ACK/BA 失效与极慢上传的回归，已回退；P-MAC TX path 强制与 5 GHz EDCCA park 也已撤回，当前保留 host 写 ADDR_CAM+BSSID_CAM（含 bit14）**。下一步对照 `rtw88-wireless-disk`（Windows nekodrop 同芯片 26 MB/s）优化 TX A-MPDU/ACK 合并、AWDL 开窗利用率与 USB RX ring，目标 10 MB/s。见 [10 MB/s 优化计划](docs/07-performance.md)
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -14,7 +13,7 @@
 - [x] RISC-V 工具链（T-HEAD GCC 8.4.0）
 - [x] `d1s-nezha` 基线镜像编译 + 打包通过
 - [x] `d1s-wireless-disk` 独立工程生成 + 编译 + 打包通过
-- [x] SDK 实验 191 补丁按类型拆为 `patches/01-melis-kernel.patch`..`04-board-project.patch`（总约 100 KB，`SHA256SUMS`）+ `scripts/apply-sdk-patch.sh`（源码从本仓库复制，基线工程从 `d1s-nezha` 复制；干净 SDK 应用/编译/打包验证）
+- [x] SDK 实验 195 补丁按类型拆为 `patches/01-melis-kernel.patch`..`04-board-project.patch`（总约 104 KB，`SHA256SUMS`）+ `scripts/apply-sdk-patch.sh`（源码从本仓库复制，基线工程从 `d1s-nezha` 复制；干净 SDK 应用/编译/打包验证）
 - [x] 宿主机协议冒烟测试 `make -C tests && ./tests/test_airdrop`
 - [x] AirDrop/AWDL 组件接口骨架与单测
 - [x] 资料归档：F133/D1s 手册、LCPI-PC-F133 原理图、AWDL 论文
@@ -220,7 +219,10 @@
 - [x] 实验 190（CRC `b5b119a0`，`live190.log`）：A-MSDU 子帧零拷贝解析 + `awdl_tcp_join_offer_parts`，`bridge_us` 1428→1162 ms、main 4.30→3.94 s、RX 2.98 s；完整上传 21.98 s / 主文件 3.99 MB/s（perf 4.49，开窗 71%/6.27 MB/s），`rx_retry=2.2%`，80MHz MCS9/4，`commit=1 rc=0`。
 - [x] 实验 191（CRC `e1eb86b6`，`live191.log`）：lwIP `PBUF_POOL_BUFSIZE=8192`（低于 16 KiB slab 大块阈值）；完整上传 **21.43 s / 主文件 4.10 MB/s**（perf `total_MBps=4.54`，开窗 60%/7.49 MB/s），`commit=1 rc=0`；`tcpwnd avg=1.80 MB min=910 KB`、`feed_ms=1210`；main 4.00 s、RX 3.18 s、TLS 4.79 s、drop_sd 3.26 s。
 - [x] 实验 192（`TCP_WND_UPDATE_THRESHOLD=TCP_MSS*16`，CRC `30e498a0`）：在 `/Upload` TLS 握手阶段再次触发同一 slab `z_freechunk` 堆损坏（`mbedtls_mpi_grow -> rt_calloc -> __internal_malloc`），上传失败，已回退到实验 191 配置。
-- [~] 下一步（逼近 10 MB/s）：继续降低 TLS（GHASH 2.12 s / CE 1.61 s）、RX（3.18 s）、SD（drop_sd 3.26 s、`fwrite_us=14.75 s`）与 main 剩余开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。新环境直接拉取 SDK 后运行 `./scripts/apply-sdk-patch.sh`（应用拆分补丁并复制源码）即可编译实验 191 版本（不要运行 `new-board.sh`）。
+- [x] 实验 193（custom pbuf 零拷贝，CRC `dd7ba30a`，`live193.log`）：22.67 s / 3.87 MB/s，main/RX/TLS CPU 无下降，已回退。
+- [x] 实验 194（mbedTLS in_buf +3 对齐，CRC `98e0deb4`，`live194.log`）：CE AES-CTR 免源拷贝，`ce_ms` 1.62→1.02 s、TLS CPU 4.53→3.78 s；链路偏慢时 24.58 s / 3.57 MB/s，保留。
+- [x] 实验 195（TLS 零拷贝读 + 128×16 KiB 固定槽 RX 环，CRC `31373d83`，`live195.log`）：完整上传 **19.86 s / 主文件 4.42 MB/s**（perf 4.95，开窗 58% / 8.47 MB/s），`commit=1 rc=0`；TLS 4.03 s、main 3.24 s、RX 2.54 s、drop_sd 3.31 s、tcpip 0.70 s、`feed_ms=2250`、`rx_retry=1.5%`；新最佳。
+- [~] 下一步（逼近 10 MB/s）：继续降低 GHASH（2.12 s）、SD 写入 `fwrite_us=14.14 s` 与 `feed_ms`/main 剩余开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。新环境拉取 SDK 后运行 `./scripts/apply-sdk-patch.sh` 即可编译实验 195 版本（不要运行 `new-board.sh`）。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 

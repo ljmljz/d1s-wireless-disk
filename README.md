@@ -27,10 +27,14 @@
 > main `bridge_us` 降到 1.16 s；实验 191 将 lwIP pbuf 池块改为 8 KiB（仍走 slab 路径），
 > 完整上传 **21.43 s / 主文件 4.10 MB/s**（perf 4.54，开窗 60% / 7.49 MB/s，
 > `out/perf/live191.log`，CRC `e1eb86b6`）。实验 192 调整 `TCP_WND_UPDATE_THRESHOLD` 在
-> `/Upload` TLS 握手阶段再次触发同一 slab 堆 page fault，已回退。MCS 由 iPhone 发送端决定，
-> VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
-> 新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
-> `patches/` 下按类型拆分的补丁（实验 191 及之前全部 SDK 修改），并把本仓库源码复制进
+> `/Upload` TLS 握手阶段再次触发同一 slab 堆 page fault，已回退。实验 193 的 lwIP custom
+> pbuf 零拷贝无收益已回退；实验 194 将 mbedTLS 输入缓冲对齐使 CE AES-CTR 免去源拷贝，
+> 实验 195 再增加 `mbedtls_ssl_read_ptr()` 零拷贝记录读取和 128×16 KiB 固定槽 RX 环，
+> 完整上传 **19.86 s / 主文件 4.42 MB/s**（perf `total_MBps=4.95`，开窗 58% /
+> 8.47 MB/s，`out/perf/live195.log`，CRC `31373d83`），TLS 4.03 s、main 3.24 s、
+> RX 2.54 s。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
+> 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
+> `patches/` 下按类型拆分的补丁（实验 195 及之前全部 SDK 修改），并把本仓库源码复制进
 > `projects/d1s-wireless-disk` 后编译。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
@@ -111,7 +115,7 @@ d1s-wireless-disk/
 # 1) 拉取干净的 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 应用实验 191（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
+# 2) 应用实验 195（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
 #    补丁会创建 projects/d1s-wireless-disk，修改内核/lwIP/mbedTLS/CE/USB/SD，
 #    并从 d1s-nezha 补入主题/数据等基线文件（补丁不含构建产物与主题/数据）。
 #    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
@@ -134,9 +138,9 @@ make -C tests && ./tests/test_airdrop
 ```
 
 SDK 修改按类型拆分为 `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、
-`03-lwip-mbedtls.patch` 和板级 `04-board-project.patch`（共约 100 KB，校验值见
-`patches/SHA256SUMS`）；AirDrop/驱动/devourer 新源码由脚本直接从本仓库复制入 SDK 工程，
-不再维护 29 MB 单补丁。
+`03-lwip-mbedtls.patch`（含 exp195 CE 对齐/TLS 零拷贝读）和板级 `04-board-project.patch`
+（共约 104 KB，校验值见 `patches/SHA256SUMS`）；AirDrop/驱动/devourer 新源码由脚本直接从
+本仓库复制入 SDK 工程，不再维护 29 MB 单补丁。
 如需旧的 RTL8822CU vendor 驱动、参考实现或 8822CU BT 固件，再按需运行
 `./scripts/fetch-driver.sh`、`./scripts/fetch-airdrop-refs.sh`、`./scripts/fetch-bt-firmware.sh`。
 当前补丁已包含 8852CU 内置 BT 固件源码（`rtl8852cu_bt_fw_data.c`）和 8822CU 固件文件。

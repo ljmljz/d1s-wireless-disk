@@ -42,10 +42,11 @@ namespace {
 constexpr uint16_t kDefaultVid = 0x0bda;
 constexpr uint16_t kDefaultPid = 0xc85a;
 constexpr size_t kRxMaxFrame = 12800;
-constexpr size_t kRxQueueDepth = 2048;
-/* Bound queued payload on the 64 MiB D1s even with large A-MSDUs. */
-constexpr size_t kRxQueueBytes = 2 * 1024 * 1024;
-static_assert(kRxMaxFrame <= kRxQueueBytes);
+/* Fixed-slot ring: 128 x 16 KiB = 2 MiB, same memory budget as the old byte
+ * ring, but pop hands a slot pointer to the main loop without copying. */
+constexpr size_t kRxQueueDepth = 128;
+constexpr size_t kRxQueueSlotBytes = 16384;
+static_assert(kRxMaxFrame <= kRxQueueSlotBytes);
 constexpr uint32_t kMaxPollFrames = 256;
 
 uint64_t host_monotonic_us();
@@ -338,7 +339,7 @@ struct rtl8852cu_dev {
     uint64_t txr_lat_hist[5] = {};
 
     std::mutex rx_mu;
-    using RxRing = MelisRxRing<RxSlot, kRxQueueDepth, kRxQueueBytes>;
+    using RxRing = MelisRxRing<RxSlot, kRxQueueDepth, kRxQueueSlotBytes>;
     std::unique_ptr<RxRing> rxq;
     uint32_t rx_dropped = 0;
     uint64_t rx_frames_total = 0;
@@ -1028,15 +1029,15 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
     }
     if (!dev->rxq)
         return 0;
-    uint8_t frame[kRxMaxFrame];
     int delivered = 0;
     for (uint32_t i = 0; i < kMaxPollFrames; i++) {
         RxSlot slot;
+        const uint8_t *frame = nullptr;
         rtl8852cu_rx_cb cb = nullptr;
         void *ctx = nullptr;
         {
             std::lock_guard<std::mutex> lk(dev->rx_mu);
-            if (!dev->rxq->pop(slot, frame))
+            if (!dev->rxq->peek(slot, &frame))
                 break;
             uint64_t now = host_monotonic_us();
             uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
@@ -1051,6 +1052,10 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
             cb(frame, slot.len, slot.rssi, slot.tsfl,
                slot.rate, slot.bw, slot.ampdu, ctx);
             delivered++;
+        }
+        {
+            std::lock_guard<std::mutex> lk(dev->rx_mu);
+            dev->rxq->consume();
         }
     }
     return delivered;

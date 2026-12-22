@@ -137,6 +137,28 @@ static int conn_read(struct srv_conn *c, void *buf, size_t cap)
 #endif
 }
 
+#ifdef AIRDROP_USE_MBEDTLS
+/* TLS zero-copy read: the returned pointer stays valid until the next read on
+ * this connection.  Avoids copying every decrypted record out of in_buf. */
+static int conn_read_tls_ptr(struct srv_conn *c, const uint8_t **data,
+                             size_t cap)
+{
+    mbedtls_ssl_context *ssl = c->tls;
+    if (!ssl || !data)
+        return -1;
+    for (;;) {
+        const unsigned char *p = NULL;
+        int n = mbedtls_ssl_read_ptr(ssl, &p, cap);
+        if (n == MBEDTLS_ERR_SSL_WANT_READ ||
+            n == MBEDTLS_ERR_SSL_WANT_WRITE)
+            continue;
+        if (n > 0)
+            *data = p;
+        return n;
+    }
+}
+#endif
+
 static int conn_write_all(struct srv_conn *c, const void *data, size_t len)
 {
     const uint8_t *p = data;
@@ -547,8 +569,19 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
     uint64_t recv_start = c->recv_us;
     while (rc == 0 && !body.done && !body.failed) {
         /* Headers and the initial body have been consumed; reuse their buffer. */
+        const uint8_t *chunk = buf;
         uint64_t before = srv_now_us();
-        int n = conn_read(c, buf, HTTP_READ_SIZE);
+        int n;
+#ifdef AIRDROP_USE_MBEDTLS
+        if (c->tls) {
+            const uint8_t *p = NULL;
+            n = conn_read_tls_ptr(c, &p, HTTP_READ_SIZE);
+            chunk = p;
+        } else
+#endif
+        {
+            n = conn_read(c, buf, HTTP_READ_SIZE);
+        }
         uint64_t after = srv_now_us();
         read_us += after - before;
         if (after - before > max_wait)
@@ -557,7 +590,7 @@ static int srv_stream_upload(struct opendrop_server *s, struct srv_conn *c,
             if (!*first_us)
                 *first_us = srv_now_us();
             *total_read += (uint64_t)n;
-            rc = ub_feed(&body, buf, (size_t)n);
+            rc = ub_feed(&body, chunk, (size_t)n);
             feed_us += srv_now_us() - after;
             if (rc != 0)
                 break;

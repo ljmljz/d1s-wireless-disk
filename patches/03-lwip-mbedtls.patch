@@ -62,6 +62,23 @@ index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de65
      uint64_t len;                         /*!< The total length of the encrypted data. */
      uint64_t add_len;                     /*!< The total length of the additional data. */
      unsigned char base_ectr[16];          /*!< The first ECTR for tag. */
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
+index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a31a4437f4 100644
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
+@@ -2486,6 +2486,12 @@ int mbedtls_ssl_renegotiate( mbedtls_ssl_context *ssl );
+  */
+ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len );
+ 
++/** Zero-copy read: return a pointer to decrypted application data in the SSL
++ * input buffer instead of copying it into a caller buffer.  The pointed-to
++ * bytes are valid until the next SSL read on the same context. */
++int mbedtls_ssl_read_ptr( mbedtls_ssl_context *ssl,
++                          const unsigned char **buf, size_t len );
++
+ /**
+  * \brief          Try to write exactly 'len' application data bytes
+  *
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab67868f5eaa51 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
@@ -560,6 +577,89 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
      }
  
      return( 0 );
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
+index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758a1cf8e2f 100644
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
+@@ -5659,7 +5659,11 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
+     /*
+      * Prepare base structures
+      */
+-    if( ( ssl-> in_buf = mbedtls_calloc( 1, len ) ) == NULL ||
++    /* Shift the input buffer by 3 bytes so ssl->in_msg (in_buf + 13) is
++     * 4-byte aligned.  The D1s CE AES-CTR engine requires aligned source and
++     * destination pointers; without this every TLS record has to be copied
++     * into the CE bounce buffer before decryption. */
++    if( ( ssl-> in_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL ||
+         ( ssl->out_buf = mbedtls_calloc( 1, len ) ) == NULL )
+     {
+         MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
+@@ -5667,6 +5671,7 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
+         ssl->in_buf = NULL;
+         return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
+     }
++    ssl->in_buf += 3;
+ 
+ #if defined(MBEDTLS_SSL_PROTO_DTLS)
+     if( conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM )
+@@ -6826,7 +6831,7 @@ static int ssl_check_ctr_renegotiate( mbedtls_ssl_context *ssl )
+ /*
+  * Receive application data decrypted from the SSL layer
+  */
+-int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
++static int ssl_read_impl( mbedtls_ssl_context *ssl, unsigned char *buf, const unsigned char **pptr, size_t len )
+ {
+     int ret;
+     size_t n;
+@@ -7119,7 +7124,14 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
+     n = ( len < ssl->in_msglen )
+         ? len : ssl->in_msglen;
+ 
+-    memcpy( buf, ssl->in_offt, n );
++    if( pptr != NULL )
++    {
++        *pptr = ssl->in_offt;
++    }
++    else
++    {
++        memcpy( buf, ssl->in_offt, n );
++    }
+     ssl->in_msglen -= n;
+ 
+     if( ssl->in_msglen == 0 )
+@@ -7139,6 +7151,23 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
+     return( (int) n );
+ }
+ 
++int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
++{
++    return( ssl_read_impl( ssl, buf, NULL, len ) );
++}
++
++/* Zero-copy variant: returns a pointer into the decrypted input record and
++ * advances the record offset immediately.  The caller must consume the data
++ * before the next call on this SSL context. */
++int mbedtls_ssl_read_ptr( mbedtls_ssl_context *ssl,
++                          const unsigned char **buf, size_t len )
++{
++    if( buf == NULL )
++        return( MBEDTLS_ERR_SSL_BAD_INPUT_DATA );
++    *buf = NULL;
++    return( ssl_read_impl( ssl, NULL, buf, len ) );
++}
++
+ /*
+  * Send application data to be encrypted by the SSL layer,
+  * taking care of max fragment length and buffer size
+@@ -7448,7 +7477,7 @@ void mbedtls_ssl_free( mbedtls_ssl_context *ssl )
+     if( ssl->in_buf != NULL )
+     {
+         mbedtls_zeroize( ssl->in_buf, MBEDTLS_SSL_BUFFER_LEN );
+-        mbedtls_free( ssl->in_buf );
++        mbedtls_free( ssl->in_buf - 3 );
+     }
+ 
+ #if defined(MBEDTLS_ZLIB_SUPPORT)
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 index 005007eb73d8fda393c63c5eea59e76e803f4d56..0be055d03f3c1a7364a74a86b61ceda7f4281ba1 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
