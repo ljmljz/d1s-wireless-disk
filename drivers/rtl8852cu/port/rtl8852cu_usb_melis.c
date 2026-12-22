@@ -434,6 +434,245 @@ int rtl8852cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
     return rc;
 }
 
+/* ---- asynchronous bulk-OUT ring ----------------------------------------
+ * Melis usb_bulk_msg() allocates/frees a URB and a completion semaphore per
+ * call and blocks the main thread until the card consumes each frame.  AWDL
+ * ACKs are submitted one frame at a time (about 150/s, ~200 us each), so the
+ * single core spends 0.6 s per upload just waiting; the card also never sees
+ * more than one ACK descriptor at a time.  Keep a small fixed ring of URBs
+ * reused across calls, reap completed slots on the next submit, and only
+ * block if the ring is actually full.  Completion runs in EHCI IRQ context
+ * and only publishes status/actual through an atomic state. */
+#define WIFI_TX_RING_SLOTS 16
+#define WIFI_TX_SLOT_BYTES 8192
+#define WIFI_TX_FREE 0
+#define WIFI_TX_INFLIGHT 1
+#define WIFI_TX_DONE 2
+
+struct wifi_tx_slot {
+    struct urb *urb;
+    uint8_t *buf;
+    volatile int state;
+    volatile int cancelled;
+    volatile int status;
+    volatile int actual;
+    uint32_t len;
+    uint8_t ep;
+};
+
+struct wifi_tx_ring {
+    struct wifi_tx_slot slots[WIFI_TX_RING_SLOTS];
+    int inited;
+    volatile int wedged;
+    uint8_t wedged_ep;
+    volatile uint32_t failed_completions;
+    volatile int last_rc;
+    uint32_t fail_logs;
+};
+
+static struct wifi_tx_ring g_tx_ring;
+
+static void wifi_tx_complete(struct urb *urb)
+{
+    struct wifi_tx_slot *s = (struct wifi_tx_slot *)urb->context;
+    if (!s || !urb)
+        return;
+    s->status = urb->status;
+    s->actual = urb->actual_length;
+    __atomic_store_n(&s->state, WIFI_TX_DONE, __ATOMIC_RELEASE);
+}
+
+static int wifi_tx_ring_init(void)
+{
+    struct wifi_tx_ring *r = &g_tx_ring;
+    if (r->inited)
+        return 0;
+    for (int i = 0; i < WIFI_TX_RING_SLOTS; i++) {
+        struct wifi_tx_slot *s = &r->slots[i];
+        s->buf = (uint8_t *)hal_malloc_align(WIFI_TX_SLOT_BYTES, 64);
+        s->urb = usb_alloc_urb(0);
+        if (!s->buf || !s->urb) {
+            if (s->buf) hal_free_align(s->buf);
+            if (s->urb) usb_free_urb(s->urb);
+            for (int j = 0; j < i; j++) {
+                usb_free_urb(r->slots[j].urb);
+                hal_free_align(r->slots[j].buf);
+            }
+            memset(r, 0, sizeof(*r));
+            return -12;
+        }
+        __atomic_store_n(&s->state, WIFI_TX_FREE, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->cancelled, 0, __ATOMIC_RELAXED);
+    }
+    r->inited = 1;
+    return 0;
+}
+
+static int wifi_tx_reap(void)
+{
+    struct wifi_tx_ring *r = &g_tx_ring;
+    int free_slots = 0;
+    for (int i = 0; i < WIFI_TX_RING_SLOTS; i++) {
+        struct wifi_tx_slot *s = &r->slots[i];
+        int st = __atomic_load_n(&s->state, __ATOMIC_ACQUIRE);
+        if (st == WIFI_TX_FREE) {
+            free_slots++;
+            continue;
+        }
+        if (st != WIFI_TX_DONE)
+            continue;
+        int status = s->status;
+        int actual = s->actual;
+        int cancelled = __atomic_load_n(&s->cancelled, __ATOMIC_ACQUIRE);
+        if (!cancelled && (status != 0 || actual != (int)s->len)) {
+            int err = status ? status : -5;
+            __atomic_add_fetch(&r->failed_completions, 1, __ATOMIC_RELAXED);
+            r->last_rc = err;
+            if (!r->wedged) {
+                r->wedged = 1;
+                r->wedged_ep = s->ep;
+            }
+            uint32_t nlog = r->fail_logs++;
+            if (nlog < 8 || (nlog % 500u) == 0)
+                printf("[wifi] TX async ep=0x%02x fail status=%d act=%d/%u\n",
+                       s->ep, status, actual, (unsigned)s->len);
+        }
+        __atomic_store_n(&s->cancelled, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->state, WIFI_TX_FREE, __ATOMIC_RELEASE);
+        free_slots++;
+    }
+    return free_slots;
+}
+
+static void wifi_tx_recover(uint8_t ep)
+{
+    struct wifi_tx_ring *r = &g_tx_ring;
+    int pending = 0;
+    for (int i = 0; i < WIFI_TX_RING_SLOTS; i++) {
+        struct wifi_tx_slot *s = &r->slots[i];
+        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == WIFI_TX_INFLIGHT &&
+            s->ep == ep) {
+            __atomic_store_n(&s->cancelled, 1, __ATOMIC_RELEASE);
+            usb_kill_urb(s->urb);
+            pending++;
+        }
+    }
+    for (int i = 0; i < 20 && pending; i++) {
+        (void)wifi_tx_reap();
+        pending = 0;
+        for (int j = 0; j < WIFI_TX_RING_SLOTS; j++) {
+            struct wifi_tx_slot *s = &r->slots[j];
+            if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) == WIFI_TX_INFLIGHT &&
+                s->ep == ep)
+                pending++;
+        }
+        if (pending)
+            rt_thread_delay(rt_tick_from_millisecond(5));
+    }
+    int hr = rtl8852cu_usb_wifi_clear_halt(ep);
+    printf("[wifi] TX async ep=0x%02x recover pending=%d clear_halt rc=%d\n",
+           ep, pending, hr);
+    if (hr == 0)
+        r->wedged = 0;
+}
+
+void rtl8852cu_usb_wifi_tx_ring_stats(uint32_t *inflight,
+                                      uint64_t *failed_completions,
+                                      int *last_rc)
+{
+    struct wifi_tx_ring *r = &g_tx_ring;
+    uint32_t n = 0;
+    for (int i = 0; i < WIFI_TX_RING_SLOTS; i++) {
+        if (__atomic_load_n(&r->slots[i].state, __ATOMIC_ACQUIRE) ==
+            WIFI_TX_INFLIGHT)
+            n++;
+    }
+    if (inflight) *inflight = n;
+    if (failed_completions)
+        *failed_completions =
+            __atomic_load_n(&r->failed_completions, __ATOMIC_RELAXED);
+    if (last_rc) *last_rc = r->last_rc;
+}
+
+int rtl8852cu_usb_wifi_bulk_out_async(uint8_t ep, const void *data,
+                                      uint32_t len, uint32_t timeout_ms)
+{
+    struct wifi_tx_ring *r = &g_tx_ring;
+    if (!g_wifi.ready || !g_wifi.udev || !data || !len)
+        return -19;
+    if (len > WIFI_TX_SLOT_BYTES)
+        return -90;
+    if (wifi_tx_ring_init() != 0)
+        return -12;
+
+    int free_slots = wifi_tx_reap();
+    if (r->wedged) {
+        wifi_tx_recover(r->wedged_ep);
+        free_slots = wifi_tx_reap();
+    }
+
+    uint32_t tmo = timeout_ms ? timeout_ms : 250u;
+    if (tmo > 250u)
+        tmo = 250u;
+    uint32_t waited_ms = 0;
+    while (free_slots <= 0) {
+        if (waited_ms >= tmo) {
+            int err = -110;
+            __atomic_add_fetch(&r->failed_completions, 1, __ATOMIC_RELAXED);
+            r->last_rc = err;
+            if (!r->wedged) {
+                r->wedged = 1;
+                r->wedged_ep = ep;
+            }
+            return err;
+        }
+        rt_thread_delay(rt_tick_from_millisecond(1));
+        waited_ms++;
+        free_slots = wifi_tx_reap();
+        if (r->wedged) {
+            wifi_tx_recover(r->wedged_ep);
+            free_slots = wifi_tx_reap();
+        }
+    }
+
+    struct wifi_tx_slot *s = NULL;
+    for (int i = 0; i < WIFI_TX_RING_SLOTS; i++) {
+        if (__atomic_load_n(&r->slots[i].state, __ATOMIC_ACQUIRE) ==
+            WIFI_TX_FREE) {
+            s = &r->slots[i];
+            break;
+        }
+    }
+    if (!s)
+        return -11;
+    memcpy(s->buf, data, len);
+    s->len = len;
+    s->ep = ep;
+    s->status = 0;
+    s->actual = 0;
+    __atomic_store_n(&s->cancelled, 0, __ATOMIC_RELAXED);
+    usb_fill_bulk_urb(s->urb, g_wifi.udev,
+                      usb_sndbulkpipe(g_wifi.udev, ep),
+                      s->buf, (int)len, wifi_tx_complete, s);
+    __atomic_store_n(&s->state, WIFI_TX_INFLIGHT, __ATOMIC_RELEASE);
+    int rc = usb_submit_urb(s->urb, 0);
+    if (rc != 0) {
+        __atomic_store_n(&s->state, WIFI_TX_FREE, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&r->failed_completions, 1, __ATOMIC_RELAXED);
+        r->last_rc = rc;
+        if (!r->wedged) {
+            r->wedged = 1;
+            r->wedged_ep = ep;
+        }
+        uint32_t nlog = r->fail_logs++;
+        if (nlog < 8 || (nlog % 500u) == 0)
+            printf("[wifi] TX async ep=0x%02x submit rc=%d len=%u\n",
+                   ep, rc, (unsigned)len);
+        return rc;
+    }
+    return 0;
+}
+
 int rtl8852cu_usb_wifi_bulk_in(uint8_t ep, void *data, uint32_t len,
                                uint32_t timeout_ms, uint32_t *actual)
 {

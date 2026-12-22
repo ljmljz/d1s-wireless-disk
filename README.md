@@ -35,9 +35,12 @@
 > RX 2.54 s。实验 196 将异步 SD 数据块按 64 B 对齐并把 SD 传输上限 64→128 KiB，
 > 实测 SD 写墙钟 14.14→10.35 s（约 8.5 MB/s）、drop_sd CPU 3.31→1.90 s、
 > `feed_ms` 2250→1080；端到端仍受 AWDL 链路波动主导（19.92 s / 4.41 MB/s）。
+> 实验 197 将 USB bulk-OUT 改为 16×8 KiB 可重用异步 URB 环（完成回收到期
+> 槽位、失败取消 + `clear_halt` 恢复），`tx_us` 613→235 ms、`tap_us` 687→302 ms，
+> `txstats failed=0`；本轮链路 open 58% / 7.80 MB/s 使总耗时 21.56 s / 4.07 MB/s。
 > MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
 > 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
-> `patches/` 下按类型拆分的补丁（实验 196 及之前全部 SDK 修改），并把本仓库源码复制进
+> `patches/` 下按类型拆分的补丁（实验 197 及之前全部 SDK 修改），并把本仓库源码复制进
 > `projects/d1s-wireless-disk` 后编译。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
@@ -100,7 +103,7 @@ d1s-wireless-disk/
 │   ├── rtl8822cu/              # RTL8822CU USB vendor driver（可选）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── configs/                    # defconfig / 驱动配置
-├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp196）
+├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp197）
 ├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
 ├── tests/                      # 宿主机协议冒烟测试
 ├── third_party/                # owl/opendrop/esp32drop/nekodrop（下载，不入库）
@@ -118,7 +121,7 @@ d1s-wireless-disk/
 # 1) 拉取干净的 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 应用实验 196（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
+# 2) 应用实验 197（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
 #    补丁会创建 projects/d1s-wireless-disk，修改内核/lwIP/mbedTLS/CE/USB/SD，
 #    并从 d1s-nezha 补入主题/数据等基线文件（补丁不含构建产物与主题/数据）。
 #    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。

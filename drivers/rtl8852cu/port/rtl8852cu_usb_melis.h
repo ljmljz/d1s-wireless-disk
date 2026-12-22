@@ -30,6 +30,17 @@ int rtl8852cu_usb_wifi_control(uint8_t req_type, uint8_t request,
                                void *data, uint16_t len, uint32_t timeout_ms);
 int rtl8852cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
                                 uint32_t timeout_ms, uint32_t *actual);
+/* Asynchronous bulk-OUT ring: reuses preallocated URBs/buffers and reaps
+ * completions on each call, so the single-core TX path does not pay a
+ * usb_bulk_msg() URB/semaphore allocation and wait per ACK frame.  A failed
+ * completion marks the endpoint wedged and the next call cancels pending URBs
+ * and clear_halt()s before resubmitting.  Returns 0 when the frame was
+ * submitted, negative otherwise. */
+int rtl8852cu_usb_wifi_bulk_out_async(uint8_t ep, const void *data,
+                                      uint32_t len, uint32_t timeout_ms);
+void rtl8852cu_usb_wifi_tx_ring_stats(uint32_t *inflight,
+                                      uint64_t *failed_completions,
+                                      int *last_rc);
 int rtl8852cu_usb_wifi_bulk_in(uint8_t ep, void *data, uint32_t len,
                                uint32_t timeout_ms, uint32_t *actual);
 int rtl8852cu_usb_wifi_clear_halt(uint8_t ep);

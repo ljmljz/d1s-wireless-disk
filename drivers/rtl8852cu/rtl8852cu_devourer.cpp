@@ -157,17 +157,33 @@ public:
   uint64_t ctrl_xfers() const override { return ctrl_xfers_.load(std::memory_order_relaxed); }
 
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len, unsigned timeout_ms) override {
-    /* Kestrel's bulk-OUT is a store-and-forward frame plane: 475B on HS
-     * completes in microseconds, so cap the wait and recover a wedged
-     * endpoint below instead of blocking the single-core AWDL loop for 1 s.
-     * The earlier 32-slot URB ring had no completion timeout/recovery; one
-     * failed URB left the endpoint wedged and all later MIF/mDNS TX failed,
-     * so keep the synchronous path with clear_halt recovery. */
+    /* Submit into the persistent async bulk-OUT ring; completions are reaped
+     * on the next call and failures recover the endpoint with cancel +
+     * clear_halt.  Unlike the earlier unreaped 32-slot ring, the C port keeps
+     * bounded in-flight depth, exposes completion errors and turns a wedged
+     * endpoint into a failed submit instead of silently filling the HCD queue. */
+    const bool first = tx_first_.exchange(0, std::memory_order_relaxed) != 0;
+    if (first) {
+      int hr = rtl8852cu_usb_wifi_clear_halt(ep);
+      printf("[wifi] TX ep=0x%02x clear_halt rc=%d (first)\n", ep, hr);
+    }
     unsigned tmo = timeout_ms ? timeout_ms : 200u;
     if (tmo > 250u)
       tmo = 250u;
-    int r = tx_sync(ep, buf, len, (int)tmo);
-    return r >= 0;
+    tx_submitted_.fetch_add(1, std::memory_order_relaxed);
+    int rc = rtl8852cu_usb_wifi_bulk_out_async(ep, buf, (uint32_t)len, tmo);
+    if (rc == 0) {
+      tx_last_rc_.store(0, std::memory_order_relaxed);
+      return true;
+    }
+    tx_failed_.fetch_add(1, std::memory_order_relaxed);
+    tx_last_rc_.store(rc, std::memory_order_relaxed);
+    tx_last_timeout_.store(rc == -110 || rc == -116, std::memory_order_relaxed);
+    uint32_t nlog = tx_fail_logs_.fetch_add(1, std::memory_order_relaxed);
+    if (nlog < 8 || (nlog % 1000u) == 0)
+      printf("[wifi] TX ep=0x%02x async submit fail rc=%d len=%u\n",
+             ep, rc, (unsigned)len);
+    return false;
   }
   int tx_sync(uint8_t ep, uint8_t *buf, size_t len, int timeout_ms) override {
     /* Match the libusb transport: clear a stale halt before the first TX and
@@ -279,10 +295,15 @@ public:
   }
   TxStats tx_stats() const override {
     TxStats st;
+    uint32_t inflight = 0;
+    uint64_t comp_failed = 0;
+    int comp_last_rc = 0;
+    rtl8852cu_usb_wifi_tx_ring_stats(&inflight, &comp_failed, &comp_last_rc);
     st.submitted = tx_submitted_.load(std::memory_order_relaxed);
-    st.failed = tx_failed_.load(std::memory_order_relaxed);
-    st.inflight = 0;
-    st.last_error_rc = tx_last_rc_.load(std::memory_order_relaxed);
+    st.failed = tx_failed_.load(std::memory_order_relaxed) + comp_failed;
+    st.inflight = inflight;
+    int last_rc = tx_last_rc_.load(std::memory_order_relaxed);
+    st.last_error_rc = last_rc ? last_rc : comp_last_rc;
     st.last_was_timeout = tx_last_timeout_.load(std::memory_order_relaxed);
     return st;
   }
