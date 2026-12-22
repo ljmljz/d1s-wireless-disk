@@ -841,7 +841,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..12a2427f974cc9c42c5e96f288ce77ea
      pcb->rcv_ann_right_edge = pcb->rcv_nxt + pcb->rcv_ann_wnd;
    }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-index 718bec8267de65bbd8349a02a5ec91b23b8a4809..57d0daeb6cf08e84fba03ac04a1ac38e08d96a07 100755
+index 718bec8267de65bbd8349a02a5ec91b23b8a4809..8583a8610e6cc2be3d577b61c9c34806e176c02b 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 @@ -306,6 +306,12 @@
@@ -911,3 +911,15 @@ index 718bec8267de65bbd8349a02a5ec91b23b8a4809..57d0daeb6cf08e84fba03ac04a1ac38e
  
  /* ---------- ARP options ---------- */
  #define LWIP_ARP                    1
+@@ -410,6 +441,11 @@
+ #define CHECKSUM_CHECK_UDP              0
+ #define CHECKSUM_CHECK_TCP              0
+ #define CHECKSUM_CHECK_ICMP             0
++#else
++/* The only TCP receiver is the AWDL bridge: Wi-Fi FCS/BA and TLS already
++ * protect the payload, and awdl_tcp_join still writes a valid TCP checksum for
++ * capture/reference.  Skip lwIP's second 88 MB checksum scan in tcpip thread. */
++#define CHECKSUM_CHECK_TCP              0
+ #endif
+ 
+ /* ---------- IP options ---------- */
