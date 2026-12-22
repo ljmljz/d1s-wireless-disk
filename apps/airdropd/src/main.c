@@ -534,10 +534,15 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
     uint64_t drop = cur.tx_drop - g_perf.start.tx_drop;
     uint64_t coal = cur.tx_coal - g_perf.start.tx_coal;
     int slots_min = 99, slots_max = -1;
+    unsigned slots_sum = 0, slots_cnt = 0;
     for (int i = 0; i < g_perf.n; i++) {
         int sl = g_perf.samples[i].slots;
-        if (sl >= 0 && sl < slots_min) slots_min = sl;
-        if (sl > slots_max) slots_max = sl;
+        if (sl >= 0) {
+            if (sl < slots_min) slots_min = sl;
+            if (sl > slots_max) slots_max = sl;
+            slots_sum += (unsigned)sl;
+            slots_cnt++;
+        }
         fprintf(stderr,
                 "[perf] s%d dt=%u open=%u sched=%u ext=%u slots=%d "
                 "rx=%u/%u eth=%u/%u tx=%u drop=%u coal=%u poll=%u wakes=%u "
@@ -584,12 +589,15 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
     fprintf(stderr,
             "[perf] summary dur_ms=%llu idle_pct=%llu open_ms=%llu open_pct=%llu "
             "sched_pct=%llu ext_ms=%llu slots_min=%d slots_max=%d "
+            "slots_avg=%u.%02u "
             "rxdata=%llu rxbytes=%llu total_MBps=%llu.%02llu "
             "open_MBps=%llu.%02llu\n",
             dur_ms, idle_pct, (unsigned long long)open_ms,
             (unsigned long long)(open_ms * 100 / dur_ms),
             (unsigned long long)(sched_ms * 100 / dur_ms),
             (unsigned long long)ext_ms, slots_min, slots_max,
+            slots_cnt ? slots_sum / slots_cnt : 0,
+            slots_cnt ? (slots_sum * 100u / slots_cnt) % 100u : 0,
             (unsigned long long)rx_frames, (unsigned long long)rx_bytes,
             (unsigned long long)(total_bps / 1000000),
             (unsigned long long)((total_bps % 1000000) / 10000),

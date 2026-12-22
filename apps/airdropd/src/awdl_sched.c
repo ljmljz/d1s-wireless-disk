@@ -517,7 +517,6 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
         return 0;
     bool wide80 = m->wide80 && channel > 14;
     uint8_t opclass = channel == 6 ? 81 : wide80 ? 128 : (channel == 44 ? 115 : 124);
-    bool slave_5g = !m->self_master && channel > 14;
     size_t p = 0;
     b[p++] = 0xd0; b[p++] = 0; b[p++] = 0; b[p++] = 0;
     memset(&b[p], 0xff, 6); p += 6;
@@ -532,11 +531,11 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x04; b[p++] = 0x49; b[p++] = 0x00;
     b[p++] = channel;
     b[p++] = 0; b[p++] = 0;
-    b[p++] = slave_5g ? 6 : channel;
+    b[p++] = channel;
     b[p++] = 0;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x6e; b[p++] = 0x00;
-    b[p++] = 0x00; b[p++] = slave_5g ? 0x10 : 0x18;
+    b[p++] = 0x00; b[p++] = 0x18;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
@@ -546,23 +545,14 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
-    if (slave_5g) {
-        b[p++] = 0x0f; b[p++] = 0x01; b[p++] = 0x00; b[p++] = 0x03;
-        b[p++] = 0xff; b[p++] = 0xff;
-        for (int i = 0; i < 16; i++) {
-            if (i == 8) {
-                b[p++] = 0x2b; b[p++] = 0x06;
-            } else {
-                b[p++] = 0x1d; b[p++] = (uint8_t)(channel + 2);
-            }
-        }
-    } else {
-        b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
-        b[p++] = 0xff; b[p++] = 0xff;
-        for (int i = 0; i < 16; i++) {
-            b[p++] = channel;
-            b[p++] = opclass;
-        }
+    /* Match the FCM36/RW610 MIF fields: a leaf still advertises the current
+     * channel available in all 16 slots in both the TLV4 embedded sequence and
+     * TLV18.  Keep our 80 MHz opclass (128) when wide80 is active. */
+    b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
+    b[p++] = 0xff; b[p++] = 0xff;
+    for (int i = 0; i < 16; i++) {
+        b[p++] = channel;
+        b[p++] = opclass;
     }
     b[p++] = 0x00; b[p++] = 0x00;
     uint32_t el_metric = m->metric ? m->metric : 60;
@@ -581,13 +571,8 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
     b[p++] = 0xff; b[p++] = 0xff;
     for (int i = 0; i < 16; i++) {
-        if (slave_5g && i == 8) {
-            b[p++] = 6;
-            b[p++] = 81;
-        } else {
-            b[p++] = channel;
-            b[p++] = opclass;
-        }
+        b[p++] = channel;
+        b[p++] = opclass;
     }
     b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
     b[p++] = 0x18; b[p++] = 0x28; b[p++] = 0x00;
@@ -658,6 +643,22 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
         b[p++] = 0xff;
         b[p++] = 0x00; b[p++] = 0x00;
     }
+    if (m->vht20 && channel > 14) {
+        /* FCM36/RW610 places the VHT capabilities TLV after HT capabilities
+         * and before ARPA, with info 0x03800020 (1 MiB A-MPDU, SGI80, no
+         * RX-LDPC claim).  Keep our 2SS MCS0-9 maps for the RTL8852CU link. */
+        static const uint8_t vht20[] = {
+            0xbf, 12, 0x00, 0x00, 0x80, 0x03, 0xfc, 0xff,
+            0, 0, 0xfc, 0xff, 0, 0
+        };
+        static const uint8_t vht80[] = {
+            0xbf, 12, 0x20, 0x00, 0x80, 0x03, 0xfa, 0xff,
+            0, 0, 0xfa, 0xff, 0, 0
+        };
+        const uint8_t *vht = wide80 ? vht80 : vht20;
+        b[p++] = 17; b[p++] = 14; b[p++] = 0;
+        memcpy(b + p, vht, 14); p += 14;
+    }
     size_t hn = strlen(m->instance);
     if (hn > 20)
         hn = 20;
@@ -703,33 +704,14 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
             else if (delta < -32)
                 delta += 64;
             uint16_t counter = (uint16_t)(m->cur_aw_seq + delta);
-            uint16_t remaining = down % 16u;
-            if (!remaining)
-                remaining = 16;
+            uint16_t remaining = down > 48 ? (uint16_t)(down - 48) : 0;
             b[sync_off + 4] = (uint8_t)down;
             b[sync_off + 5] = (uint8_t)(down >> 8);
             b[sync_off + 18] = (uint8_t)remaining;
             b[sync_off + 19] = (uint8_t)(remaining >> 8);
-            b[sync_off + 32] = (uint8_t)counter;
-            b[sync_off + 33] = (uint8_t)(counter >> 8);
-            put16(&b[sync_off + 34], slave_5g ? 0 : counter);
+            put16(&b[sync_off + 32], counter);
+            put16(&b[sync_off + 34], counter);
         }
-    }
-    if (m->vht20 && channel > 14) {
-        /* Match nekodrop frame_fixup_sent: VHT capabilities are appended at
-         * the end of the MIF, with info 0x03800020 (1 MiB A-MPDU, SGI80,
-         * no RX-LDPC claim) and 2SS MCS0-9 maps. */
-        static const uint8_t vht20[] = {
-            0xbf, 12, 0x00, 0x00, 0x80, 0x03, 0xfc, 0xff,
-            0, 0, 0xfc, 0xff, 0, 0
-        };
-        static const uint8_t vht80[] = {
-            0xbf, 12, 0x20, 0x00, 0x80, 0x03, 0xfa, 0xff,
-            0, 0, 0xfa, 0xff, 0, 0
-        };
-        const uint8_t *vht = wide80 ? vht80 : vht20;
-        b[p++] = 17; b[p++] = 14; b[p++] = 0;
-        memcpy(b + p, vht, 14); p += 14;
     }
     return p;
 }

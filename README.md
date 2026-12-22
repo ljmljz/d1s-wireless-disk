@@ -44,9 +44,13 @@
 > 实验 199 关闭 lwIP 入站 TCP 校验和二次检查（链路 FCS/TLS 仍完整校验，
 > `awdl_tcp_join` 仍写有效校验和），`tcpip` 线程 CPU **730→420 ms**；
 > 完整上传 21.43 s / 4.10 MB/s，`rx_retry=2007` 受链路波动影响。
+> 实验 200 按 FCM36/RW610 参考实现对齐 D1s 5G leaf MIF（TLV4/TLV18 16 槽当前信道、
+> `master_channel=149`、`flags=0x1800`、标准 timing 与 VHT TLV 顺序），完整上传
+> **17.76 s / 主文件 4.94 MB/s**（perf `total_MBps=5.48`，开窗 58% / **9.44 MB/s**，
+> 全程 TLV18 稳定 **9/9 槽**，`rx_retry=418`），为新最佳。
 > MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
 > 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
-> `patches/` 下按类型拆分的补丁（实验 199 及之前全部 SDK 修改），并把本仓库源码复制进
+> `patches/` 下按类型拆分的补丁（实验 200 及之前全部 SDK 修改），并把本仓库源码复制进
 > `projects/d1s-wireless-disk` 后编译。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
@@ -109,7 +113,7 @@ d1s-wireless-disk/
 │   ├── rtl8822cu/              # RTL8822CU USB vendor driver（可选）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── configs/                    # defconfig / 驱动配置
-├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp199）
+├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp200）
 ├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
 ├── tests/                      # 宿主机协议冒烟测试
 ├── third_party/                # owl/opendrop/esp32drop/nekodrop（下载，不入库）
@@ -127,7 +131,7 @@ d1s-wireless-disk/
 # 1) 拉取干净的 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 应用实验 199（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
+# 2) 应用实验 200（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
 #    补丁会创建 projects/d1s-wireless-disk，修改内核/lwIP/mbedTLS/CE/USB/SD，
 #    并从 d1s-nezha 补入主题/数据等基线文件（补丁不含构建产物与主题/数据）。
 #    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
