@@ -1,5 +1,5 @@
 diff --git a/projects/d1s-wireless-disk/configs/defconfig b/projects/d1s-wireless-disk/configs/defconfig
-index 4a776bfa54bd1186a317495b82cae043bfb0829e..a3b4503e3a4a7af43e8fa942fa234c98f0d0fc7a 100755
+index 4a776bfa54bd1186a317495b82cae043bfb0829e..5262ff2a722792a4864fef07831422f7df9e7803 100755
 --- a/projects/d1s-wireless-disk/configs/defconfig
 +++ b/projects/d1s-wireless-disk/configs/defconfig
 @@ -333,7 +333,7 @@ CONFIG_DETECT_CARD=y
@@ -7,7 +7,7 @@ index 4a776bfa54bd1186a317495b82cae043bfb0829e..a3b4503e3a4a7af43e8fa942fa234c98
  CONFIG_SDIO_IRQ_SUPPORT=y
  CONFIG_SD_TEST=y
 -CONFIG_SDC_DMA_BUF_SIZE=64
-+CONFIG_SDC_DMA_BUF_SIZE=128
++CONFIG_SDC_DMA_BUF_SIZE=256
  CONFIG_DRIVERS_SDC_CDPIN_PRESENT_VAL=0
  CONFIG_DRIVERS_SDMMC_FS=y
  

@@ -20,17 +20,18 @@ extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
 #endif
 
 #define STORAGE_PATH_MAX 512
-#define STORAGE_BUFFER_SIZE (128u * 1024u)
+#define STORAGE_BUFFER_SIZE (256u * 1024u)
 
 #ifdef AIRDROP_ASYNC_SD
 /* Keep a deeper ring (3 MiB) so AWDL open-window bursts can be handed off
  * without stalling the TLS/HTTP thread while the lower-priority SD worker
- * drains.  The previous 1 MiB pool filled repeatedly (feed_ms ~8 s). */
-#define SD_BLOCKS 24
+ * drains.  The previous 1 MiB pool filled repeatedly (feed_ms ~8 s).
+ * 12 x 256 KiB keeps the same 3 MiB footprint with half the SD requests. */
+#define SD_BLOCKS 12
 struct sd_block {
     /* Align payload to cache line so the SD IDMA path can read/write the
-     * storage block directly instead of copying every 64 KiB chunk through
-     * host->align_dma_buf (hal_sdhost bounce buffer). */
+     * storage block directly instead of copying through host->align_dma_buf
+     * (hal_sdhost bounce buffer). */
     uint8_t data[STORAGE_BUFFER_SIZE] __attribute__((aligned(64)));
     storage_writer *owner;
     size_t len;
