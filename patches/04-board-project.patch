@@ -1,7 +1,16 @@
 diff --git a/projects/d1s-wireless-disk/configs/defconfig b/projects/d1s-wireless-disk/configs/defconfig
-index 4a776bfa54bd1186a317495b82cae043bfb0829e..875e0efb1df3d922687257527abf454005af5a7b 100755
+index 4a776bfa54bd1186a317495b82cae043bfb0829e..a3b4503e3a4a7af43e8fa942fa234c98f0d0fc7a 100755
 --- a/projects/d1s-wireless-disk/configs/defconfig
 +++ b/projects/d1s-wireless-disk/configs/defconfig
+@@ -333,7 +333,7 @@ CONFIG_DETECT_CARD=y
+ CONFIG_SDC_DMA_USED=y
+ CONFIG_SDIO_IRQ_SUPPORT=y
+ CONFIG_SD_TEST=y
+-CONFIG_SDC_DMA_BUF_SIZE=64
++CONFIG_SDC_DMA_BUF_SIZE=128
+ CONFIG_DRIVERS_SDC_CDPIN_PRESENT_VAL=0
+ CONFIG_DRIVERS_SDMMC_FS=y
+ 
 @@ -449,12 +449,6 @@ CONFIG_USB_MANAGER=y
  CONFIG_DRIVERS_G2D=y
  # CONFIG_HAL_TEST_G2D is not set

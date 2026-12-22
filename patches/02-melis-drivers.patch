@@ -1,7 +1,25 @@
 diff --git a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
-index d807d478c98173261c3c9b0b9bb21e46cc9f51aa..c9bb9f78dd4086279f66d65b6cf30d0771ff778a 100755
+index d807d478c98173261c3c9b0b9bb21e46cc9f51aa..b84663bdcf3271b10cb1911c425e883fbd2a0a3b 100755
 --- a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
 +++ b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
+@@ -209,7 +209,7 @@ static rt_size_t sunxi_sdmmc_read(rt_device_t dev, rt_off_t pos, void *buffer, r
+      */
+     while (size >= geometry.bytes_per_sector)
+     {
+-        if (size < SDXC_MAX_TRANS_LEN)
++        if (size <= SDXC_MAX_TRANS_LEN)
+         {
+             ret = mmc_block_read(card, data, pos / 512, size / geometry.bytes_per_sector);
+             if (ret)
+@@ -374,7 +374,7 @@ static rt_size_t sunxi_sdmmc_write(rt_device_t dev, rt_off_t pos, const void *bu
+      */
+     while (size >= geometry.bytes_per_sector)
+     {
+-        if (size < SDXC_MAX_TRANS_LEN)
++        if (size <= SDXC_MAX_TRANS_LEN)
+         {
+             ret = mmc_block_write(card, data, pos / 512, size / geometry.bytes_per_sector);
+             if (ret)
 @@ -1033,11 +1033,13 @@ void melis_part_init_bootcard(int card_id)
  
          if (i == pMBR->PartCount - 1)/*caculate the last partition udisk's size(unit is sector)*/

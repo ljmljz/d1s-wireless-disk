@@ -218,6 +218,7 @@
 - [x] 实验 189（CRC `4eda8d2e`，`live189.log`）：lwIP TCP 接收窗口 1 MiB→2 MiB（`TCP_RCV_SCALE=4→5`），`tcpwnd avg=1.76 MB min=940 KB`，`feed_ms` 5.28→1.90 s；22.58 s / 主文件 3.89 MB/s（perf 4.32，开窗 6.94 MB/s）。
 - [x] 实验 190（CRC `b5b119a0`，`live190.log`）：A-MSDU 子帧零拷贝解析 + `awdl_tcp_join_offer_parts`，`bridge_us` 1428→1162 ms、main 4.30→3.94 s、RX 2.98 s；完整上传 21.98 s / 主文件 3.99 MB/s（perf 4.49，开窗 71%/6.27 MB/s），`rx_retry=2.2%`，80MHz MCS9/4，`commit=1 rc=0`。
 - [x] 实验 191（CRC `e1eb86b6`，`live191.log`）：lwIP `PBUF_POOL_BUFSIZE=8192`（低于 16 KiB slab 大块阈值）；完整上传 **21.43 s / 主文件 4.10 MB/s**（perf `total_MBps=4.54`，开窗 60%/7.49 MB/s），`commit=1 rc=0`；`tcpwnd avg=1.80 MB min=910 KB`、`feed_ms=1210`；main 4.00 s、RX 3.18 s、TLS 4.79 s、drop_sd 3.26 s。
+- [x] 实验 195/196：TLS 零拷贝读 + 固定槽 RX 环使完整上传达 **19.86 s / 4.42 MB/s**（`live195.log`）；异步 SD 数据块 64 B 对齐 + 128 KiB 传输使 `fwrite_us` 14.14→10.35 s、drop_sd CPU 3.31→1.90 s、`feed_ms` 2250→1080（`live196.log`，端到端受链路波动 19.92 s / 4.41 MB/s）；SDK 补丁更新至 `7f6b6f57`。下一步优先做 USB TX ACK 异步/批量与持续带宽隔离基准，再验证 8852CU CAM/ACK 重传和剩余 SD 卡上限。
 - [x] 实验 192（`TCP_WND_UPDATE_THRESHOLD=TCP_MSS*16`，CRC `30e498a0`）：在 `/Upload` TLS 握手阶段再次触发同一 slab `z_freechunk` 堆损坏（`mbedtls_mpi_grow -> rt_calloc -> __internal_malloc`），上传失败，已回退到实验 191 配置。
 - [x] 实验 193（custom pbuf 零拷贝，CRC `dd7ba30a`，`live193.log`）：22.67 s / 3.87 MB/s，main/RX/TLS CPU 无下降，已回退。
 - [x] 实验 194（mbedTLS in_buf +3 对齐，CRC `98e0deb4`，`live194.log`）：CE AES-CTR 免源拷贝，`ce_ms` 1.62→1.02 s、TLS CPU 4.53→3.78 s；链路偏慢时 24.58 s / 3.57 MB/s，保留。

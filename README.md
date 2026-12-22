@@ -32,9 +32,12 @@
 > 实验 195 再增加 `mbedtls_ssl_read_ptr()` 零拷贝记录读取和 128×16 KiB 固定槽 RX 环，
 > 完整上传 **19.86 s / 主文件 4.42 MB/s**（perf `total_MBps=4.95`，开窗 58% /
 > 8.47 MB/s，`out/perf/live195.log`，CRC `31373d83`），TLS 4.03 s、main 3.24 s、
-> RX 2.54 s。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
+> RX 2.54 s。实验 196 将异步 SD 数据块按 64 B 对齐并把 SD 传输上限 64→128 KiB，
+> 实测 SD 写墙钟 14.14→10.35 s（约 8.5 MB/s）、drop_sd CPU 3.31→1.90 s、
+> `feed_ms` 2250→1080；端到端仍受 AWDL 链路波动主导（19.92 s / 4.41 MB/s）。
+> MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
 > 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
-> `patches/` 下按类型拆分的补丁（实验 195 及之前全部 SDK 修改），并把本仓库源码复制进
+> `patches/` 下按类型拆分的补丁（实验 196 及之前全部 SDK 修改），并把本仓库源码复制进
 > `projects/d1s-wireless-disk` 后编译。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
@@ -97,7 +100,7 @@ d1s-wireless-disk/
 │   ├── rtl8822cu/              # RTL8822CU USB vendor driver（可选）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── configs/                    # defconfig / 驱动配置
-├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp191）
+├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp196）
 ├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
 ├── tests/                      # 宿主机协议冒烟测试
 ├── third_party/                # owl/opendrop/esp32drop/nekodrop（下载，不入库）
@@ -115,7 +118,7 @@ d1s-wireless-disk/
 # 1) 拉取干净的 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 应用实验 195（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
+# 2) 应用实验 196（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
 #    补丁会创建 projects/d1s-wireless-disk，修改内核/lwIP/mbedTLS/CE/USB/SD，
 #    并从 d1s-nezha 补入主题/数据等基线文件（补丁不含构建产物与主题/数据）。
 #    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
@@ -139,7 +142,7 @@ make -C tests && ./tests/test_airdrop
 
 SDK 修改按类型拆分为 `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、
 `03-lwip-mbedtls.patch`（含 exp195 CE 对齐/TLS 零拷贝读）和板级 `04-board-project.patch`
-（共约 104 KB，校验值见 `patches/SHA256SUMS`）；AirDrop/驱动/devourer 新源码由脚本直接从
+（含 exp196 SD 128 KiB 传输与边界修正，共约 105 KB，校验值见 `patches/SHA256SUMS`）；AirDrop/驱动/devourer 新源码由脚本直接从
 本仓库复制入 SDK 工程，不再维护 29 MB 单补丁。
 如需旧的 RTL8822CU vendor 驱动、参考实现或 8822CU BT 固件，再按需运行
 `./scripts/fetch-driver.sh`、`./scripts/fetch-airdrop-refs.sh`、`./scripts/fetch-bt-firmware.sh`。

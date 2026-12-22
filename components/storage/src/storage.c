@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef AIRDROP_ASYNC_SD
@@ -27,14 +28,18 @@ extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
  * drains.  The previous 1 MiB pool filled repeatedly (feed_ms ~8 s). */
 #define SD_BLOCKS 24
 struct sd_block {
+    /* Align payload to cache line so the SD IDMA path can read/write the
+     * storage block directly instead of copying every 64 KiB chunk through
+     * host->align_dma_buf (hal_sdhost bounce buffer). */
+    uint8_t data[STORAGE_BUFFER_SIZE] __attribute__((aligned(64)));
     storage_writer *owner;
     size_t len;
-    uint8_t data[STORAGE_BUFFER_SIZE];
-};
+} __attribute__((aligned(64)));
 static rt_mailbox_t pending;
 static rt_sem_t completed;
 static unsigned sd_idle, staging_id;
 static struct sd_block *pool;
+static void *pool_alloc;
 static void sd_worker(void *arg);
 #endif
 
@@ -119,7 +124,10 @@ int storage_init(const struct storage_config *cfg)
     make_dirs(g_storage.mount);
 #ifdef AIRDROP_ASYNC_SD
     if (!pool) {
-        pool = malloc(SD_BLOCKS * sizeof(*pool));
+        pool_alloc = malloc(SD_BLOCKS * sizeof(*pool) + 63u);
+        if (pool_alloc)
+            pool = (struct sd_block *)(((uintptr_t)pool_alloc + 63u) &
+                                       ~(uintptr_t)63u);
         completed = rt_sem_create("sddone", 0, RT_IPC_FLAG_FIFO);
         pending = rt_mb_create("sdwrite", SD_BLOCKS, RT_IPC_FLAG_FIFO);
         rt_thread_t task = pool && completed && pending ?
@@ -128,7 +136,8 @@ int storage_init(const struct storage_config *cfg)
             if (task) rt_thread_delete(task);
             if (completed) rt_sem_delete(completed);
             if (pending) rt_mb_delete(pending);
-            free(pool);
+            free(pool_alloc);
+            pool_alloc = NULL;
             pool = NULL;
             printf("[storage] using synchronous writes\n");
         }
