@@ -1964,6 +1964,7 @@ int main(int argc, char **argv)
     unsigned long long upload_live_next_ms = 0;
     unsigned long long upload_watch_next_ms = 0;
     bool upload_retuned = false;
+    unsigned upload_retry_bad_samples = 0;
     bool live_prev_valid = false;
     struct awdl_bridge_rx_stats live_prev_brx;
     struct rtl8822cu_dev_rx_timing live_prev_rt;
@@ -2116,6 +2117,7 @@ int main(int argc, char **argv)
             upload_live_next_ms = now + 5000;
             upload_watch_next_ms = now + 1000;
             upload_retuned = false;
+            upload_retry_bad_samples = 0;
             live_prev_valid = true;
             live_prev_rx_frames = g_rx_data_frames;
             live_prev_rx_bytes = g_rx_data_bytes;
@@ -2146,15 +2148,25 @@ int main(int argc, char **argv)
                 uint64_t dr = wb.rx_retry - watch_prev_retry;
                 watch_prev_calls = wb.rx_calls;
                 watch_prev_retry = wb.rx_retry;
-                if (now - upload_started_ms >= 3000 && dc >= 8 &&
-                    dr * 100 >= dc * 60) {
+                /* A brief 8-frame retry burst at a slot edge used to trigger a
+                 * full retune mid-upload and abort a healthy transfer.  Only
+                 * treat it as a real PHY/retry storm after two consecutive
+                 * one-second samples with a meaningful frame count (>=64) and
+                 * >=80% retries. */
+                if (dc >= 64 && dr * 100 >= dc * 80)
+                    upload_retry_bad_samples++;
+                else
+                    upload_retry_bad_samples = 0;
+                if (now - upload_started_ms >= 5000 && !upload_retuned &&
+                    upload_retry_bad_samples >= 2) {
                     int rrc = rtl8822cu_dev_set_channel(
                         radio, current_channel, current_width);
                     upload_retuned = true;
                     fprintf(stderr,
                             "[recover] upload retry storm calls+%llu/retry+%llu "
-                            "-> retune ch%u/%uMHz rc=%d\n",
+                            "bad_samples=%u -> retune ch%u/%uMHz rc=%d\n",
                             (unsigned long long)dc, (unsigned long long)dr,
+                            upload_retry_bad_samples,
                             (unsigned)current_channel,
                             (unsigned)current_width, rrc);
                     last_open = false;

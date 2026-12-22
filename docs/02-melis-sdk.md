@@ -38,7 +38,7 @@ sdk/d1s-melis/
 
 ## 标准流程
 
-### 方式 A：直接应用本项目补丁（推荐，含实验 200）
+### 方式 A：直接应用本项目补丁（推荐，含实验 202）
 
 ```bash
 # 1. 获取干净 SDK
@@ -64,8 +64,8 @@ pack -a sdcard
   新源码不塞进补丁，由脚本从本仓库顶层目录复制到 `projects/d1s-wireless-disk/src/`
   （并复制 8822CU 固件；8852CU BT 固件已在源码中）。
 - 已在干净的 `b289fdae` worktree 上验证 `apply-sdk-patch.sh` 应用成功，696 个 SDK 变更路径
-  内容与 SDK 提交 `2fa0ad85` 一致（exp196/198 的 SD、exp199 的 lwIP 修改在补丁内，exp197/200 的
-  驱动与 AirDrop 应用源码由脚本从顶层仓库复制）；主工作树已完成实验 196–200 构建、
+  内容与 SDK 提交 `729cbc6f` 一致（exp196/198 的 SD、exp199 的 lwIP 修改在补丁内，exp197/200 的
+  驱动与 AirDrop 应用源码由脚本从顶层仓库复制）；主工作树已完成实验 196–202 构建、
   `pack -a sdcard` 与完整上传。
 - **应用补丁后不要运行 `new-board.sh`**，否则会用未修改的 `d1s-nezha` 覆盖工程。
 - 补丁不含 `airdrop_key.pem` 私钥；运行时将证书/私钥放到 SD 卡 `/mnt/airdrop/`。
