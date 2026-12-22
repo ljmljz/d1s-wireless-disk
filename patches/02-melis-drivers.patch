@@ -1,0 +1,470 @@
+diff --git a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
+index d807d478c98173261c3c9b0b9bb21e46cc9f51aa..c9bb9f78dd4086279f66d65b6cf30d0771ff778a 100755
+--- a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
++++ b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
+@@ -1033,11 +1033,13 @@ void melis_part_init_bootcard(int card_id)
+ 
+         if (i == pMBR->PartCount - 1)/*caculate the last partition udisk's size(unit is sector)*/
+         {
++            /* Cap the data partition to 512 MiB so the legacy FAT16 formatter
++             * (<= 1M sectors) can create a volume large enough for tests. */
+             pDevSys[card_id][i]->info.partsize = capacity - pDevSys[card_id][i]->offset;
+-			if (pDevSys[card_id][i]->info.partsize >= (20*1024*1024)/512)
+-			{
+-				pDevSys[card_id][i]->info.partsize = (20*1024*1024)/512;
+-			}
++            if (pDevSys[card_id][i]->info.partsize >= (512*1024*1024)/512)
++            {
++                pDevSys[card_id][i]->info.partsize = (512*1024*1024)/512;
++            }
+         }
+         /*step 06: only register the ROOTFS, because bootcard's UDISK partition is register in melis_part_init function*/
+         if((i == pMBR->PartCount - 2) || (i == pMBR->PartCount - 1))
+diff --git a/ekernel/drivers/hal/source/ce/ce_common.c b/ekernel/drivers/hal/source/ce/ce_common.c
+index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc38671812888c67 100755
+--- a/ekernel/drivers/hal/source/ce/ce_common.c
++++ b/ekernel/drivers/hal/source/ce/ce_common.c
+@@ -285,9 +285,9 @@ static uint32_t ce_aes_sw_padding(crypto_aes_req_ctx_t *ctx)
+ 	return blk_num * AES_BLOCK_SIZE;
+ }
+ 
+-static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
++static int ce_aes_start_task(crypto_aes_req_ctx_t *req_ctx,
++			     ce_task_desc_t **out_task)
+ {
+-	int ret = 0;
+ 	ce_task_desc_t *task;
+ 	uint32_t src_len = 0;
+ 	uint32_t src_word_len = 0;
+@@ -353,6 +353,16 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ 	hal_ce_irq_enable(task->chan_id);
+ 	hal_ce_ctrl_start();
+ 
++	*out_task = task;
++	return 0;
++}
++
++static int ce_aes_finish_task(ce_task_desc_t *task,
++			      crypto_aes_req_ctx_t *req_ctx)
++{
++	int ret = 0;
++	uint32_t total_len = CE_ROUND_UP(req_ctx->src_length, AES_BLOCK_SIZE);
++
+ #ifdef CE_NO_IRQ
+ 	hal_ce_wait_finish(task->chan_id);
+ 	hal_ce_pending_clear(task->chan_id);
+@@ -369,7 +379,7 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ #endif
+ #endif
+ 
+-	hal_dcache_invalidate((unsigned long)req_ctx->dst_buffer, src_len + req_ctx->padding_len);
++	hal_dcache_invalidate((unsigned long)req_ctx->dst_buffer, total_len);
+ 
+ 	hal_ce_irq_disable(task->chan_id);
+ 
+@@ -385,6 +395,17 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ 	return HAL_AES_STATUS_OK;
+ }
+ 
++static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
++{
++	ce_task_desc_t *task = NULL;
++	int ret;
++
++	ret = ce_aes_start_task(req_ctx, &task);
++	if (ret < 0)
++		return ret;
++	return ce_aes_finish_task(task, req_ctx);
++}
++
+ static int ce_aes_check_ctx_vaild(crypto_aes_req_ctx_t *req_ctx)
+ {
+ 	if (req_ctx == NULL) {
+@@ -470,6 +491,37 @@ int do_aes_crypto(crypto_aes_req_ctx_t *req_ctx)
+ 	return ret;
+ }
+ 
++int do_aes_crypto_start(crypto_aes_req_ctx_t *req_ctx, void **handle)
++{
++	ce_task_desc_t *task = NULL;
++	int ret;
++
++	if (handle == NULL) {
++		return HAL_AES_INPUT_ERROR;
++	}
++	*handle = NULL;
++	ret = ce_aes_check_ctx_vaild(req_ctx);
++	if (ret) {
++		CE_ERR("ce_aes_check_ctx_vaild fail\n");
++		return ret;
++	}
++	ret = ce_aes_start_task(req_ctx, &task);
++	if (ret < 0) {
++		CE_ERR("aes crypto fail\n");
++		return ret;
++	}
++	*handle = task;
++	return 0;
++}
++
++int do_aes_crypto_finish(void *handle, crypto_aes_req_ctx_t *req_ctx)
++{
++	if (handle == NULL || req_ctx == NULL) {
++		return HAL_AES_INPUT_ERROR;
++	}
++	return ce_aes_finish_task((ce_task_desc_t *)handle, req_ctx);
++}
++
+ static uint32_t ce_hash_endian4(uint32_t data)
+ {
+ 	uint32_t d1, d2, d3, d4;
+diff --git a/ekernel/drivers/hal/source/sdmmc/core.c b/ekernel/drivers/hal/source/sdmmc/core.c
+index ac2796c3f725be42d4bf79ca43bd5d1bebef38c0..3991c1c00171ca7c2ae4ef7e53df5a6fdb4e753b 100755
+--- a/ekernel/drivers/hal/source/sdmmc/core.c
++++ b/ekernel/drivers/hal/source/sdmmc/core.c
+@@ -471,21 +471,28 @@ int32_t __sdmmc_block_rw(struct mmc_card *card, uint32_t blk_num, uint32_t blk_c
+ 		return -1;
+ 	}
+ 	if (write) {
+-		uint32_t timeout = 0x3ff;
+-		do {
+-			if (HAL_SDC_Is_Busy(card->host) && timeout) {
+-				timeout--;
+-				continue;
+-			} else if (HAL_SDC_Is_Busy(card->host)) {
+-				goto mdelay;
++		extern void udelay(unsigned int us);
++		uint32_t wait_us = 0;
++		for (;;) {
++			/* mmc_mdelay(1) quantizes to rt_thread_delay(0) on 100 Hz Melis
++			 * and waits for the next tick (~10 ms), so poll the card-busy
++			 * line in microseconds instead of sleeping per write. */
++			while (HAL_SDC_Is_Busy(card->host)) {
++				udelay(20);
++				wait_us += 20;
++				if (wait_us >= 2000000u)
++					return -1;
+ 			}
+-			if (mmc_send_status(card, &status)) {
++			if (mmc_send_status(card, &status))
++				return -1;
++			if ((status & R1_READY_FOR_DATA) &&
++			    R1_CURRENT_STATE(status) == R1_STATE_TRAN)
+ 				break;
+-			}
+-mdelay:
+-			timeout = 0x3ff;
+-			mmc_mdelay(1);
+-		} while (!(status & 0x100));
++			udelay(1000);
++			wait_us += 1000;
++			if (wait_us >= 2000000u)
++				return -1;
++		}
+ 	}
+ 	return 0;
+ }
+diff --git a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c b/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
+index 3b29e79ce44e76d190b6adfb36b924774fff4031..839cd110bb13d19a4058052470a2d8bbe6d68e5d 100644
+--- a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
++++ b/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
+@@ -1017,11 +1017,6 @@ int hcd_ops_unlink_urb(struct urb *urb, int status)
+ 	 * or device descriptor fetch.
+ 	 */
+ 	if (!hcd->saw_irq && hcd->self.root_hub != urb->dev) {
+-		hal_log_err("WRN: Unlink after no-IRQ?  "
+-			    "Controller is probably using the wrong IRQ."
+-			    "");
+-		hal_log_err("WRN: saw_irq = %d, root_hub = %x, dev = %x",
+-			    hcd->saw_irq, hcd->self.root_hub, urb->dev);
+ 		hcd->saw_irq = 1;
+ 	}
+ 
+@@ -1030,7 +1025,7 @@ int hcd_ops_unlink_urb(struct urb *urb, int status)
+ 	retval = unlink1(hcd, urb);
+ 
+ 	if (retval == 0) {
+-		hal_log_err("wrn: urb is dispose, but hcd_ops_unlink_urb happen");
++		/* URB already dequeued; benign unlink race (e.g. timeout path). */
+ 		retval = -EINPROGRESS;
+ 	}
+ 
+diff --git a/ekernel/drivers/hal/source/usb/core/usb_msg_base.c b/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
+index 8009754906bc3fc109894f7c0fbd2dcb0e96e421..b0b172bdac235786be9100303c609b4c8572c44f 100644
+--- a/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
++++ b/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
+@@ -62,23 +62,17 @@ static void _urb_timeout_process(void *data)
+ */
+ static int usb_start_wait_urb(struct urb *urb, int timeout_ms, int *actual_length)
+ {
+-	uint8_t err = 0;
+-	uint32_t ret = 0;
+-	int32_t status = 0;
+-	// USB_OS_KERNEL_EVENT         *wait_urb_complete_semi = NULL;
+-	// USB_OS_KERNEL_SOFT_TIMER    *wait_urb_timer = NULL;
+ 	hal_sem_t wait_urb_complete_semi;
+-	osal_timer_t wait_urb_timer = NULL;
++	int ret = 0;
++	int32_t status = 0;
++	int ticks = 0;
+ 
+-	/* check input */
+ 	if (urb == NULL) {
+ 		hal_log_err("ERR: usb_start_wait_urb: input error\n");
+ 		return -1;
+ 	}
+ 
+-	/* initialize urb */
+ 	wait_urb_complete_semi = hal_sem_create(0);
+-
+ 	if (wait_urb_complete_semi == NULL) {
+ 		hal_log_err("ERR: create complete semi false\n");
+ 		return -1;
+@@ -87,105 +81,40 @@ static int usb_start_wait_urb(struct urb *urb, int timeout_ms, int *actual_lengt
+ 	urb->context = (void *)wait_urb_complete_semi;
+ 	urb->transfer_flags |= URB_ASYNC_UNLINK;
+ 	urb->actual_length = 0;
+-	/* submit urb */
+ 	status = usb_submit_urb(urb, 0);
+-
+ 	if (status == 0) {
+-		if (timeout_ms > 0)
+-		{
+-			// wait_urb_timer = USB_esKRNL_TmrCreate(timeout_ms,
+-			//                                       USB_TIMER_PERIOD_ONE,
+-			//                                       (USB_TIMER_CALLBACK)_urb_timeout_process,
+-			//                                       urb);
+-			wait_urb_timer = osal_timer_create("wait_urb_timer",
+-						           (timeout_func)_urb_timeout_process,
+-						           (void *)urb,
+-						           MS_TO_OSTICK(timeout_ms),
+-						           OSAL_TIMER_FLAG_ONE_SHOT);
+-			if (wait_urb_timer == NULL) {
+-				__err("PANIC : create timer for urb false\n");
+-				return -1;
+-			}
+-
+-			urb->wait_urb_timer = wait_urb_timer;
+-			// ret = USB_esKRNL_TmrStart(wait_urb_timer);
+-			ret = osal_timer_start(wait_urb_timer);
+-
+-			if (ret) {
+-				// USB_esKRNL_TmrDel(wait_urb_timer);
+-				osal_timer_delete(wait_urb_timer);
+-				__err("PANIC : usb_start_wait_urb,start timer fail\n");
+-#ifndef RTOS_USB_DEBUG
+-				/* R528 set configTIMER_QUEUE_LENGTH 10 can success*/
+-				return -1;
+-#endif
++		if (timeout_ms > 0) {
++			ticks = timeout_ms / (1000 / CONFIG_HZ);
++			if (ticks < 1)
++				ticks = 1;
++			ret = hal_sem_timedwait(wait_urb_complete_semi, ticks);
++			if (ret != 0) {
++				/* Timeout: cancel the URB and wait for the HCD giveback so
++				 * the URB/semaphore are never freed while still owned by
++				 * the host controller. */
++				usb_unlink_urb(urb);
++				if (hal_sem_timedwait(wait_urb_complete_semi, 50) != 0) {
++					hal_log_err("ERR: usb_start_wait_urb cancel timeout ep%d%s len=%d/%d\n",
++						usb_pipeendpoint(urb->pipe),
++						usb_pipein(urb->pipe) ? "in" : "out",
++						urb->actual_length,
++						urb->transfer_buffer_length);
++					/* Leak urb/sem rather than free memory still owned by HCD. */
++					return -ETIMEDOUT;
++				}
++				status = urb->actual_length > 0 ? 0 : -ETIMEDOUT;
++			} else {
++				status = urb->status;
+ 			}
+-		}
+-
+-		// USB_OS_COMPLETE_PEND(wait_urb_complete_semi, 0, &err);
+-		ret = hal_sem_timedwait(wait_urb_complete_semi, timeout_ms / (1000 / CONFIG_HZ));
+-		if (ret != 0) {
+-			hal_log_err("ERR: timed out on ep%d%s-%s len=%d/%d status:%d, flag:%d, setup:%x, transfer:%x\n",
+-						usb_pipeendpoint(urb->pipe), usb_pipein(urb->pipe) ? "in" : "out",
+-						usb_pipecontrol(urb->pipe) ? "ctrl" : "??",
+-						urb->actual_length, urb->transfer_buffer_length, urb->status,
+-						urb->transfer_flags, urb->setup_dma, urb);
+-			status = -ETIMEDOUT;
+ 		} else {
++			hal_sem_timedwait(wait_urb_complete_semi, 0x7fffffff);
+ 			status = urb->status;
+ 		}
+-
+-		/* note:  HCDs return ETIMEDOUT for other reasons too */
+-		if (status == -ECONNRESET) {
+-			hal_log_err("ERR: timed out on ep%d%s len=%d/%d\n",
+-				    usb_pipeendpoint(urb->pipe),
+-				    usb_pipein(urb->pipe) ? "in" : "out",
+-				    urb->actual_length,
+-				    urb->transfer_buffer_length);
+-
+-			if (urb->actual_length > 0) {
+-				status = 0;
+-			} else {
+-				status = -ETIMEDOUT;
+-			}
+-		}
+-
+-		// stop timer
+-		if (wait_urb_timer != 0)
+-		{
+-			// ret = USB_esKRNL_TmrStop(wait_urb_timer);
+-			ret = osal_timer_stop(wait_urb_timer);
+-
+-			if (ret != USB_OS_EPDK_TRUE) {
+-				usb_free_urb(urb);
+-				__err("PANIC : usb_start_wait_urb, timer stop error code = %x\n", ret);
+-				return -1;
+-			}
+-
+-			// ret = USB_esKRNL_TmrDel(wait_urb_timer);
+-			ret = osal_timer_delete(wait_urb_timer);
+-
+-			if (ret) {
+-				usb_free_urb(urb);
+-				__err("PANIC : usb_start_wait_urb, timer del error code = %x\n", ret);
+-				return -1;
+-			}
+-		}
+-
+-		urb->wait_urb_timer = NULL;
+ 	}
+ 
+-	if (actual_length) {
++	if (actual_length)
+ 		*actual_length = urb->actual_length;
+-	}
+-
+-	// free complete
+-	if (wait_urb_complete_semi) {
+-		// USB_OS_COMPLETE_DELETE(wait_urb_complete_semi, &err);
+-		hal_sem_delete(wait_urb_complete_semi);
+-	}
+-
+-	// free urb
++	hal_sem_delete(wait_urb_complete_semi);
+ 	usb_free_urb(urb);
+ 	return status;
+ }
+@@ -246,13 +175,26 @@ int _usb_internal_bulk_msg(struct usb_device *usb_dev,
+ 	}
+ 
+ 	//--<2>--填充一个urb
+-	usb_fill_bulk_urb(urb,
+-			  usb_dev,
+-			  pipe,
+-			  data,
+-			  len,
+-			  _urb_done_complete_callback,
+-			  NULL);
++	if (usb_pipeint(pipe)) {
++		struct usb_host_endpoint *ep = usb_pipe_endpoint(usb_dev, pipe);
++		int interval = (ep && ep->desc.bInterval) ? ep->desc.bInterval : 1;
++		usb_fill_int_urb(urb,
++				 usb_dev,
++				 pipe,
++				 data,
++				 len,
++				 _urb_done_complete_callback,
++				 NULL,
++				 interval);
++	} else {
++		usb_fill_bulk_urb(urb,
++				  usb_dev,
++				  pipe,
++				  data,
++				  len,
++				  _urb_done_complete_callback,
++				  NULL);
++	}
+ 	//--<3>--发送urb并等待其完成或timeout
+ 	return usb_start_wait_urb(urb, timeout, actual_length);
+ }
+diff --git a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c b/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
+index 6b2f24b82a6ca77caa3a507bdf72baa2aa5c1e9e..269bf710c0b3ca5d7182b7ea3d745cab656781c1 100644
+--- a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
++++ b/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
+@@ -417,9 +417,7 @@ void ehci_stop(struct usb_hcd *hcd)
+ 	end_free_itds(ehci);
+ 	hal_spin_unlock(&ehci->lock);
+ 
+-	hal_spin_lock(&ehci->wait_free_list_lock);
+-	qtd_list_free(ehci, NULL, &(ehci->wait_free_list));
+-	hal_spin_unlock(&ehci->wait_free_list_lock);
++	qtd_list_free_wait(ehci, NULL);
+ 
+ 	ehci_mem_cleanup(ehci);
+ 
+diff --git a/ekernel/drivers/hal/source/usb/host/ehci-q.c b/ekernel/drivers/hal/source/usb/host/ehci-q.c
+index 6c1b5e3f7fed37eb5ed22a4cf76728ccdbe9ad8b..12ecbf6ac414b50d5b3598a1f2747968d92f8506 100755
+--- a/ekernel/drivers/hal/source/usb/host/ehci-q.c
++++ b/ekernel/drivers/hal/source/usb/host/ehci-q.c
+@@ -594,6 +594,21 @@ static void qtd_list_free(struct ehci_hcd *ehci,
+ 	}
+ }
+ 
++/* usb_dma_free() may take the DMA heap mutex, so never call it while
++ * holding a spinlock (preemption disabled).  Detach the list under the
++ * lock, then free it afterwards. */
++static void qtd_list_free_wait(struct ehci_hcd *ehci, struct urb *urb)
++{
++	struct list_head free_list;
++	unsigned long flags;
++
++	INIT_LIST_HEAD(&free_list);
++	flags = hal_spin_lock_irqsave(&ehci->wait_free_list_lock);
++	list_splice_init(&ehci->wait_free_list, &free_list);
++	hal_spin_unlock_irqrestore(&ehci->wait_free_list_lock, flags);
++	qtd_list_free(ehci, urb, &free_list);
++}
++
+ /*
+  * create a list of filled qtds for this URB; won't link into qh.
+  */
+@@ -1168,9 +1183,7 @@ done:
+ 	if (qh == NULL)
+ 		qtd_list_free(ehci, urb, qtd_list);
+ 
+-	flags = hal_spin_lock_irqsave(&ehci->wait_free_list_lock);
+-	qtd_list_free(ehci, urb, &(ehci->wait_free_list));
+-	hal_spin_unlock_irqrestore(&ehci->wait_free_list_lock, flags);
++	qtd_list_free_wait(ehci, urb);
+ 
+ 	return rc;
+ }
+diff --git a/ekernel/drivers/hal/source/usb/host/ehci-sched.c b/ekernel/drivers/hal/source/usb/host/ehci-sched.c
+index e14327d11e892e82823bcee2335dae510e261a90..2e6dbf1ca4523af7cc2effb3789b366df9d11644 100644
+--- a/ekernel/drivers/hal/source/usb/host/ehci-sched.c
++++ b/ekernel/drivers/hal/source/usb/host/ehci-sched.c
+@@ -959,9 +959,7 @@ done_not_linked:
+ 	if (status)
+ 		qtd_list_free(ehci, urb, qtd_list);
+ 
+-	flags = hal_spin_lock_irqsave(&ehci->wait_free_list_lock);
+-	qtd_list_free(ehci, urb, &(ehci->wait_free_list));
+-	hal_spin_unlock_irqrestore(&ehci->wait_free_list_lock, flags);
++	qtd_list_free_wait(ehci, urb);
+ 
+ 	return status;
+ }
+diff --git a/ekernel/drivers/include/hal/sunxi_hal_ce.h b/ekernel/drivers/include/hal/sunxi_hal_ce.h
+index afb837e5ce9c2336246c3ccfaa7a0dbbc19b2dd8..94869c72bed6ba55ad43a7d938cb1c58ba29cd47 100755
+--- a/ekernel/drivers/include/hal/sunxi_hal_ce.h
++++ b/ekernel/drivers/include/hal/sunxi_hal_ce.h
+@@ -93,6 +93,11 @@ typedef struct {
+ } crypto_rsa_req_ctx_t;
+ 
+ int do_aes_crypto(crypto_aes_req_ctx_t *req_ctx);
++/* Split start/finish for AES requests so the caller can overlap CPU work
++ * (e.g. GHASH) with the hardware engine.  handle holds the CE task until
++ * do_aes_crypto_finish() completes it. */
++int do_aes_crypto_start(crypto_aes_req_ctx_t *req_ctx, void **handle);
++int do_aes_crypto_finish(void *handle, crypto_aes_req_ctx_t *req_ctx);
+ int sunxi_ce_init(void);
+ int sunxi_ce_uninit(void);
+ int do_hash_crypto(crypto_hash_req_ctx_t *req_ctx);

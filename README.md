@@ -26,8 +26,12 @@
 > 消除接收窗口耗尽（`tcpwnd avg≈1.7 MB`）；实验 190 启用 A-MSDU 子帧零拷贝 join，
 > main `bridge_us` 降到 1.16 s；实验 191 将 lwIP pbuf 池块改为 8 KiB（仍走 slab 路径），
 > 完整上传 **21.43 s / 主文件 4.10 MB/s**（perf 4.54，开窗 60% / 7.49 MB/s，
-> `out/perf/live191.log`，CRC `e1eb86b6`）。MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能
-> 声明 MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
+> `out/perf/live191.log`，CRC `e1eb86b6`）。实验 192 调整 `TCP_WND_UPDATE_THRESHOLD` 在
+> `/Upload` TLS 握手阶段再次触发同一 slab 堆 page fault，已回退。MCS 由 iPhone 发送端决定，
+> VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，无法强制单一 MCS9。
+> 新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
+> `patches/` 下按类型拆分的补丁（实验 191 及之前全部 SDK 修改），并把本仓库源码复制进
+> `projects/d1s-wireless-disk` 后编译。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
 ## 硬件与接法
@@ -89,7 +93,8 @@ d1s-wireless-disk/
 │   ├── rtl8822cu/              # RTL8822CU USB vendor driver（可选）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── configs/                    # defconfig / 驱动配置
-├── scripts/                    # 获取 SDK/驱动/资料、编译、打包、烧录
+├── patches/                    # 干净 SDK 可直接应用的源码补丁（exp191）
+├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
 ├── tests/                      # 宿主机协议冒烟测试
 ├── third_party/                # owl/opendrop/esp32drop/nekodrop（下载，不入库）
 ├── sdk/                        # Melis 4.0 SDK（脚本下载，不入库）
@@ -103,22 +108,23 @@ d1s-wireless-disk/
 # 0) 宿主机依赖（需要 sudo，仅首次）
 ./scripts/setup-host.sh
 
-# 1) 拉取 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
+# 1) 拉取干净的 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 拉取 RTL8822CU/8852CU vendor driver、参考实现与 BT 固件
-./scripts/fetch-driver.sh
-./scripts/fetch-airdrop-refs.sh
-./scripts/fetch-bt-firmware.sh
-./scripts/gen-airdrop-cert.sh        # optional self-signed TLS identity (out/airdrop_identity)
+# 2) 应用实验 191（含）之前的 SDK / RTL8852CU / AirDrop 全部源码补丁
+#    补丁会创建 projects/d1s-wireless-disk，修改内核/lwIP/mbedTLS/CE/USB/SD，
+#    并从 d1s-nezha 补入主题/数据等基线文件（补丁不含构建产物与主题/数据）。
+#    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
+./scripts/apply-sdk-patch.sh
 
-# 3) 生成独立板级工程（只改 projects/d1s-wireless-disk）
-./scripts/new-board.sh
+# 3) 可选：生成自签 TLS 身份；运行时把 cert/key 放到 SD 卡 /mnt/airdrop/
+./scripts/gen-airdrop-cert.sh
 
-# 4) 进入环境并编译
+# 4) 进入环境并编译（只需要编译时 1~2 步；其余 fetch 脚本仅用于参考代码/旧驱动）
 source env.sh
 make build
 make pack
+# SD 启动镜像可用：./scripts/pack.sh -a sdcard
 
 # 5) 宿主机协议冒烟测试（无需硬件）
 make -C tests && ./tests/test_airdrop
@@ -126,6 +132,15 @@ make -C tests && ./tests/test_airdrop
 # 6) 烧录（FEL；或 Windows 用 PhoenixSuit）
 ./scripts/flash.sh info
 ```
+
+SDK 修改按类型拆分为 `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、
+`03-lwip-mbedtls.patch` 和板级 `04-board-project.patch`（共约 100 KB，校验值见
+`patches/SHA256SUMS`）；AirDrop/驱动/devourer 新源码由脚本直接从本仓库复制入 SDK 工程，
+不再维护 29 MB 单补丁。
+如需旧的 RTL8822CU vendor 驱动、参考实现或 8822CU BT 固件，再按需运行
+`./scripts/fetch-driver.sh`、`./scripts/fetch-airdrop-refs.sh`、`./scripts/fetch-bt-firmware.sh`。
+当前补丁已包含 8852CU 内置 BT 固件源码（`rtl8852cu_bt_fw_data.c`）和 8822CU 固件文件。
+`airdrop_key.pem` 私钥不入库，运行时需自行放到 SD 卡 `/mnt/airdrop/` 或使用生成的自签身份。
 
 产物：`sdk/d1s-melis/out/d1s-wireless-disk/melis_d1s-wireless-disk_uart0_8Mnor.img`
 

@@ -1,0 +1,482 @@
+diff --git a/.gitignore b/.gitignore
+index abf550b99b0cfe349b900e5f79facaf4abc8c71c..b9106adda6ea20fcae0e7efc7937a5febdd71a0b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -112,3 +112,6 @@ scripts/kconfig/zconf.tab.c
+ ekernel/arch/boot/Image
+ ekernel/arch/boot/zImage
+ ekernel/arch/boot/zImage.bin
++
++# local AirDrop identity key
++projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_key.pem
+diff --git a/ekernel/arch/boot/fex/sys_config.bin b/ekernel/arch/boot/fex/sys_config.bin
+index 92ad3ab44b9360c8624908adc0b83faffbd1d23d..889b98f591ba6ddbbbd541a82934a55695a50bb8 100644
+GIT binary patch
+delta 7076
+zcmZXZ3tUuX`p4%z4$KS;mqAlO%o#eK*O|crDh2bxs9i8GU}|9HI9!x5KyF?zQ^s3@
+zRt~?m4ZEzg?f%1VQf(Wqm2}%MGqKvuwpwxB64y$)irxOdbD;gFfBW=(&htF)Iq!Mi
+zdEfVW&P)9nrT(N6d5ekvo^6Y4G-H?5jC;&#IM*!F@Pb*|(xOeKia<qi8s?Z2Ehf{&
+zY&sn=5z<;|H<?O{%Y$LxuyAffWE>r*W3VVfvu=nrnN}88E=Pw&cSVe(>rp%rAtMhs
+zOs3kE{dNn^3^JRW5=<ueETb^R9AVi@rE*m{LP@+Y64_?6conlErRC6oqwBv8<^2Ra
+z6scK`4|seR|8k3RIsu>4^X-7AH{0+ypNPODixg2PAuq<A<QV*kyapeUFCxM!m2-n}
+zsZ|r>FrUg#L$J=OS!Z9Qzx47INEdoIs1#=L5Z<y%>pptQ%ZrS$!6chS9L7kSwB9__
+zFlXpPW@GGw`TxnGsIY04KMpgQYRZdr564&^Zjpf(c+ZC6Cew<V!lM4zBlNLR&J9Ow
+zlx9guG+ekVDhaa&S;Si05+%j+*c>I5V~Kc@O-`}N(#o3t$67@)evFcl$w?;D<xBf*
+z5fS_yP5GD=EhAs2y=<Uue@ADN@KCfC;T&Ny73xvqShQVShtHyA^cvb~DvFDi7ni^>
+zdl)90BgNyGWS7?G==sI04@<VqEcWA0yNsNfOivJ@Ob(aD_!ZaTBi^x<_R8`V#<<`!
+zMzRKDW2AT(^U1BaJx1Ehm#{m3bxmRa95EY%or1SwWK=d?3yMot28$4g8HRFU5!DzO
+zD=j<d2ox7#ZDz7Qi$ns-V`X%*%1KyKT@zeh!5KQpWYW+cD}_Wi>4q&%3J=mrFAB(1
+zgvhaIB`-x6c^Uf1G`QlWNJkEtfhzKHG?Q1LgS-+w<TyASQjAASf)tqu@Hz_(<P@}#
+zSEHBq>mkTIxXBxlmmqO6J_aKlBM|S1!4nB1gdd%>E_Rslb%H9E7*8mJZ?I&T`dzDy
+zC#*v|Et}9yHo`VUiXBKN??nOm07B%$XeA#-7ukwF@+r73lHyOuA)iAPxev|c%jh6q
+zK@Zsp$51KWMi%)V0z;+p4;76=wdfByl7jzLmX#rFEHmXJ6(0=MP<fHr@{6at-}6ru
+zo?)8(*uXu-)q!$^gZjErx>c+hrYXl&JWTN~6$jYx#IGC1txSyIH2t@Vq~TiZC%<y}
+z%TeVVraM1Xv23^&ck(=EHMldFO{N|ddxvY-f05Oq_w28&)NiBXKPsXUwfNJ&zN@y<
+zxNVT>GZhQz{QN>E_mn}VFI4QN^UQ@#ZYziz8i5}Y)%Y(jbo%re_mzqnNm~5Z7dnmU
+z_>GF4bbfoGvs=IOI~AvrH2c{BXJu*KShyw|gV?8H!U!$?d%7Y`X4BI0K#{+Cbuq;7
+zVTwthVT2SGw2?75N)CodmLd^uauo8&(WoQ6Xd%<lNsdP^ISGj)rI-dEnS&rX2VrtP
+z+R2;HO$K1QSc;`cC(BVl)*wXIp_N>ZE^;&a$Zc?qk|K;8^0%lWA4D_xdvuVk=pmni
+z!>LcoEb=c1ko(X;zJNCJMI3cXRE{#k>{7Y0xLs1bjy&=p>c}H#aY^O<(Kz7J;yxbT
+zKOD8If|vViir`4rfAkZhk(8pvof>ei2vpblYgcpl={qwT%Tl!1ZwGuemBBQB4Z;=1
+z9Q$E3_NHh;L3fH2R@g3)A{Oc75EPI}2$4>-lA6&b)o7Dpw8=EuOh%O|#dI{2SEGZx
+z20i4paEzARTeHX<1jrd^8$CR}Z279<Ky82%-1v7rjZ)0SQF0c9CUN)@Gg38`ze=7a
+zMK0>dJhYH=(MjHbUUD81rT&}w$OQ<JHzG{tqn#{3H@Oh$W0GS1B^80fvXcJpZlXzw
+zn^8dCf)Kd~t)w4a<YM%Z0l3^!6p};XcRNH8s;C#EnJhsExdc7rQaC&k`&Bb0dQ?u3
+zfJcg2G<al_7K!IPDVCL*zMn+E;&mZcv*MV?$<58}mDr`3G0&@FhcsLD*<HAzW-MNs
+zmdJX-wAr{zm}<Dw@5mj_4aKsh--Pvi(BUy=Ji=S|yUjT0RRz%Nm7*Dmsj|sy#`IKG
+z`~d}HrFaY>@^Q41Pos-`27TnSa9t{uy&7g*s>Sc;ll2!cDj$Cl!?SQ%zOG>>od?fz
+zRvW2mkm-nqQ<rLS@1N%^*3&s>+s7IvT&BgHxWL)JX`Ry0NavXgoZNlz$FZ?Eaal4B
+zk2OdC-}@AUn-4RZ0(Y7|Kl8{~)R9BbLMEY;9Eo0X6cW?*x#}Zb2$CrXlb4{KRMAb2
+zhAl&%$?2p-0XYUC(v7Z+p?E37!A#jj-D~J^mphm(U6<?GQuq6*Uy3T~ml^s~)YH&G
+zJ>AfMrk(-E6?*0jTrm`Lu5d7W2B=?Y=)a>r4sF!O8~PX2Ga;_jv#8#F%9Rc=0eRG~
+zGW5HtPecp#N$4aeqnDh5#Bow&!$<lMB&Q-wPD4969o^*Bu#J~ZX=Yq8Ugbh87_TqH
+z5SfEkat6A{>(NKfgey~Dc{${4RFQMgoGFpZyI;*zx!QVYn+HdhzS<mFgE2E}2v=Ny
+z`i*EH^U;>Y8J))Yo#o^*5fh|X1~+*t^2jRGO^~S1;Iy5fa{hPHR)=14EfTMi;&%AR
+zbqJE{5hm-=PKMA;Zh&o~6dRFFZbAXM86k2DTFE=mHBsWsmDZ+7PSF6@B#G>CR^(FK
+zhAL`1sO_S5CpxGd8yAhQCXEz#!!cPRZG1GQO&-b3J3y_T8mIwnlcl%^N6FtnOp$PA
+zM&t4+Be}ijQLD_fqJD~#E3RdV6u(0!`3Llpk0CKziZ=MNrSfNqW!akJ1=+v6%8H8p
+zODluR{m>`-nF(g>%jW98%8V0~^%Kpo`&3j;;x9(Ic(NHcQ|3-FW0Ox+K9$(*)0EF7
+zj!=9hagL%-B4w(k{46nJswN^(HC2jeG?NZ=ki*bJj)Y^Hz6P>LHv*&w4bvE{&x~iM
+zshr<OX&VbMU9Se+<YmYs(@;mIqlL^sCz**}axxOH)@PZIoPi*ji!iwW?c~kqCJSM^
+zMv79TlNBf+YY`&Xpp~pg7r6y}<aW5Om7)nb<b9|jA3`(v2s+5!M!$QEexEb?-DmXs
+zveEAwM!$!Qe&03v{lMt=n9=ViM!%<xe!n#OJ!|y)lhLmkz8O-9a%0A|nutf3%1}3U
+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
+F_`fGX$&Ua4
+
+delta 7514
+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
+R$ogayK4bs?^nXvG?eB|7C_exI
+
+diff --git a/ekernel/arch/boot/fex/sys_config.fex b/ekernel/arch/boot/fex/sys_config.fex
+index 7185c7c3682bcdb1de8b0d9df418ac01547eb097..e89b3eef3f4f4aaf657633fdfca68a3f9f6a9601 100755
+--- a/ekernel/arch/boot/fex/sys_config.fex
++++ b/ekernel/arch/boot/fex/sys_config.fex
+@@ -329,23 +329,17 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdcard_global]
+-used_card_no    = 0x01
+-;used_card_no = 0x01, when use card0
+-;used_card_no = 0x02, when use card1
+-;used_card_no = 0x03, when use card0 & card1
+ internal_card = 0x00
+-;internal_card = 0x00, 无内置卡内置卡
+-;internal_card = 0x01, card0 做内置卡
+-;internal_card = 0x02, card1 做内置卡
++used_card_no = 0x01
+ ;如果该卡是内置卡，则检测脚未注释，也不会使用
+ [sdc0det_para]
+-detect_pin  = port:PF6<0><1><1><default>
++detect_pin = port:PF6<0><1><1><default>
+ [sdc1det_para]
+ msdet_para   = port:PG6<0><1><1><default>
+ 
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -362,14 +356,14 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vdmmc="vcc-sdcvd"
+ 
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1058,8 +1052,8 @@ usb_restric_capacity    = 5
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/ekernel/arch/common/common.c b/ekernel/arch/common/common.c
+index 50fa78cabc0f89267b5de592ade0ac8b5f567d93..486e1fd2a985f297fc671f9396ef1ebab719a13c 100644
+--- a/ekernel/arch/common/common.c
++++ b/ekernel/arch/common/common.c
+@@ -178,7 +178,7 @@ void panic_goto_cli(void)
+ 
+ const char *melis_banner_string(void)
+ {
+-    return ("V"MELIS_VERSION_STRING(3, 9, 0));
++    return ("V"MELIS_VERSION_STRING(4, 0, 0));
+ }
+ 
+ static const char melis_banner [] =
+diff --git a/ekernel/arch/riscv/sunxi/sun20iw1/init.c b/ekernel/arch/riscv/sunxi/sun20iw1/init.c
+index 0b98e0cfa7d6e452bfb6e459f95907fdc82ca62d..c324e9eec46ee8e421d03883a67ec43a86b02272 100755
+--- a/ekernel/arch/riscv/sunxi/sun20iw1/init.c
++++ b/ekernel/arch/riscv/sunxi/sun20iw1/init.c
+@@ -166,9 +166,9 @@ static void app_init(void)
+             break;
+         }
+         hal_msleep(1);
+-    } while((NULL == pdir) && (++cnt < 500));
++    } while((NULL == pdir) && (++cnt < 5000));
+ 
+-    if(cnt >= 500)
++    if(cnt >= 5000)
+     {
+         printf("d: partition open failed, please check board storage device!");
+         while(1);
+diff --git a/ekernel/components/aw/multi_console/cli_console.h b/ekernel/components/aw/multi_console/cli_console.h
+index 707460f19f5c5d6ddb76b0396c718f1fc7761eac..3250e7a216bfc2d5ac6ab0c71fe2b6a0cdda46ad 100755
+--- a/ekernel/components/aw/multi_console/cli_console.h
++++ b/ekernel/components/aw/multi_console/cli_console.h
+@@ -80,6 +80,8 @@ int cli_console_read(cli_console *console, void *buf, size_t nbytes);
+ 
+ //int cli_console_write(void * buf, size_t nbytes);
+ int cli_console_write(cli_console *console, const void *buf, size_t nbytes);
++void cli_console_set_silent(int silent);
++int cli_console_get_silent(void);
+ 
+ int cli_console_deinit(cli_console *console);
+ 
+diff --git a/ekernel/components/aw/multi_console/console.c b/ekernel/components/aw/multi_console/console.c
+index 752b955485aa559c20c769ee9c9a7efdb1818b24..c847b68fc18af60c22d82bd6d0787a5757a3fd49 100755
+--- a/ekernel/components/aw/multi_console/console.c
++++ b/ekernel/components/aw/multi_console/console.c
+@@ -15,6 +15,17 @@ static cli_console *global_console = NULL;
+ 
+ static int mul_console_init_flag = 0;
+ static cli_console_spinlock_t console_lock;
++static int cli_console_silent;
++
++void cli_console_set_silent(int silent)
++{
++    cli_console_silent = silent ? 1 : 0;
++}
++
++int cli_console_get_silent(void)
++{
++    return cli_console_silent;
++}
+ 
+ #ifdef CONFIG_MULTI_CONSOLE_DEBUG
+ /*
+@@ -475,6 +486,9 @@ int cli_console_write(cli_console *console, const void *buf, size_t nbytes)
+     cpu_cpsr_t flags_cpsr;
+     device_console *dev_console = NULL;
+ 
++    if (cli_console_silent)
++        return (int)nbytes;
++
+     if (cli_console_is_irq_context() != 0)
+     {
+         wbytes = uart_console_write(buf, nbytes, NULL);
+diff --git a/ekernel/components/thirdparty/dfs/filesystems/elmfat/dfs_elm.c b/ekernel/components/thirdparty/dfs/filesystems/elmfat/dfs_elm.c
+index 01fc3c203fa9e3c6171b834bc2593291bc052762..15404c02760bb0ea01eaa4bf0f9d878567567c0b 100644
+--- a/ekernel/components/thirdparty/dfs/filesystems/elmfat/dfs_elm.c
++++ b/ekernel/components/thirdparty/dfs/filesystems/elmfat/dfs_elm.c
+@@ -839,12 +839,19 @@ DSTATUS disk_status(BYTE drv)
+     return 0;
+ }
+ 
++uint64_t elm_disk_read_calls;
++uint64_t elm_disk_read_sectors;
++uint64_t elm_disk_write_calls;
++uint64_t elm_disk_write_sectors;
++
+ /* Read Sector(s) */
+ DRESULT disk_read(BYTE drv, BYTE *buff, DWORD sector, UINT count)
+ {
+     rt_size_t result;
+     rt_device_t device = disk[drv];
+ 
++    elm_disk_read_calls++;
++    elm_disk_read_sectors += count;
+     result = rt_device_read(device, sector * 512, buff, count * 512);
+     if (result == count * 512)
+     {
+@@ -860,6 +867,8 @@ DRESULT disk_write(BYTE drv, const BYTE *buff, DWORD sector, UINT count)
+     rt_size_t result;
+     rt_device_t device = disk[drv];
+ 
++    elm_disk_write_calls++;
++    elm_disk_write_sectors += count;
+     result = rt_device_write(device, sector * 512, buff, count * 512);
+     if (result == count * 512)
+     {
+diff --git a/ekernel/core/rt-thread/include/rtconfig.h b/ekernel/core/rt-thread/include/rtconfig.h
+index 953b2a5166576b371b014ab3e08ab9b9a10638e2..407baa511675e9e5b26e678f724927e2d7a5a9a0 100755
+--- a/ekernel/core/rt-thread/include/rtconfig.h
++++ b/ekernel/core/rt-thread/include/rtconfig.h
+@@ -273,8 +273,19 @@
+ /* SECTION: lwip, a lighwight TCP/IP protocol stack */
+ /* Using lighweight TCP/IP protocol stack */
+ #define RT_USING_LWIP
+-
+-#define RT_LWIP_DNS   //enable dns server
++#define RT_USING_LWIP_IPV6
++#define RT_LWIP_ETHTHREAD_PRIORITY 20
++#define RT_LWIP_ETHTHREAD_STACKSIZE 2048
++#define RT_LWIP_TCP_PCB_NUM 16
++#define RT_LWIP_UDP_PCB_NUM 16
++#define RT_LWIP_PBUF_NUM 1536
++#define RT_LWIP_TCP_SEG_NUM 512
++#define RT_MEMP_NUM_NETCONN 32
++#define RT_LWIP_TCP_SND_BUF (1460*32)
++#define RT_LWIP_TCP_WND (1460*1400)
++#define SO_REUSE 1
++
++//#define RT_LWIP_DNS   //enable dns server
+ #define RT_LWIP_RAW   //choice RAW sockets
+ #define RT_LWIP_ICMP
+ #define RT_LWIP_TCP
+diff --git a/ekernel/filesystem/fs/fatfs/fat_inode.c b/ekernel/filesystem/fs/fatfs/fat_inode.c
+index fe1b282a823d578d2b6ce9ee73893ae3a1486b6b..4ef41ac4da924e0e31f9897680e43fc6ea5212f4 100755
+--- a/ekernel/filesystem/fs/fatfs/fat_inode.c
++++ b/ekernel/filesystem/fs/fatfs/fat_inode.c
+@@ -1181,7 +1181,7 @@ __s32 fat_fill_super(struct super_block *sb, void *data, __s32 silent)
+     }
+     sb->s_fs_info = sbi;
+ 
+-    sb->s_flags |= MS_NODIRATIME | MS_SYNCHRONOUS;   //debug for MS_SYNCHRONOUS
++    sb->s_flags |= MS_NODIRATIME;
+     sb->s_magic = MSDOS_SUPER_MAGIC;
+     sb->s_op = &fat_sops;
+     //  sb->s_export_op = &fat_export_ops;
+diff --git a/ekernel/filesystem/fs/namei.c b/ekernel/filesystem/fs/namei.c
+index a2cd009a7eed565df39034b2b126495a69dc4984..5ad74c650cf57936c6f60bf988df5573760cc7d7 100755
+--- a/ekernel/filesystem/fs/namei.c
++++ b/ekernel/filesystem/fs/namei.c
+@@ -1424,6 +1424,7 @@ exit2:
+ exit1:
+     path_release(&oldnd);
+ exit:
++    fsync_dev(sb);
+     return error;
+ }
+ 
+diff --git a/ekernel/filesystem/part/part.c b/ekernel/filesystem/part/part.c
+index b24c2107413b7e7c735fe790d00812adbc55ac10..68714978caa3dea39201f965dbf1c4047a6ad416 100755
+--- a/ekernel/filesystem/part/part.c
++++ b/ekernel/filesystem/part/part.c
+@@ -366,11 +366,16 @@ out:
+ *       Number of elements written.
+ **********************************************************************************************************************
+ */
++uint64_t fsys_pwrite_calls;
++uint64_t fsys_pwrite_sectors;
++
+ uint32_t esFSYS_pwrite(const void *pData, uint32_t Sector, uint32_t N, __hdle hPart)
+ {
+     uint32_t        res;
+     __fsys_part_t   *pPart = (__fsys_part_t *)hPart;
+ 
++    fsys_pwrite_calls++;
++    fsys_pwrite_sectors += N;
+     fs_log_trace1("pwr:");
+ 
+     if (pPart == NULL)
+diff --git a/include/melis/ktimer.h b/include/melis/ktimer.h
+index 501c4f9f56bf9b15ec59944dc77f9304f1132fdb..2a6f6c423729751742a3a2fb3f4e011c1e45379f 100644
+--- a/include/melis/ktimer.h
++++ b/include/melis/ktimer.h
+@@ -52,8 +52,14 @@ struct clocksource
+     const char *name;
+ };
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
+ int64_t ktime_get(void);
+ int do_gettimeofday(struct timespec64 *ts);
++#ifdef __cplusplus
++}
++#endif
+ 
+ static inline uint64_t ktime_get_ns(void)
+ {
+diff --git a/scripts/Makefile.lib b/scripts/Makefile.lib
+index 359735baaec91574092312cad2b968c571539d0a..b39fa1bf84f3d9cb56cbb7a6f8b7831f4fc7e638 100755
+--- a/scripts/Makefile.lib
++++ b/scripts/Makefile.lib
+@@ -134,7 +134,7 @@ _a_flags       = $(KBUILD_CPPFLAGS) $(KBUILD_AFLAGS) $(KBUILD_SUBDIR_ASFLAGS) \
+                  $(asflags-y) $(AFLAGS_$(basetarget).o)
+ _cpp_flags     = $(KBUILD_CPPFLAGS) $(cppflags-y) $(CPPFLAGS_$(@F))
+ __cxx_flags    = $(ARCH_VFPUSED) $(cxxflags-y) $(KBUILD_SUBDIR_CXXFLAGS)
+-__cxx_flags   += -std=c++11 -fno-rtti
++__cxx_flags   += -std=gnu++17 -fexceptions -fno-rtti
+ #
+ # Enable gcov profiling flags for a file, directory or for all files depending
+ # on variables GCOV_PROFILE_obj.o, GCOV_PROFILE and CONFIG_GCOV_PROFILE_ALL

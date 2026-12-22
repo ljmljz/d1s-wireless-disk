@@ -1,0 +1,691 @@
+diff --git a/projects/d1s-wireless-disk/configs/defconfig b/projects/d1s-wireless-disk/configs/defconfig
+index 4a776bfa54bd1186a317495b82cae043bfb0829e..875e0efb1df3d922687257527abf454005af5a7b 100755
+--- a/projects/d1s-wireless-disk/configs/defconfig
++++ b/projects/d1s-wireless-disk/configs/defconfig
+@@ -449,12 +449,6 @@ CONFIG_USB_MANAGER=y
+ CONFIG_DRIVERS_G2D=y
+ # CONFIG_HAL_TEST_G2D is not set
+ 
+-#
+-# EFUSE Devices
+-#
+-CONFIG_DRIVERS_EFUSE=y
+-# CONFIG_HAL_TEST_EFUSE is not set
+-
+ #
+ # THERMAL Devices
+ #
+@@ -464,7 +458,8 @@ CONFIG_HAL_TEST_THERMAL=y
+ #
+ # CE Devices
+ #
+-# CONFIG_DRIVERS_CE is not set
++CONFIG_DRIVERS_CE=y
++# CONFIG_HAL_TEST_CE is not set
+ 
+ #
+ # EISE Devices
+@@ -532,11 +527,6 @@ CONFIG_DRIVERS_MBUS_DI_BW=y
+ #
+ # CONFIG_DRIVERS_MSGBOX is not set
+ 
+-#
+-# Nand Flash Devices
+-#
+-# CONFIG_DRIVERS_NAND_FLASH is not set
+-
+ #
+ # VIN Devices
+ #
+@@ -712,7 +702,54 @@ CONFIG_IOBOX_MOUNT=y
+ # CONFIG_SUBSYS_ARCHIVAL is not set
+ CONFIG_PTHREAD=y
+ # CONFIG_BENCHMARK is not set
+-# CONFIG_NETWORK is not set
++CONFIG_NETWORK=y
++
++#
++# Network
++#
++
++#
++# Network protocol
++#
++CONFIG_LWIP=y
++# CONFIG_SMTP is not set
++# CONFIG_MDNS is not set
++# CONFIG_MQTT is not set
++# CONFIG_ALTCP_TLS is not set
++# CONFIG_SNMP is not set
++# CONFIG_NETBIOSNS is not set
++# CONFIG_WEBSOCKET is not set
++CONFIG_MBEDTLS=y
++# CONFIG_USE_HWCRYPTO is not set
++# CONFIG_MBEDTLS_TEST is not set
++# CONFIG_CYASSL is not set
++# CONFIG_HTTP is not set
++
++#
++# Network tools
++#
++# CONFIG_PING is not set
++# CONFIG_WGET is not set
++# CONFIG_IPERF is not set
++# CONFIG_NETIO is not set
++# CONFIG_NTP is not set
++# CONFIG_TCPDUMP is not set
++# CONFIG_TELNET is not set
++# CONFIG_TFTP is not set
++
++#
++# libcurl
++#
++# CONFIG_LIBCURL is not set
++# CONFIG_LIBCURL_TEST is not set
++
++#
++# libcurl2rtt
++#
++# CONFIG_LIBCURL2RTT is not set
++# CONFIG_LIBCURL2RTT_TEST is not set
++# CONFIG_HTTPCLIENT is not set
++# CONFIG_WEBCLIENT is not set
+ # CONFIG_KERNEL_COMPRESS is not set
+ CONFIG_LIBC_MMAP=y
+ 
+@@ -782,6 +819,7 @@ CONFIG_SUBSYS_SAMPLES=y
+ # CONFIG_SAMPLE_CACHE_TEST is not set
+ # CONFIG_SAMPLE_EXCEPTION_TEST is not set
+ # CONFIG_STANDBY is not set
++# CONFIG_COMPONENTS_ADBD_SOCKETS is not set
+ # CONFIG_ADBD_AUTOLOAD is not set
+ CONFIG_DEBUG_BACKTRACE=y
+ 
+diff --git a/projects/d1s-wireless-disk/configs/sys_config.fex b/projects/d1s-wireless-disk/configs/sys_config.fex
+index 4497f17fcc4a2cc4170e6175c6be4c54f7823aab..fd30085e7150c3287837434b1afa429009b53e4f 100755
+--- a/projects/d1s-wireless-disk/configs/sys_config.fex
++++ b/projects/d1s-wireless-disk/configs/sys_config.fex
+@@ -329,23 +329,17 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdcard_global]
+-used_card_no    = 0x01
+-;used_card_no = 0x01, when use card0
+-;used_card_no = 0x02, when use card1
+-;used_card_no = 0x03, when use card0 & card1
+ internal_card = 0x00
+-;internal_card = 0x00, 无内置卡内置卡
+-;internal_card = 0x01, card0 做内置卡
+-;internal_card = 0x02, card1 做内置卡
++used_card_no = 0x01
+ ;如果该卡是内置卡，则检测脚未注释，也不会使用
+ [sdc0det_para]
+-detect_pin  = port:PF6<0><1><1><default>
++detect_pin = port:PF6<0><1><1><default>
+ [sdc1det_para]
+ msdet_para   = port:PG6<0><1><1><default>
+ 
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -362,14 +356,14 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vdmmc="vcc-sdcvd"
+ 
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1058,8 +1052,8 @@ usb_restric_capacity    = 5
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/projects/d1s-wireless-disk/configs/sys_config_card.fex b/projects/d1s-wireless-disk/configs/sys_config_card.fex
+index 8ad8a1de1cbf289bcd0569d1e5c8e1eadb9c0620..2c6edcde60e5da234d8ec01aeccd7fa39d11b9f0 100755
+--- a/projects/d1s-wireless-disk/configs/sys_config_card.fex
++++ b/projects/d1s-wireless-disk/configs/sys_config_card.fex
+@@ -329,23 +329,17 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdcard_global]
+-used_card_no    = 0x01
+-;used_card_no = 0x01, when use card0
+-;used_card_no = 0x02, when use card1
+-;used_card_no = 0x03, when use card0 & card1
+ internal_card = 0x00
+-;internal_card = 0x00, 无内置卡内置卡
+-;internal_card = 0x01, card0 做内置卡
+-;internal_card = 0x02, card1 做内置卡
++used_card_no = 0x01
+ ;如果该卡是内置卡，则检测脚未注释，也不会使用
+ [sdc0det_para]
+-detect_pin  = port:PF6<0><1><1><default>
++detect_pin = port:PF6<0><1><1><default>
+ [sdc1det_para]
+ msdet_para   = port:PG6<0><1><1><default>
+ 
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -362,14 +356,14 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vdmmc="vcc-sdcvd"
+ 
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1126,8 +1120,8 @@ usbh_irq_flag			= 0
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/projects/d1s-wireless-disk/configs/sys_config_card_product.fex b/projects/d1s-wireless-disk/configs/sys_config_card_product.fex
+index cba8fcbd4bc91d6209a8e40314d070292e959017..8868d460ac884a55b1895ed4649cfb541a953119 100755
+--- a/projects/d1s-wireless-disk/configs/sys_config_card_product.fex
++++ b/projects/d1s-wireless-disk/configs/sys_config_card_product.fex
+@@ -335,23 +335,17 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdcard_global]
+-used_card_no    = 0x01
+-;used_card_no = 0x01, when use card0
+-;used_card_no = 0x02, when use card1
+-;used_card_no = 0x03, when use card0 & card1
+ internal_card = 0x00
+-;internal_card = 0x00, 无内置卡内置卡
+-;internal_card = 0x01, card0 做内置卡
+-;internal_card = 0x02, card1 做内置卡
++used_card_no = 0x01
+ ;如果该卡是内置卡，则检测脚未注释，也不会使用
+ [sdc0det_para]
+-detect_pin  = port:PF6<0><1><1><default>
++detect_pin = port:PF6<0><1><1><default>
+ [sdc1det_para]
+ msdet_para   = port:PG6<0><1><1><default>
+ 
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -368,14 +362,14 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vdmmc="vcc-sdcvd"
+ 
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1131,8 +1125,8 @@ usbh_irq_flag			= 0
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/projects/d1s-wireless-disk/configs/sys_config_nand.fex b/projects/d1s-wireless-disk/configs/sys_config_nand.fex
+index b09282c81a3e60e03e07506d62e287489ced06a0..2fbeb2e6028cd5c6c54f7c93a439ef0b660799ab 100755
+--- a/projects/d1s-wireless-disk/configs/sys_config_nand.fex
++++ b/projects/d1s-wireless-disk/configs/sys_config_nand.fex
+@@ -328,8 +328,8 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -345,15 +345,18 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vqmmc="vcc-sdcvq33"
+ ;vdmmc="vcc-sdcvd"
+ 
++[sdc0det_para]
++detect_pin = port:PF6<0><1><1><default>
++
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1107,8 +1110,8 @@ usbh_irq_flag			= 0
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/projects/d1s-wireless-disk/configs/sys_config_nor.fex b/projects/d1s-wireless-disk/configs/sys_config_nor.fex
+index abe997bc47766b960ad6886303b65f3a402fd9d4..db30eca940f4e17797adf67fbdde6422c905918f 100755
+--- a/projects/d1s-wireless-disk/configs/sys_config_nor.fex
++++ b/projects/d1s-wireless-disk/configs/sys_config_nor.fex
+@@ -328,23 +328,17 @@ tkey_int            =
+ ;										|
+ ;--------------------------------------------------------------------------------
+ [sdcard_global]
+-used_card_no    = 0x01
+-;used_card_no = 0x01, when use card0
+-;used_card_no = 0x02, when use card1
+-;used_card_no = 0x03, when use card0 & card1
+ internal_card = 0x00
+-;internal_card = 0x00, 无内置卡内置卡
+-;internal_card = 0x01, card0 做内置卡
+-;internal_card = 0x02, card1 做内置卡
++used_card_no = 0x01
+ ;如果该卡是内置卡，则检测脚未注释，也不会使用
+ [sdc0det_para]
+-detect_pin  = port:PF6<0><1><1><default>
++detect_pin = port:PF6<0><1><1><default>
+ [sdc1det_para]
+ msdet_para   = port:PG6<0><1><1><default>
+ 
+ [sdc0]
+-;sdc0_used          = 1
+-;bus-width      = 4
++bus-width = 4
++sdc0_used = 1
+ sdc0_d1            = port:PF00<2><1><1><default>
+ sdc0_d0            = port:PF01<2><1><1><default>
+ sdc0_clk           = port:PF02<2><1><1><default>
+@@ -361,14 +355,14 @@ sdc0_d2            = port:PF05<2><1><1><default>
+ ;vdmmc="vcc-sdcvd"
+ 
+ [sdc1]
+-;sdc1_used          = 1
++;sdc1_used = 1
+ ;bus-width= 4
+-sdc1_clk           = port:PG00<2><1><1><default>
+-sdc1_cmd           = port:PG01<2><1><1><default>
+-sdc1_d0            = port:PG02<2><1><1><default>
+-sdc1_d1            = port:PG03<2><1><1><default>
+-sdc1_d2            = port:PG04<2><1><1><default>
+-sdc1_d3            = port:PG05<2><1><1><default>
++;sdc1_clk           = port:PG00<2><1><1><default>
++;sdc1_cmd           = port:PG01<2><1><1><default>
++;sdc1_d0            = port:PG02<2><1><1><default>
++;sdc1_d1            = port:PG03<2><1><1><default>
++;sdc1_d2            = port:PG04<2><1><1><default>
++;sdc1_d3            = port:PG05<2><1><1><default>
+ ;sunxi-power-save-mode =
+ ;sd-uhs-sdr50=
+ ;sd-uhs-ddr50=
+@@ -1122,8 +1116,8 @@ usbh_irq_flag			= 0
+ ;---       USB1控制标志
+ ;--------------------------------
+ [usbc1]
+-usb_used                = 1
+-usb_port_type           = 1
++usb_port_type = 1
++usb_used = 1
+ ;usb_detect_type        = 0
+ ;usb_id_gpio            =
+ ;usb_det_vbus_gpio      =
+diff --git a/projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_cert.pem b/projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_cert.pem
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa93afec34447842e6d0eb6fac98fd6ad23dee4a
+--- /dev/null
++++ b/projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_cert.pem
+@@ -0,0 +1,19 @@
++-----BEGIN CERTIFICATE-----
++MIIDKzCCAhOgAwIBAgIUUWQtrdmP/UXqUbdWb/kwSD7wAD4wDQYJKoZIhvcNAQEL
++BQAwGDEWMBQGA1UEAwwNYWlyZHJvcC5sb2NhbDAeFw0yNjEyMTQxNDQyMDVaFw0z
++NjEyMTExNDQyMDVaMBgxFjAUBgNVBAMMDWFpcmRyb3AubG9jYWwwggEiMA0GCSqG
++SIb3DQEBAQUAA4IBDwAwggEKAoIBAQCaCqKPFFIKnSLvffjDbmRSA9pkQvxm8PfO
++zyV3Asyg9FwvxTeF5LE79mY4fdUyb/RSBiZo93TzoD1N8YaWWQmoP0/I67XotWkz
++0oPEzLSD1QBeUMVKOL5vVmc6LrVTXEpnkdot3iPh+1HC0rVF6qcFKjbRH5mogO6X
++G4kUUYHEQDYxFuUN+5EcO3/GCDGnZ61RL9YcNaG5lu2u9fpPkNghKa+20m8Uhf+m
++2beW0nFZOaGkQPaHffhbp4LK1vhfvdWO6wOnmQmGEdp4gs5o0MCjj0cL0J5f8VSn
++9ZXZ29QBtiK7SVzxda2GMoFRrPD75UqUWUJ15nuD0+QQOT4xOXJZAgMBAAGjbTBr
++MB0GA1UdDgQWBBRE8gSHlmE7RBeH6c9IvEfarsphAzAfBgNVHSMEGDAWgBRE8gSH
++lmE7RBeH6c9IvEfarsphAzAPBgNVHRMBAf8EBTADAQH/MBgGA1UdEQQRMA+CDWFp
++cmRyb3AubG9jYWwwDQYJKoZIhvcNAQELBQADggEBAHw5pDVt7+Pasknm/kOuCrgw
++LNzwcdgNnUvarfTVpI05Uil5k0PxNqgZuQEKeT3Upfo/oehHRCHFus3wBLSfM9Pq
++r79/95i4am0xOGB+0ljA6HvGqjBThamNsSouTzHp4VbHnWV0mTwTqI6Vun5Opfgg
++xqkyo4/u0lf/qRk6j/6LfpZKkx+sA/26dmkkzx02/qFYmp4lzNkzDYusiYjyFJPM
++lZL0SEq/MC3E4I8e2yQujUpwQiAAharESMt7CYjnDl94VYw05pT71Fko6ak2rqgq
++8CAbhLFqeGTjKvU6BelAUewj0KfbeA3EI0AWRTgXnNm8He12lXvaXr5YzTHNI9s=
++-----END CERTIFICATE-----
+diff --git a/projects/d1s-wireless-disk/kernel.lds b/projects/d1s-wireless-disk/kernel.lds
+index c8e8cab05e5d1892ff8c80fa7dccdd9784faebec..fc75321a1828bfbf6f87c0e0b9aafc543f0010e8 100755
+--- a/projects/d1s-wireless-disk/kernel.lds
++++ b/projects/d1s-wireless-disk/kernel.lds
+@@ -78,10 +78,14 @@ SECTIONS
+         *(.glue_7)
+         *(.glue_7t)
+         *(.gcc_except_table)
++        *(.gcc_except_table.*)
+         *(.jcr)
+         *(.fini)
+         *(.reuse)
++        . = ALIGN(8);
++        PROVIDE(__EH_FRAME_BEGIN__ = .);
+         KEEP(*(.eh_frame))
++        PROVIDE(__EH_FRAME_END__ = .);
+         . = ALIGN(8);
+         PROVIDE(__code_end = ABSOLUTE(.));
+     } > DRAM_SEG_KRN :text =0x9002
+@@ -233,7 +237,7 @@ SECTIONS
+         __interrupt_stack_end__ = .;
+     } > DRAM_SEG_KRN :data
+ 
+-    .dram_seg.bss ADDR(.dram_seg.stack) + SIZEOF(.dram_seg.stack) + SIZEOF(.dram_seg.stack) (NOLOAD) :
++    .dram_seg.bss ADDR(.dram_seg.stack) + SIZEOF(.dram_seg.stack) (NOLOAD) :
+     {
+         . = ALIGN(8);
+         *(.bss)
+@@ -259,9 +263,9 @@ SECTIONS
+     } > DRAM_SEG_KRN :data
+ 
+     PROVIDE(__bss_start = ADDR(.dram_seg.bss));
+-    PROVIDE(__bss_end = ABSOLUTE(.));
+-    PROVIDE(_end = ABSOLUTE(.));
+-    PROVIDE(_firmware_end = .);
++    PROVIDE(__bss_end = ADDR(.dram_seg.bss) + SIZEOF(.dram_seg.bss));
++    PROVIDE(_end = __bss_end);
++    PROVIDE(_firmware_end = __bss_end);
+ 
+     .note 0 : { *(.note)  } :note
+     .stab 0 : { *(.stab)  } :note
+diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-disk/src/Makefile
+index b666967fd5706208a1899334165b1f982cdcafbc..5eb7493ef52c8425d4cd79e0c7481a6aa81eebc8 100755
+--- a/projects/d1s-wireless-disk/src/Makefile
++++ b/projects/d1s-wireless-disk/src/Makefile
+@@ -1 +1,205 @@
++ccflags-y += -D_POSIX_TIMERS=1 -D_POSIX_MONOTONIC_CLOCK=1
++ccflags-y += -I$(srctree)/../../components/storage/include
++ccflags-y += -DAIRDROP_STORAGE_TIMING -DAIRDROP_ASYNC_SD
++ccflags-y += -I$(srctree)/ekernel/drivers/include
++ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/include
++ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/core
++ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/common
++ccflags-y += -I$(src)/cxx_compat
++ccflags-y += -I$(srctree)/../../components/airdrop/include
++ccflags-y += -I$(srctree)/../../components/wifi/include
++ccflags-y += -Wno-strict-prototypes -Wno-error=strict-prototypes
++ccflags-y += -I$(src)/devourer/src
++ccflags-y += -I$(src)/devourer/hal
++ccflags-y += -I$(src)/compat
++ccflags-y += -I$(srctree)/../../components/bluetooth/include
++ccflags-y += -I$(srctree)/../../components/webui/include
++ccflags-y += -I$(srctree)/../../components/ui/include
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src/include
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src/include/compat/posix
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/include
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src/include/ipv4
++ccflags-y += -I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lwip/src/arch/include
++ccflags-$(CONFIG_MBEDTLS) += -DAIRDROP_USE_MBEDTLS
++ccflags-y += -I$(src)/airdrop/zlib
++
++# Wi-Fi driver selection: build either the standalone RTL8852CU (Kestrel)
++# driver or the legacy RTL8822CU (Jaguar3) driver, never both.
++#   make RTL_WIFI_DRIVER=8852cu   (default)
++#   make RTL_WIFI_DRIVER=8822cu
++RTL_WIFI_DRIVER ?= 8852cu
++
++ifeq ($(RTL_WIFI_DRIVER),8852cu)
++ccflags-y += -DRTL8852CU_DRIVER=1
++ccflags-y += -I$(srctree)/../../drivers/rtl8852cu/port
++# Kestrel halbb/halrf C vendors + their C++ glue headers.
++ccflags-y += -I$(src)/devourer/hal/halbb
++ccflags-y += -I$(src)/devourer/hal/halbb/g6
++ccflags-y += -I$(src)/devourer/hal/halbb/g6/vendor
++ccflags-y += -I$(src)/devourer/hal/halbb/g6/vendor/halbb_8852c
++ccflags-y += -I$(src)/devourer/hal/halrf
++ccflags-y += -I$(src)/devourer/hal/halrf/g6
++ccflags-y += -I$(src)/devourer/hal/halrf/g6/vendor
++ccflags-y += -I$(src)/devourer/hal/halrf/g6/vendor/halrf_8852c
++# Info level so bring-up logs die-id/FW/PHY/RF on the serial console.
++cxxflags-y += -DDEVOURER_HAVE_KESTREL=1 -DDEVOURER_HAVE_KESTREL_8852C=1 -DDEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_INFO
++else ifeq ($(RTL_WIFI_DRIVER),8822cu)
++ccflags-y += -DRTL8822CU_DRIVER=1
++ccflags-y += -I$(srctree)/../../drivers/rtl8822cu/port
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822c
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8814a
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822e
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822b
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8821c
++cxxflags-y += -DDEVOURER_HAVE_JAGUAR3=1 -DDEVOURER_HAVE_JAGUAR3_8822C=1 -DDEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_SILENT
++else
++$(error Unknown RTL_WIFI_DRIVER=$(RTL_WIFI_DRIVER); use 8852cu or 8822cu)
++endif
++
++KESTREL_HALBB_SRCS := \
++	devourer/hal/halbb/g6/vendor/halbb_api.c \
++	devourer/hal/halbb/g6/vendor/halbb_cfo_trk.c \
++	devourer/hal/halbb/g6/vendor/halbb_ch_info.c \
++	devourer/hal/halbb/g6/vendor/halbb_dig.c \
++	devourer/hal/halbb/g6/vendor/halbb_edcca.c \
++	devourer/hal/halbb/g6/vendor/halbb_env_mntr.c \
++	devourer/hal/halbb/g6/vendor/halbb_hw_cfg.c \
++	devourer/hal/halbb/g6/vendor/halbb_init.c \
++	devourer/hal/halbb/g6/vendor/halbb_interface.c \
++	devourer/hal/halbb/g6/vendor/halbb_math_lib.c \
++	devourer/hal/halbb/g6/vendor/halbb_physts.c \
++	devourer/hal/halbb/g6/vendor/halbb_pmac_setting.c \
++	devourer/hal/halbb/g6/vendor/halbb_8852c/halbb_8852c_api.c \
++	devourer/hal/halbb/g6/vendor/halbb_8852c/halbb_8852c.c \
++	devourer/hal/halbb/g6/vendor/halbb_8852c/halbb_hwimg_8852c.c \
++	devourer/hal/halbb/g6/vendor/halbb_8852c/halbb_reg_cfg_8852c.c \
++	devourer/hal/halbb/g6/kestrel_halbb_glue.c \
++	devourer/hal/halbb/g6/kestrel_halbb_helpers.c
++
++KESTREL_HALRF_SRCS := \
++	devourer/hal/halrf/g6/vendor/halrf_api.c \
++	devourer/hal/halrf/g6/vendor/halrf.c \
++	devourer/hal/halrf/g6/vendor/halrf_hw_cfg.c \
++	devourer/hal/halrf/g6/vendor/halrf_init.c \
++	devourer/hal/halrf/g6/vendor/halrf_interface.c \
++	devourer/hal/halrf/g6/vendor/halrf_iqk.c \
++	devourer/hal/halrf/g6/vendor/halrf_pmac.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_8852c_api.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_dack_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_dpk_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_efuse_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_hwimg_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_iqk_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_kfree_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_ops_rtl8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_reg_cfg_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_tssi_8852c.c \
++	devourer/hal/halrf/g6/vendor/halrf_8852c/halrf_txgapk_8852c.c \
++	devourer/hal/halrf/g6/kestrel_halrf_glue.c \
++	devourer/hal/halrf/g6/kestrel_halrf_helpers.c
++
++KESTREL_HALBB_OBJS := $(KESTREL_HALBB_SRCS:.c=.o)
++KESTREL_HALRF_OBJS := $(KESTREL_HALRF_SRCS:.c=.o)
++
++# Vendored Realtek halbb/halrf C: suppress warnings and strip unreferenced
++# sections at final link (--gc-sections is enabled in ekernel/Makefile).
++# HALBB_DBCC_SUPPORT/HALBB_FW_OFLD_SUPPORT/HALBB_DBG_TRACE_SUPPORT stay
++# undefined on purpose (vendor code tests them with #ifdef).
++$(foreach f,$(KESTREL_HALBB_SRCS),$(eval CFLAGS_$(basename $(notdir $(f))).o += -w -DCONFIG_RTL8852C=1 -DBB_8852C_SUPPORT=1 -DPLATFOM_IS_LITTLE_ENDIAN=1))
++$(foreach f,$(KESTREL_HALRF_SRCS),$(eval CFLAGS_$(basename $(notdir $(f))).o += -w -DCONFIG_RTL8852C=1 -DRF_8852C_SUPPORT=1 -DPLATFOM_IS_LITTLE_ENDIAN=1 -DKESTREL_HALRF_PRESENT=1))
++$(foreach f,$(KESTREL_HALBB_SRCS) $(KESTREL_HALRF_SRCS),$(eval CFLAGS_REMOVE_$(basename $(notdir $(f))).o := -Werror=implicit-int -Werror=strict-prototypes -Wundef -Wextra))
++
+ obj-y += main.o
++obj-y += airdrop_run.o
++obj-y += board_led.o
++obj-y += serial_upgrade.o
++
++# Shared devourer C++ core (transport HAL, radiotap, TX helpers, diagnostics).
++obj-y += devourer/src/RtlAdapter.o
++obj-y += devourer/src/HalmacCfgParam.o
++obj-y += devourer/src/ParsedRadioPacket.o
++obj-y += devourer/src/RadiotapBuilder.o
++obj-y += devourer/src/Radiotap.o
++obj-y += devourer/src/TxMode.o
++obj-y += devourer/src/TxPower.o
++obj-y += devourer/src/LinkHealth.o
++obj-y += devourer/src/chanmig/ChannelScore.o
++obj-y += devourer/src/chanmig/MigGate.o
++obj-y += devourer/src/sensing/SenseWindow.o
++obj-y += devourer/src/SignalStop.o
++obj-y += devourer/src/LaCapture.o
++obj-y += devourer/src/PhyTableLoader.o
++
++ifeq ($(RTL_WIFI_DRIVER),8852cu)
++obj-y += rtl8852cu_usb_melis.o
++obj-y += rtl8852cu_devourer.o
++obj-y += rtl8852cu_awdl.o
++obj-y += rtl8852cu_bt_melis.o
++obj-y += rtl8852cu_bt.o
++obj-y += rtl8852cu_bt_fw_data.o
++obj-y += devourer/src/kestrel/HalKestrel.o
++obj-y += devourer/src/kestrel/KestrelFw.o
++obj-y += devourer/src/kestrel/KestrelFwSched.o
++obj-y += devourer/src/kestrel/RtlKestrelDevice.o
++obj-y += devourer/hal/hal8852c_fw.o
++obj-y += $(KESTREL_HALBB_OBJS)
++obj-y += $(KESTREL_HALRF_OBJS)
++else
++obj-y += rtl8822cu_usb_melis.o
++obj-y += rtl8822cu_devourer.o
++obj-y += rtl8822cu_awdl.o
++obj-y += rtl8822cu_bt_melis.o
++obj-y += rtl8822cu_bt.o
++obj-y += devourer/src/jaguar3/RtlJaguar3Device.o
++obj-y += devourer/src/jaguar3/HalJaguar3.o
++obj-y += devourer/src/jaguar3/HalmacJaguar3Fw.o
++obj-y += devourer/src/jaguar3/HalmacJaguar3MacInit.o
++obj-y += devourer/src/jaguar3/RadioManagementJaguar3.o
++obj-y += devourer/src/jaguar3/PhydmRuntimeJaguar3.o
++obj-y += devourer/src/jaguar3/PhyTableLoaderJaguar3.o
++obj-y += devourer/src/jaguar3/Phy8822cTables.o
++obj-y += devourer/src/jaguar3/Halrf8822c.o
++obj-y += devourer/hal/hal8822c_fw.o
++obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_PhyTables.o
++obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_IqkNctl.o
++endif
++
++obj-y += airdrop/awdl_ba.o
++obj-y += airdrop/airdrop.o
++obj-y += airdrop/wifi_mgmt.o
++obj-y += airdrop/awdl.o
++obj-y += airdrop/awdl_rx_reorder.o
++obj-y += airdrop/airdrop_archive.o
++obj-y += airdrop/opendrop.o
++obj-y += airdrop/opendrop_client.o
++obj-y += airdrop/opendrop_tls.o
++obj-y += airdrop/opendrop_server.o
++obj-y += airdrop/airdrop_ble.o
++obj-y += airdrop/airdrop_mdns.o
++obj-y += airdrop/airdrop_crypto.o
++obj-y += airdrop/airdrop_crypto_hw.o
++obj-y += airdrop/awdl_frame.o
++obj-y += airdrop/bt_hci.o
++obj-y += airdrop/bt_ble.o
++obj-y += airdrop/storage.o
++obj-y += airdrop/webui.o
++obj-y += airdrop/webui_server.o
++obj-y += airdrop/ui.o
++obj-y += awdl_sched.o
++obj-y += awdl_bridge.o
++obj-y += awdl_tcp_join.o
++obj-y += mdns_responder.o
++obj-y += platform_melis.o
++obj-y += airdrop/zlib/adler32.o
++obj-y += airdrop/zlib/compress.o
++obj-y += airdrop/zlib/crc32.o
++obj-y += airdrop/zlib/deflate.o
++obj-y += airdrop/zlib/inffast.o
++obj-y += airdrop/zlib/inflate.o
++obj-y += airdrop/zlib/inftrees.o
++obj-y += airdrop/zlib/trees.o
++obj-y += airdrop/zlib/uncompr.o
++obj-y += airdrop/zlib/zutil.o

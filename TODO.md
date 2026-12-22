@@ -14,6 +14,7 @@
 - [x] RISC-V 工具链（T-HEAD GCC 8.4.0）
 - [x] `d1s-nezha` 基线镜像编译 + 打包通过
 - [x] `d1s-wireless-disk` 独立工程生成 + 编译 + 打包通过
+- [x] SDK 实验 191 补丁按类型拆为 `patches/01-melis-kernel.patch`..`04-board-project.patch`（总约 100 KB，`SHA256SUMS`）+ `scripts/apply-sdk-patch.sh`（源码从本仓库复制，基线工程从 `d1s-nezha` 复制；干净 SDK 应用/编译/打包验证）
 - [x] 宿主机协议冒烟测试 `make -C tests && ./tests/test_airdrop`
 - [x] AirDrop/AWDL 组件接口骨架与单测
 - [x] 资料归档：F133/D1s 手册、LCPI-PC-F133 原理图、AWDL 论文
@@ -218,7 +219,8 @@
 - [x] 实验 189（CRC `4eda8d2e`，`live189.log`）：lwIP TCP 接收窗口 1 MiB→2 MiB（`TCP_RCV_SCALE=4→5`），`tcpwnd avg=1.76 MB min=940 KB`，`feed_ms` 5.28→1.90 s；22.58 s / 主文件 3.89 MB/s（perf 4.32，开窗 6.94 MB/s）。
 - [x] 实验 190（CRC `b5b119a0`，`live190.log`）：A-MSDU 子帧零拷贝解析 + `awdl_tcp_join_offer_parts`，`bridge_us` 1428→1162 ms、main 4.30→3.94 s、RX 2.98 s；完整上传 21.98 s / 主文件 3.99 MB/s（perf 4.49，开窗 71%/6.27 MB/s），`rx_retry=2.2%`，80MHz MCS9/4，`commit=1 rc=0`。
 - [x] 实验 191（CRC `e1eb86b6`，`live191.log`）：lwIP `PBUF_POOL_BUFSIZE=8192`（低于 16 KiB slab 大块阈值）；完整上传 **21.43 s / 主文件 4.10 MB/s**（perf `total_MBps=4.54`，开窗 60%/7.49 MB/s），`commit=1 rc=0`；`tcpwnd avg=1.80 MB min=910 KB`、`feed_ms=1210`；main 4.00 s、RX 3.18 s、TLS 4.79 s、drop_sd 3.26 s。
-- [~] 下一步（逼近 10 MB/s）：实验 192 降低 lwIP `TCP_WND_UPDATE_THRESHOLD`（当前 `TCP_WND/4`）以更快通告窗口恢复；继续降低 TLS（GHASH 2.12 s / CE 1.61 s）、RX（3.18 s）、SD（drop_sd 3.26 s、`fwrite_us=14.75 s`）与 main 剩余开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。
+- [x] 实验 192（`TCP_WND_UPDATE_THRESHOLD=TCP_MSS*16`，CRC `30e498a0`）：在 `/Upload` TLS 握手阶段再次触发同一 slab `z_freechunk` 堆损坏（`mbedtls_mpi_grow -> rt_calloc -> __internal_malloc`），上传失败，已回退到实验 191 配置。
+- [~] 下一步（逼近 10 MB/s）：继续降低 TLS（GHASH 2.12 s / CE 1.61 s）、RX（3.18 s）、SD（drop_sd 3.26 s、`fwrite_us=14.75 s`）与 main 剩余开销；复验发现/MGMT bulk-OUT 长时稳定性；定位 TLS 握手阶段偶发 slab 堆损坏根因。新环境直接拉取 SDK 后运行 `./scripts/apply-sdk-patch.sh`（应用拆分补丁并复制源码）即可编译实验 191 版本（不要运行 `new-board.sh`）。
 - [x] VirtualBox OHCI 停止后两次用 `sudo ./scripts/recover-usb.sh` 恢复串口，无需重启。
 - [~] 133/134：149/80 MAC 配置符合预期，133 基带先于 USB 停发；134 修正 TLV4 后仍不可见。下一步用独立网卡核对板端 MIF、mDNS 和首个对端响应。
 
