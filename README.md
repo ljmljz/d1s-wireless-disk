@@ -54,6 +54,8 @@
 > 实验 203/204 临时加入正文链路遥测并 A/B 测试 TX end guard 4→11.5 ms：
 > 遥测未带来性能提升（17.73 s 为链路波动），end guard 11.5 ms 复测退化到
 > 20.31 s / 4.32 MB/s、`rx_retry=1911`，两项均已回退，保留实验 202 配置。
+> 实验 205 测试跨时隙边界零间隙唤醒，完整上传 19.39 s / 4.53 MB/s、`open_pct=58%`、
+> `slots_avg=9.15`、`rx_retry=3150`，未见收益已回退。
 > MCS 由 iPhone 发送端决定，VHT Rx MCS map 只能声明 MCS0-7/0-8/0-9 范围，
 > 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
 > `patches/` 下按类型拆分的补丁（实验 202 及之前全部 SDK 修改），并把本仓库源码复制进
