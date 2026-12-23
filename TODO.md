@@ -225,6 +225,7 @@
 - [x] 实验 200（CRC `765375c0`，`live200.log`）：按 FCM36/RW610 参考实现对齐 5G leaf MIF 字段（TLV4/TLV18 16 槽当前信道、`master_channel=149`、`flags=0x1800`、`remaining=down-48`、counter/ap_alignment、VHT TLV 顺序；保留 VHT80 2SS 与 2/s MIF 节流），新增 `slots_avg`；完整上传 **17.76 s / 主文件 4.94 MB/s**（perf 5.48，开窗 58%/9.44 MB/s），35 个采样全程 9/9 槽、retry 1.3%，**新最佳**。复测 `live200b.log` 24.39 s / 3.60 MB/s（slots 仍全 9，retry 4.7%）。
 - [x] 实验 201（CRC `d1d39e35`，`live201*.log`）：上传期间每个开窗 slot 发 MIF（`mif_tx` 97→308），`slots_avg=9.15` 仍稳定 9 槽，20.45 s / 4.30 MB/s，无占空比收益，已回退。
 - [x] 实验 202（CRC `dc82ab5b`，`live202.log`）：修复 retry-storm 误触发（原 8 帧/8 重传即中途 retune 导致 HTTP 400/卡住），改为连续 2 个采样 `calls>=64 && retry>=80%` 且 >=5 s 才重调；完整上传 18.27 s / 4.81 MB/s（slots_avg=10.83，retry 12.8% 仍完成，无 recover），保留稳定性修复；SDK 源码提交 `729cbc6f`。
+- [ ] 实验 203/204（均回退）：正文遥测显示 iPhone 发送方向可从 9 槽中途升到 15 槽（`mask_or=0xfeff`、`slot8=6`、`mask_drops=1`），但遥测不影响吞吐（17.73 s / 4.95 MB/s 属链路波动），已移除；TX end guard 4→11.5 ms 复测 20.31 s / 4.32 MB/s、`rx_retry=1911`、`open_pct=60%`、`slots_avg=9.40`，无收益已回退。
 - [x] 实验 192（`TCP_WND_UPDATE_THRESHOLD=TCP_MSS*16`，CRC `30e498a0`）：在 `/Upload` TLS 握手阶段再次触发同一 slab `z_freechunk` 堆损坏（`mbedtls_mpi_grow -> rt_calloc -> __internal_malloc`），上传失败，已回退到实验 191 配置。
 - [x] 实验 193（custom pbuf 零拷贝，CRC `dd7ba30a`，`live193.log`）：22.67 s / 3.87 MB/s，main/RX/TLS CPU 无下降，已回退。
 - [x] 实验 194（mbedTLS in_buf +3 对齐，CRC `98e0deb4`，`live194.log`）：CE AES-CTR 免源拷贝，`ce_ms` 1.62→1.02 s、TLS CPU 4.53→3.78 s；链路偏慢时 24.58 s / 3.57 MB/s，保留。
