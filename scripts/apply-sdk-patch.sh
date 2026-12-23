@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Apply the RTL8852CU AirDrop SDK changes (through experiment 202) to a clean
+# Apply the RTL8852CU AirDrop SDK changes (through experiment 206) to a clean
 # D1s Melis SDK fetched by scripts/fetch-sdk.sh.
 #
 # Kernel/lwIP changes are split by type under patches/:
 #   01-melis-kernel.patch      arch/core/filesystem/console/config/linker tweaks
 #   02-melis-drivers.patch     SD/CE/USB host driver fixes
-#   03-lwip-mbedtls.patch      lwIP/mbedTLS/CE-GCM + TLS zero-copy read
+#   03-lwip-mbedtls.patch      lwIP/mbedTLS/CE-GCM/GHASH unroll + TLS zero-copy read
 #   04-board-project.patch     board configs/kernel.lds/src Makefile/cert
 # All new AirDrop/driver/vendor source files are copied directly from this
 # repository instead of being embedded in one huge patch.
@@ -25,7 +25,7 @@ PATCHES=(
 )
 PROJECT_PATCH="${PATCH_DIR}/04-board-project.patch"
 EXPECTED_BASE="b289fdae3e6245c3f185259903c91e7db204cfb5"
-MARKER_NAME="rtl8852cu-sdk-exp202.applied"
+MARKER_NAME="rtl8852cu-sdk-exp206.applied"
 PROJECT_DIR="projects/d1s-wireless-disk"
 BASE_PROJECT="projects/d1s-nezha"
 

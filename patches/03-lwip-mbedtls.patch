@@ -1,5 +1,5 @@
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
-index f72fd712688a3eb94e9190c1c14fd0803c91e94c..ab8ed62a8f5f9a0a1d11d2a88c5126628c69be60 100755
+index f72fd712..ab8ed62a 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 @@ -89,6 +89,7 @@ obj-$(CONFIG_LWIP) +=src/api/api_lib.o \
@@ -11,7 +11,7 @@ index f72fd712688a3eb94e9190c1c14fd0803c91e94c..ab8ed62a8f5f9a0a1d11d2a88c512662
      	src/netif/bridgeif_fdb.o \
      	src/netif/slipif.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
-index 8fbd82ad09c1b449c9f75bc61bd5e9569d6ba494..829cac21a39c94b88dc6b3dddb61ef37d2100aee 100755
+index 8fbd82ad..829cac21 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 @@ -41,6 +41,8 @@ subdir-ccflags-y += 	-I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lw
@@ -32,7 +32,7 @@ index 8fbd82ad09c1b449c9f75bc61bd5e9569d6ba494..829cac21a39c94b88dc6b3dddb61ef37
  		      library/x509write_csr.o \
  		      library/hmac_drbg.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
-index 7b7adc743d4e36381be42c1fbbe3cf96fa8bafb4..2f90612848f48d9fca003ff7cd17719d6dcfdde7 100644
+index 7b7adc74..2f906128 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 @@ -2753,7 +2753,7 @@
@@ -45,7 +45,7 @@ index 7b7adc743d4e36381be42c1fbbe3cf96fa8bafb4..2f90612848f48d9fca003ff7cd17719d
  /* X509 options */
  //#define MBEDTLS_X509_MAX_INTERMEDIATE_CA   8   /**< Maximum number of intermediate CAs in a verification chain. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
-index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de651c0466d0 100644
+index 1e5a507a..d5cdcfbd 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 @@ -53,8 +53,11 @@ extern "C" {
@@ -63,7 +63,7 @@ index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de65
      uint64_t add_len;                     /*!< The total length of the additional data. */
      unsigned char base_ectr[16];          /*!< The first ECTR for tag. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
-index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a31a4437f4 100644
+index 51e843ae..2bd13b90 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
 @@ -2486,6 +2486,12 @@ int mbedtls_ssl_renegotiate( mbedtls_ssl_context *ssl );
@@ -80,7 +80,7 @@ index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a3
   * \brief          Try to write exactly 'len' application data bytes
   *
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab67868f5eaa51 100644
+index 294a86d3..70c35217 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 @@ -40,6 +40,12 @@
@@ -313,7 +313,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
      }
  
      PUT_UINT32_BE( zh >> 32, output, 0 );
-@@ -349,6 +444,89 @@ int mbedtls_gcm_starts( mbedtls_gcm_context *ctx,
+@@ -349,6 +444,93 @@ int mbedtls_gcm_starts( mbedtls_gcm_context *ctx,
      return( 0 );
  }
  
@@ -355,28 +355,32 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
 +        uint64_t nh = ctx->HH[b];
 +        uint64_t nl = ctx->HL[b];
 +        uint64_t tmp = xl >> 8;
-+        uint64_t rem;
-+        for( int i = 0; i < 7; i++ )
-+        {
-+            rem = nl & 0xffU;
-+            nl = ( nh << 56 ) | ( nl >> 8 );
-+            nh = ( nh >> 8 ) ^ last8[rem];
-+            b = (unsigned)( tmp & 0xffU );
-+            tmp >>= 8;
-+            nh ^= ctx->HH[b];
-+            nl ^= ctx->HL[b];
-+        }
-+        tmp = xh;
-+        for( int i = 0; i < 8; i++ )
-+        {
-+            rem = nl & 0xffU;
-+            nl = ( nh << 56 ) | ( nl >> 8 );
-+            nh = ( nh >> 8 ) ^ last8[rem];
-+            b = (unsigned)( tmp & 0xffU );
-+            tmp >>= 8;
-+            nh ^= ctx->HH[b];
-+            nl ^= ctx->HL[b];
-+        }
++#define GCM_GHASH_MUL_BYTE( t ) do { \
++        unsigned rem_ = (unsigned)( nl & 0xffU ); \
++        uint64_t idx_ = ( (t) & 0xffU ); \
++        (t) >>= 8; \
++        nl = ( nh << 56 ) | ( nl >> 8 ); \
++        nh = ( nh >> 8 ) ^ last8[rem_] ^ ctx->HH[idx_]; \
++        nl ^= ctx->HL[idx_]; \
++    } while( 0 )
++        /* Fully unroll the fixed 15 byte steps of one GHASH block; the loop
++         * branch overhead was a measurable part of GHASH CPU time. */
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( tmp );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++        GCM_GHASH_MUL_BYTE( xh );
++#undef GCM_GHASH_MUL_BYTE
 +        zh = nh;
 +        zl = nl;
 +    }
@@ -403,7 +407,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
  int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
                  size_t length,
                  const unsigned char *input,
-@@ -357,9 +535,10 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -357,9 +539,10 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
      int ret;
      unsigned char ectr[16];
      size_t i;
@@ -416,7 +420,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
  
      if( output > input && (size_t) ( output - input ) < length )
          return( MBEDTLS_ERR_GCM_BAD_INPUT );
-@@ -374,17 +553,133 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -374,17 +557,133 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
  
      ctx->len += length;
  
@@ -429,8 +433,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
 +        ctx->hw_ctr = airdrop_ce_available() ? 1 : -1;
 +
 +    if( ctx->fast_aes && ctx->hw_ctr > 0 && length >= 64 )
-     {
--        use_len = ( length < 16 ) ? length : 16;
++    {
 +        size_t total_blocks = length / 16;
 +        size_t done = 0;
 +        while( done < total_blocks )
@@ -496,22 +499,21 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
 +        }
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
 +    }
- 
--        for( i = 16; i > 12; i-- )
--            if( ++ctx->y[i - 1] != 0 )
--                break;
++
 +    {
 +    uint64_t sw_t0 = ktime_get_ns();
 +    uint64_t sw_len = length;
 +    while( length >= 16 )
-+    {
+     {
+-        use_len = ( length < 16 ) ? length : 16;
 +        uint64_t p0, p1, e0, e1, b0, b1, o0, o1;
-+
+ 
+-        for( i = 16; i > 12; i-- )
+-            if( ++ctx->y[i - 1] != 0 )
+-                break;
 +        ctr++;
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
- 
--        if( ( ret = mbedtls_cipher_update( &ctx->cipher_ctx, ctx->y, 16, ectr,
--                                   &olen ) ) != 0 )
++
 +        if( ( ret = gcm_ecb( ctx, ctx->y, ectr ) ) != 0 )
 +        {
 +            return( ret );
@@ -553,12 +555,14 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
 +        use_len = length;
 +        ctr++;
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
-+
+ 
+-        if( ( ret = mbedtls_cipher_update( &ctx->cipher_ctx, ctx->y, 16, ectr,
+-                                   &olen ) ) != 0 )
 +        if( ( ret = gcm_ecb( ctx, ctx->y, ectr ) ) != 0 )
          {
              return( ret );
          }
-@@ -399,10 +694,14 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -399,10 +698,14 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
          }
  
          gcm_mult( ctx, ctx->buf, ctx->buf );
@@ -578,7 +582,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..30a4692f3cdcfe623dbc947ef2ab6786
  
      return( 0 );
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758a1cf8e2f 100644
+index 08751693..1c9644dc 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
 @@ -5659,7 +5659,11 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
@@ -661,7 +665,7 @@ index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758
  
  #if defined(MBEDTLS_ZLIB_SUPPORT)
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
-index 005007eb73d8fda393c63c5eea59e76e803f4d56..0be055d03f3c1a7364a74a86b61ceda7f4281ba1 100755
+index 005007eb..0be055d0 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 @@ -235,12 +235,14 @@ tcp_free_listen(struct tcp_pcb *pcb)
@@ -684,7 +688,7 @@ index 005007eb73d8fda393c63c5eea59e76e803f4d56..0be055d03f3c1a7364a74a86b61ceda7
    }
  }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
-index 428a6f48da78aa4afcf54287ccf5c512e52cd779..eec4e60733eb0d911fd29bf244d5765b2bc2f4f3 100644
+index 428a6f48..eec4e607 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 @@ -80,6 +80,27 @@ static u16_t tcp_optidx;
@@ -783,7 +787,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..eec4e60733eb0d911fd29bf244d5765b
            break;
  #endif /* LWIP_WND_SCALE */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
-index 724df1097ca42f794253f49788188cd8b1871612..12a2427f974cc9c42c5e96f288ce77ea4c0fc9e2 100644
+index 724df109..12a2427f 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 @@ -78,6 +78,22 @@
@@ -841,7 +845,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..12a2427f974cc9c42c5e96f288ce77ea
      pcb->rcv_ann_right_edge = pcb->rcv_nxt + pcb->rcv_ann_wnd;
    }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-index 718bec8267de65bbd8349a02a5ec91b23b8a4809..8583a8610e6cc2be3d577b61c9c34806e176c02b 100755
+index 718bec82..8583a861 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 @@ -306,6 +306,12 @@

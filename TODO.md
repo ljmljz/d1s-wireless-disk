@@ -227,6 +227,7 @@
 - [x] 实验 202（CRC `dc82ab5b`，`live202.log`）：修复 retry-storm 误触发（原 8 帧/8 重传即中途 retune 导致 HTTP 400/卡住），改为连续 2 个采样 `calls>=64 && retry>=80%` 且 >=5 s 才重调；完整上传 18.27 s / 4.81 MB/s（slots_avg=10.83，retry 12.8% 仍完成，无 recover），保留稳定性修复；SDK 源码提交 `729cbc6f`。
 - [ ] 实验 203/204（均回退）：正文遥测显示 iPhone 发送方向可从 9 槽中途升到 15 槽（`mask_or=0xfeff`、`slot8=6`、`mask_drops=1`），但遥测不影响吞吐（17.73 s / 4.95 MB/s 属链路波动），已移除；TX end guard 4→11.5 ms 复测 20.31 s / 4.32 MB/s、`rx_retry=1911`、`open_pct=60%`、`slots_avg=9.40`，无收益已回退。
 - [ ] 实验 205（零间隙唤醒，已回退）：跨时隙边界跳过一次 1 tick 等待并立即进入下一轮，完整上传 19.39 s / 4.53 MB/s（perf 4.96，open 58% / 8.46 MB/s），`slots_avg=9.15`、`rx_retry=3150`，无收益已回退至实验 202。
+- [x] 实验 206（GHASH 循环展开，CRC `90225771`，`live206.log`）：固定 7+8 字节迭代手工展开；完整上传 **17.02 s / 主文件 5.16 MB/s**（perf 5.74，open 68% / 8.41 MB/s），`ghash_ms=1721`（exp202 2014 / exp205 1884）、TLS CPU 3.40 s（3.91/4.26）、`rx_retry=1197`，为目前最佳；SDK 源码提交 `f79f2b38`。
 - [x] 实验 192（`TCP_WND_UPDATE_THRESHOLD=TCP_MSS*16`，CRC `30e498a0`）：在 `/Upload` TLS 握手阶段再次触发同一 slab `z_freechunk` 堆损坏（`mbedtls_mpi_grow -> rt_calloc -> __internal_malloc`），上传失败，已回退到实验 191 配置。
 - [x] 实验 193（custom pbuf 零拷贝，CRC `dd7ba30a`，`live193.log`）：22.67 s / 3.87 MB/s，main/RX/TLS CPU 无下降，已回退。
 - [x] 实验 194（mbedTLS in_buf +3 对齐，CRC `98e0deb4`，`live194.log`）：CE AES-CTR 免源拷贝，`ce_ms` 1.62→1.02 s、TLS CPU 4.53→3.78 s；链路偏慢时 24.58 s / 3.57 MB/s，保留。
