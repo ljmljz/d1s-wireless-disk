@@ -1,4 +1,4 @@
-> 最后更新：2026-12-24 · 阶段：**D1S→iPhone 发送（10 MiB `send10m.bin`）实测 `/Upload header`→最后进度 2.995 s = 3.50 MB/s（十进制；3.34 MiB/s）**；`WD_PAGE` TXWD + 1024/4096 TXQ + 9/16 帧 USB 聚合 + POSIX 对齐 256 KiB SD 直读（11 MB/s）+ 2 MB TCP sndbuf + AWDL TX guard 15 ms；网络侧 `tls_wait_ms=0`，瓶颈转到发送线程串行 SD 读 + mbedTLS/lwIP 拷贝。见 [DEBUG.md](DEBUG.md) 5.31 与 [07-performance.md](docs/07-performance.md) # 8。
+> 最后更新：2026-12-24 · 阶段：**D1S→iPhone 发送（80 MB `IMG_4274.MOV`）exp283 实测 header→last progress 23.924 s = 3.638 MB/s，upload end 24.874 s = 3.531 MB/s**（10 MiB 最佳仍为 exp264 2.995 s = 3.50 MB/s）；保留 TX A-MPDU/BA（`TX_AMPDU_MAX=64`）、BAR 100 ms、FCM363 wire-phase、lwIP RTO 500 ms（≤1 s 退避）与路由/源地址回退、预读上下文修复与 boot mbox；仍受 AWDL 时隙占空比与 TCP RTO/丢包限制，RX 回归待复测。见 [DEBUG.md](DEBUG.md) 5.32 与 [07-performance.md](docs/07-performance.md) §9。
 
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
@@ -176,6 +176,10 @@
 - [ ] Apple 归档元数据/预览解析
 - [~] `components/storage` / `components/ui` 真机联动：存储路径 `/mnt/E/airdrop` 已初始化；待真机传输验证
 - [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
+
+- [x] 实验 265–283（D1s→iPhone TX）：修复预读上下文（`ctx=&fc.pf`）、boot `RT_LWIP_ETHTHREAD_MBOX_SIZE=64`、BAR 100 ms、FCM363 wire-phase（硬件 tsfl + `phy_tx-target_tx`）、lwIP TCP RTO 500 ms、lwIP 路由/源地址回退、`TX_AMPDU_MAX=64`；80 MB 当前最佳 **23.924 s / 3.638 MB/s 最后 progress，upload end 24.874 s / 3.531 MB/s**（exp283，CRC `ea7248c1`）；此前 exp282 26.549 s / 3.28 MB/s、exp276c 43.453 s / 2.00 MB/s、exp269b 51.25 s / 1.71 MB/s。
+- [x] Devourer Kestrel 核对：WP-release drain/set_host_rpr 已在驱动中；A-MPDU pacing 寄存器不适用于 Kestrel（ptcl_init 已设 max agg/AMPDU time）；仅 BAR 100 ms 有效并保留；peer-present 扩展无效已关闭。SDK 副本与 `patches/01-melis-kernel.patch`/`03-lwip-mbedtls.patch`/`SHA256SUMS`/`apply-sdk-patch.sh` 标记已更新至 exp283。
+- [ ] 在共享 `awdl_sched.c` phase 与 lwIP RTO/route 改动后复测 RX 回归（iPhone→D1s；上版最佳 exp206 5.16 MB/s / 17.02 s）；继续降低 80 MB 的 47 RTO/109 fast retrans 与 9 块/URB 限制，10 MB/s 尚未达到。
 
 ## P5b · RTL8852CU（Kestrel C8852C）独立驱动迁移（进行中）
 

@@ -10,6 +10,7 @@
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -835,8 +836,12 @@ static int send_file_stream(const uint8_t peer[6], uint16_t port,
                     uint64_t next_progress = 1024ull * 1024ull;
                     extern uint64_t txdiag_now_us(void);
                     extern uint64_t g_tls_write_us, g_tls_wait_us, g_tls_bytes;
-                    extern uint32_t g_tls_calls;
+                    extern uint64_t g_tls_bio_us;
+                    extern uint32_t g_tls_calls, g_tls_bio_calls;
                     uint64_t up_read_us = 0, up_enc_us = 0;
+                    uint64_t tls_wr0 = g_tls_write_us, tls_wait0 = g_tls_wait_us;
+                    uint64_t tls_bytes0 = g_tls_bytes, tls_bio0 = g_tls_bio_us;
+                    uint32_t tls_calls0 = g_tls_calls;
                     extern volatile uint64_t gcm_diag_ghash_ns, gcm_diag_ce_ns,
                         gcm_diag_sw_ns, gcm_diag_ce_bytes;
                     uint64_t g_hash0 = gcm_diag_ghash_ns, g_ce0 = gcm_diag_ce_ns;
@@ -906,17 +911,18 @@ static int send_file_stream(const uint8_t peer[6], uint16_t port,
                     fprintf(stderr,
                             "[opendrop] send upload end ok=%d resp=%d "
                             "status=%d remaining=%llu read_ms=%llu enc_ms=%llu "
-                            "tls_wr_ms=%llu tls_wait_ms=%llu tls_calls=%u "
-                            "tls_kb=%llu ce_ms=%llu ghash_ms=%llu sw_ms=%llu "
-                            "ce_kb=%llu\n",
+                            "tls_wr_ms=%llu tls_wait_ms=%llu tls_bio_ms=%llu "
+                            "tls_calls=%u tls_kb=%llu ce_ms=%llu ghash_ms=%llu "
+                            "sw_ms=%llu ce_kb=%llu\n",
                             ok, up_resp, up_resp ? up_info.status : -1,
                             (unsigned long long)remaining,
                             (unsigned long long)(up_read_us / 1000ull),
                             (unsigned long long)(up_enc_us / 1000ull),
-                            (unsigned long long)(g_tls_write_us / 1000ull),
-                            (unsigned long long)(g_tls_wait_us / 1000ull),
-                            (unsigned)g_tls_calls,
-                            (unsigned long long)(g_tls_bytes / 1024ull),
+                            (unsigned long long)((g_tls_write_us - tls_wr0) / 1000ull),
+                            (unsigned long long)((g_tls_wait_us - tls_wait0) / 1000ull),
+                            (unsigned long long)((g_tls_bio_us - tls_bio0) / 1000ull),
+                            (unsigned)(g_tls_calls - tls_calls0),
+                            (unsigned long long)((g_tls_bytes - tls_bytes0) / 1024ull),
                             (unsigned long long)((gcm_diag_ce_ns - g_ce0) / 1000000ull),
                             (unsigned long long)((gcm_diag_ghash_ns - g_hash0) / 1000000ull),
                             (unsigned long long)((gcm_diag_sw_ns - g_sw0) / 1000000ull),
@@ -978,11 +984,134 @@ int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
                             &r, t, result);
 }
 
+#ifndef _WIN32
+/* Read-ahead so the SD/FAT read overlaps TLS encryption/socket copies in the
+ * sender thread. Two 256 KiB 64-byte-aligned slots keep the SD IDMA fast path
+ * and preserve byte order. The worker gets a 256 KiB stack like the sender
+ * thread: the Melis FAT/read path cannot run on a shallow pthread stack. */
+#define PF_SLOTS 2
+#define PF_BUF_SIZE (256u * 1024u)
+static uint8_t pf_buf[PF_SLOTS][PF_BUF_SIZE] __attribute__((aligned(64)));
+struct pf_ctx {
+    int fd;
+    pthread_t th;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int state[PF_SLOTS]; /* 0 free, 1 filling, 2 ready, 4 error */
+    size_t len[PF_SLOTS];
+    int wr, rd;
+    int started, stop, eof;
+};
+static void *pf_worker(void *arg)
+{
+    struct pf_ctx *p = arg;
+    for (;;) {
+        int i;
+        pthread_mutex_lock(&p->mu);
+        while (!p->stop && p->state[p->wr] != 0)
+            pthread_cond_wait(&p->cv, &p->mu);
+        if (p->stop) {
+            pthread_mutex_unlock(&p->mu);
+            break;
+        }
+        i = p->wr;
+        p->state[i] = 1;
+        pthread_mutex_unlock(&p->mu);
+        ssize_t n;
+        do {
+            n = read(p->fd, pf_buf[i], PF_BUF_SIZE);
+        } while (n < 0 && errno == EINTR);
+        pthread_mutex_lock(&p->mu);
+        p->len[i] = n > 0 ? (size_t)n : 0;
+        p->state[i] = n >= 0 ? 2 : 4;
+        if (n <= 0)
+            p->eof = 1;
+        else
+            p->wr = (p->wr + 1) % PF_SLOTS;
+        pthread_cond_broadcast(&p->cv);
+        pthread_mutex_unlock(&p->mu);
+        if (n <= 0)
+            break;
+    }
+    return NULL;
+}
+static int pf_start(struct pf_ctx *p, int fd)
+{
+    memset(p, 0, sizeof(*p));
+    p->fd = fd;
+    if (pthread_mutex_init(&p->mu, NULL) != 0)
+        return -1;
+    if (pthread_cond_init(&p->cv, NULL) != 0) {
+        pthread_mutex_destroy(&p->mu);
+        return -1;
+    }
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        pthread_cond_destroy(&p->cv);
+        pthread_mutex_destroy(&p->mu);
+        return -1;
+    }
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    int rc = pthread_create(&p->th, &attr, pf_worker, p);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        pthread_cond_destroy(&p->cv);
+        pthread_mutex_destroy(&p->mu);
+        return -1;
+    }
+    p->started = 1;
+    return 0;
+}
+static void pf_stop(struct pf_ctx *p)
+{
+    if (!p->started)
+        return;
+    pthread_mutex_lock(&p->mu);
+    p->stop = 1;
+    pthread_cond_broadcast(&p->cv);
+    pthread_mutex_unlock(&p->mu);
+    pthread_join(p->th, NULL);
+    pthread_cond_destroy(&p->cv);
+    pthread_mutex_destroy(&p->mu);
+    p->started = 0;
+}
+static int pf_read_cb(void *ctx, void *buf, size_t cap, size_t *out_len)
+{
+    struct pf_ctx *p = ctx;
+    pthread_mutex_lock(&p->mu);
+    while ((p->state[p->rd] == 0 || p->state[p->rd] == 1) && !p->eof)
+        pthread_cond_wait(&p->cv, &p->mu);
+    if (p->state[p->rd] == 0 || p->state[p->rd] == 1) {
+        pthread_mutex_unlock(&p->mu);
+        *out_len = 0;
+        return 0;
+    }
+    if (p->state[p->rd] == 4) {
+        p->state[p->rd] = 0;
+        pthread_cond_broadcast(&p->cv);
+        pthread_mutex_unlock(&p->mu);
+        return -1;
+    }
+    size_t n = p->len[p->rd];
+    if (n > cap)
+        n = cap;
+    if (n)
+        memcpy(buf, pf_buf[p->rd], n);
+    p->state[p->rd] = 0;
+    p->rd = (p->rd + 1) % PF_SLOTS;
+    pthread_cond_broadcast(&p->cv);
+    pthread_mutex_unlock(&p->mu);
+    *out_len = n;
+    return 0;
+}
+#endif
+
 struct file_reader_ctx {
 #ifdef _WIN32
     FILE *f;
 #else
     int fd;
+    struct pf_ctx pf;
 #endif
 };
 
@@ -1023,17 +1152,26 @@ int opendrop_client_send_path(const uint8_t peer[6], uint16_t port,
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return -1;
-    struct file_reader_ctx fc = { .fd = fd };
+    struct file_reader_ctx fc;
+    memset(&fc, 0, sizeof(fc));
+    fc.fd = fd;
+    int pf_ok = pf_start(&fc.pf, fd) == 0;
 #endif
     struct opendrop_reader r = {
+#ifdef _WIN32
         .ctx = &fc,
         .read = file_reader_read,
+#else
+        .ctx = pf_ok ? (void *)&fc.pf : (void *)&fc,
+        .read = pf_ok ? pf_read_cb : file_reader_read,
+#endif
     };
     int rc = send_file_stream(peer, port, sender_name, filename, file_size,
                               &r, t, result);
 #ifdef _WIN32
     fclose(f);
 #else
+    pf_stop(&fc.pf);
     close(fd);
 #endif
     return rc;

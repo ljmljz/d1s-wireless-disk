@@ -138,13 +138,15 @@ BLE wake advertisement 为 24 字节 Apple 广播：
 - `awdl_send_data()` 队列 + `awdl_radio_ops.tx_ampdu()` 聚合发送；
 - `rtl8822cu_awdl_radio_ops()` 把 `tx_ampdu` 接到 `rtl8822cu_raw_tx_ampdu()`。
 
-### RTL8852CU（Kestrel）出站发送实现（实验 247–264）
+### RTL8852CU（Kestrel）出站发送实现（实验 247–283）
 
-- **TX 描述符**：`devourer/src/kestrel/TxDescKestrel.h` 构建 AX V1 `WD+MPDU`，USB store-forward 帧需设置 `WD_PAGE`（wd_body dword0 bit7）与 `STF_MODE`；`AGG_EN`、`MAX_AGGNUM=31`、`AMPDU_DENSITY=4`，并用 `DMA_TXAGG_NUM`（首 WD body dword1[14:8]）告诉固件本 URB 内包含的 `[WD+MPDU]` 块数（最多 9 块/URB，8B 对齐，避让 512B 边界）。
-- **TX BA 会话**：`awdl_ba_tx` 在主机侧完成 ADDBA/DELBA/序号分配与 QoS 封装；多 peer 时必须把 AWDL 偏好锁定到目标 peer，并且只有该 peer 使用唯一 TX BA 会话（其他 peer 走 plain），避免会话被反复重置。BAR 仅保留稀有安全阀。
-- **USB 批量 TX**：`send_packets` 将连续的 QoS 数据块打包为一个 bulk-OUT URB；主循环对数据帧采用 txq≥9 才唤醒的浅批策略（ACK/mDNS 立即发），并配合 `awdl_sched_tx_window_open` 的 start 1.5 ms / end 15 ms guard，避免 Kestrel MAC 在 iPhone 离开 AWDL 时隙时静默丢弃队列中的帧。
-- **发送线程路径**：`opendrop_client_send_path` 用 POSIX `open/read` + 256 KiB 64B 对齐静态缓冲读 SD/FAT（命中 DRAM 批量预读与 SD IDMA），chunked `/Upload` 单 16 KiB TLS 记录封装；`opendrop_tls.c` 走 mbedTLS AES-128-GCM + CE AES-CTR 卸载。
-- 结果：10 MiB 发送 `3.50 MB/s`（`/Upload` 头到发完 2.995 s）；已知剩余瓶颈为发送线程串行读 + TLS/lwIP 拷贝，详见 `docs/07-performance.md` §8 与 `DEBUG.md` §5.31。
+- **TX 描述符**：`devourer/src/kestrel/TxDescKestrel.h` 构建 AX V1 `WD+MPDU`，USB store-forward 帧需设置 `WD_PAGE`（wd_body dword0 bit7）与 `STF_MODE`；`AGG_EN`、`MAX_AGGNUM=63`（`TX_AMPDU_MAX=64`，匹配 iPhone ADDBA window=64；exp282→283 实测每 BA 平均 6.7→9.9 MPDU）、`AMPDU_DENSITY=4`，并用 `DMA_TXAGG_NUM`（首 WD body dword1[14:8]）告诉固件本 URB 内包含的 `[WD+MPDU]` 块数（最多 9 块/URB，8B 对齐，避让 512B 边界）。
+- **TX BA 会话**：`awdl_ba_tx` 在主机侧完成 ADDBA/DELBA/序号分配与 QoS 封装；多 peer 时必须把 AWDL 偏好锁定到目标 peer，并且只有该 peer 使用唯一 TX BA 会话（其他 peer 走 plain），避免会话被反复重置。**BAR 间隔 100 ms**（`AWDL_BA_BAR_INTERVAL_US=100000`，`BAR_EVERY=1024`、`BAR_KEEP=16`）用于推动 iPhone 的 BA 重排窗口；BAR 100 ms 使 80 MB 从 1.71–2.0 MB/s 提升到约 2.0 MB/s 基线，完整保留。
+- **AWDL 调度与相位**：`awdl_sched.c` 采用 FCM363 `awdl_sync_wire_phase` 等价修正，以 RX 描述符硬件时间戳 `tsfl` 为基准，`delay=phy_tx-target_tx`；slot 计算 `elapsed += delay`，MIF live timing `phase -= delay`。TX 门控仍只按广告时隙（start 1.5 ms / end 15 ms guard）；iPhone 离开广告时隙即不回 ACK，peer-present 12 ms 扩展实测无效，已关闭为诊断（`presms/rxev/sbusy`）。
+- **USB 批量 TX**：`send_packets` 将连续的 QoS 数据块打包为一个 bulk-OUT URB；主循环对数据帧采用 txq≥9 才唤醒的浅批策略（ACK/mDNS 立即发），配合 `awdl_sched_tx_window_open` 的 guard，避免 Kestrel MAC 在 iPhone 离开 AWDL 时隙时静默丢弃队列中的帧。Devourer 文档的 WP-release drain 已存在于 `HalKestrel::set_host_rpr` + `StartRxLoop` 消费 `rpkt_type=7`，无需新增。
+- **TCP/IP 耗时修复**：lwIP 慢定时器 500 ms 下原 `pcb->rto=3` ticks=1.5 s；改为 ACK 后 1 tick=500 ms、初始/退避上限 2 ticks（≤1 s）。`tcp_out.c`/`ip6.c` 增加 `tcp_route`/源地址失败诊断及单 netif 回退，避免瞬态 `EHOSTUNREACH(113)` 直接杀上传。
+- **发送线程路径**：`opendrop_client_send_path` 用 POSIX `open/read` + 256 KiB 64B 对齐静态缓冲 + 256 KiB 栈双缓冲预读线程（`pf_read_cb` 传 `ctx=&fc.pf`），chunked `/Upload` 单 16 KiB TLS 记录封装；`opendrop_tls.c` 走 mbedTLS AES-128-GCM + CE AES-CTR 卸载。
+- 结果：10 MiB 最佳 `3.50 MB/s`（exp264，2.995 s）；**80 MB `/mnt/E/airdrop/IMG_4274.MOV`（87,820,487 B）当前最佳 exp283：header→last progress 23.924 s / 3.638 MB/s，upload end 24.874 s / 3.531 MB/s**（exp282：26.549 s / 3.28 MB/s，upload end 27.449 s / 3.20 MB/s；exp276c：43.453 s / 2.00 MB/s，upload end 44.300 s / 1.98 MB/s）。剩余瓶颈为 iPhone AWDL 时隙占空比、TCP 丢包/RTO（47 RTO/109 fast retrans）与每 URB 9 块/USB 供数；10 MB/s 尚未达成；RX 回归待复测。详见 `docs/07-performance.md` §8–§9 与 `DEBUG.md` §5.31–5.32。
 
 硬件路径：`scripts/patch-rtl8822cu-vendor.py` 为 libc0607 增加
 `rtl8822cu_monitor_xmit_mpdus()`（多 MPDU 各带 TXDESC 的 USB 聚合，首帧

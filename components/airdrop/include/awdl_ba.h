@@ -24,7 +24,7 @@ extern "C" {
  * peer's reorder window ahead of in-flight MPDUs. Keep BARs as a rare
  * safety valve only. */
 #define AWDL_BA_BAR_EVERY 1024
-#define AWDL_BA_BAR_INTERVAL_US 1000000ULL
+#define AWDL_BA_BAR_INTERVAL_US 100000ULL
 #define AWDL_BA_BAR_KEEP 16
 
 struct awdl_ba_session {

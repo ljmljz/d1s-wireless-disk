@@ -377,10 +377,10 @@ index 01fc3c203fa9e3c6171b834bc2593291bc052762..15404c02760bb0ea01eaa4bf0f9d8785
      if (result == count * 512)
      {
 diff --git a/ekernel/core/rt-thread/include/rtconfig.h b/ekernel/core/rt-thread/include/rtconfig.h
-index 953b2a5166576b371b014ab3e08ab9b9a10638e2..1a41adf1b08c9ed61e5e3892e330590697889ac6 100755
+index 953b2a5166576b371b014ab3e08ab9b9a10638e2..86301173bd8138695e156655fee3c9002ae259eb 100755
 --- a/ekernel/core/rt-thread/include/rtconfig.h
 +++ b/ekernel/core/rt-thread/include/rtconfig.h
-@@ -273,8 +273,19 @@
+@@ -273,8 +273,20 @@
  /* SECTION: lwip, a lighwight TCP/IP protocol stack */
  /* Using lighweight TCP/IP protocol stack */
  #define RT_USING_LWIP
@@ -388,6 +388,7 @@ index 953b2a5166576b371b014ab3e08ab9b9a10638e2..1a41adf1b08c9ed61e5e3892e3305906
 -#define RT_LWIP_DNS   //enable dns server
 +#define RT_USING_LWIP_IPV6
 +#define RT_LWIP_ETHTHREAD_PRIORITY 20
++#define RT_LWIP_ETHTHREAD_MBOX_SIZE 64
 +#define RT_LWIP_ETHTHREAD_STACKSIZE 2048
 +#define RT_LWIP_TCP_PCB_NUM 16
 +#define RT_LWIP_UDP_PCB_NUM 16

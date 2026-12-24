@@ -41,10 +41,17 @@ struct tls_state {
     bool key_init;
 };
 
+uint64_t g_tls_bio_us;
+uint32_t g_tls_bio_calls;
+
 static int tls_bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
     int fd = (int)(intptr_t)ctx;
+    extern uint64_t txdiag_now_us(void);
+    uint64_t b0 = txdiag_now_us();
     ssize_t n = send(fd, buf, len, MSG_DONTWAIT);
+    g_tls_bio_us += txdiag_now_us() - b0;
+    g_tls_bio_calls++;
     if (n < 0) {
         g_bio_send_errno = errno;
         if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR)

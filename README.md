@@ -63,6 +63,7 @@
 > 无法强制单一 MCS9。新环境下载 SDK 后可直接运行 `./scripts/apply-sdk-patch.sh` 应用
 > `patches/` 下按类型拆分的补丁（实验 206 及之前全部 SDK 修改），并把本仓库源码复制进
 > `projects/d1s-wireless-disk` 后编译。
+> **2026-12-24 D1S→iPhone 发送方向**：exp283 保留 TX A-MPDU/BA、BAR 100 ms、FCM363 wire-phase（RX 硬件 tsfl 与 `phy_tx-target_tx` delay）、lwIP TCP RTO 500 ms（退避上限 1 s）与路由/源地址回退、`TX_AMPDU_MAX=64`，修复预读上下文（`ctx=&fc.pf`）与 boot mbox；80 MB `IMG_4274.MOV` 完整上传 **23.924 s / 3.638 MB/s（最后 progress；upload end 24.874 s / 3.531 MB/s）**，此前 exp282 26.549 s / 3.28 MB/s、exp276c 43.453 s / 2.00 MB/s、exp269b 51.25 s / 1.71 MB/s；10 MiB 仍是 exp264 的 3.50 MB/s。当前仍受 AWDL 时隙占空比与 TCP RTO/丢包限制（exp283 47 RTO/109 fast retrans），10 MB/s 尚未达到；RX 回归待复测。详见 [docs/07-performance.md](docs/07-performance.md) §8–§9、[DEBUG.md](DEBUG.md) §5.31–5.32。
 > 详见 [docs/07-performance.md](docs/07-performance.md) 与 [TODO.md](TODO.md)。
 
 ## 硬件与接法

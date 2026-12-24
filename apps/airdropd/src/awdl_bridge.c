@@ -413,6 +413,10 @@ uint32_t g_tcp_emit_next;
 uint8_t g_tcp_emit_valid;
 int g_awdl_tx_rexmit_flag;
 static uint32_t g_tcp_tx_max_end;
+/* Pace host submissions into the Kestrel USB/MAC pipeline so a fast TLS
+ * producer cannot queue more than the 15 ms window-end guard can drain. */
+#define AWDL_TX_PACE_BPS   (200u * 1000u * 1000u)
+#define AWDL_TX_PACE_BURST (1024u * 1024u)
 static uint64_t g_tcp_tx_last_us;
 
 static uint32_t csum16_add(uint32_t sum, const uint8_t *p, uint32_t len)
@@ -497,30 +501,6 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
                 (int32_t)(qseq + qlen - g_tcp_emit_next) > 0) {
                 g_tcp_emit_next = qseq + qlen;
                 g_tcp_emit_valid = 1;
-            }
-            {
-                static uint8_t ckbuf[AWDL_TXQ_FRAME];
-                if (p->tot_len <= sizeof(ckbuf)) {
-                    pbuf_copy_partial(p, ckbuf, p->tot_len, 0);
-                    const uint8_t *ip6 = ckbuf + 14;
-                    uint32_t pl4 = ((uint32_t)ip6[4] << 8) | ip6[5];
-                    if ((uint32_t)pl4 + 40u + 14u == p->tot_len) {
-                        uint32_t sum = 0;
-                        sum = csum16_add(sum, ip6 + 8, 32);
-                        sum += (pl4 >> 16) & 0xffffu;
-                        sum += pl4 & 0xffffu;
-                        sum += 6u;
-                        sum = csum16_add(sum, ip6 + 40, pl4);
-                        while (sum >> 16)
-                            sum = (sum & 0xffffu) + (sum >> 16);
-                        if (sum == 0xffffu) {
-                            g_tx_tcp_ck_ok++;
-                        } else {
-                            g_tx_tcp_ck_bad++;
-                            g_tx_tcp_ck_lastbad_seq = qseq;
-                        }
-                    }
-                }
             }
             if (g_tcp_tx_max_end &&
                 (int32_t)(qseq - g_tcp_tx_max_end) < 0) {
@@ -995,6 +975,8 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
     if (!b || !tx)
         return 0;
     int sent = 0;
+    static uint64_t pace_last_us;
+    static int64_t pace_tokens;
     uint8_t eth[AWDL_TXQ_FRAME];
     uint8_t frame[AWDL_TXQ_FRAME + 64];
     /* Hold a shallow TCP-data backlog briefly so lwIP can enqueue the rest
@@ -1027,6 +1009,17 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
             break;
         }
         uint64_t now_us = (uint64_t)ktime_get() / 1000;
+        if (!pace_last_us) {
+            pace_tokens = AWDL_TX_PACE_BURST;
+        } else if (now_us > pace_last_us) {
+            uint64_t dt = now_us - pace_last_us;
+            if (dt > 1000000u)
+                dt = 1000000u;
+            pace_tokens += (int64_t)(dt * AWDL_TX_PACE_BPS / 1000000ull);
+            if (pace_tokens > AWDL_TX_PACE_BURST)
+                pace_tokens = AWDL_TX_PACE_BURST;
+        }
+        pace_last_us = now_us;
         bool is_tcp_ack = b->txq[b->tx_head].tcp_ack;
         if (b->ack_interval_us && is_tcp_ack &&
             b->last_pure_ack_tx_us &&
@@ -1053,6 +1046,12 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
                 b->small_wait_max_us = wait;
         }
         len = b->txq[b->tx_head].len;
+        if (pace_tokens < (int64_t)len) {
+            if (b->lock)
+                rt_mutex_release(b->lock);
+            break;
+        }
+        pace_tokens -= (int64_t)len;
         g_awdl_tx_rexmit_flag = b->txq[b->tx_head].tcp_rexmit ? 1 : 0;
         memcpy(eth, b->txq[b->tx_head].data, len);
         b->tx_head = (b->tx_head + 1) % AWDL_TXQ_SIZE;

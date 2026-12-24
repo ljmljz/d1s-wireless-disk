@@ -5,6 +5,7 @@
  */
 #include "awdl_sched.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define SCHED_STALE_US 2000000u
@@ -50,6 +51,7 @@ struct sched_state {
     uint32_t last_peer_mif;
     bool have_last_mif;
     bool force_master;
+    bool mif_fast;
 };
 
 static struct sched_state g;
@@ -135,6 +137,8 @@ static int decode_parts(const uint8_t *f, size_t n, struct awdl_sched_peer *peer
     memset(&temp, 0, sizeof(temp));
     memcpy(temp.mac, f + 10, 6);
     temp.subtype = f[30];
+    temp.phy_tx = get32(f + 32);
+    temp.target_tx = get32(f + 36);
     unsigned have_sync = 0, have_channels = 0, have_v2 = 0, have_sequence = 0;
     size_t pos = 40;
     while (n - pos >= 3) {
@@ -233,6 +237,17 @@ int awdl_sched_learn(const uint8_t *frame, size_t len, uint32_t now_us)
     if (!decode_parts(frame, len, &fresh) ||
         memcmp(g.local, fresh.mac, 6) == 0)
         return 0;
+    {
+        static int dbg_delay_n;
+        if (dbg_delay_n < 4 && (fresh.parts & HAS_SYNC)) {
+            uint32_t d = fresh.phy_tx - fresh.target_tx;
+            fprintf(stderr, "[sched] mif phy=%u tgt=%u delay=%u seen=%u "
+                    "aw=%u down=%u period=%u\n",
+                    fresh.phy_tx, fresh.target_tx, d, now_us,
+                    fresh.aw, fresh.down, fresh.period);
+            dbg_delay_n++;
+        }
+    }
     struct awdl_sched_peer *target = NULL;
     bool same = false;
     for (unsigned i = 0; i < AWDL_SCHED_PEERS; i++) {
@@ -339,6 +354,22 @@ static const struct awdl_sched_peer *best_peer(uint32_t now)
     return best;
 }
 
+/* Phy TX happens later than the target TX timestamp by this delay; the FCM363
+ * phase estimator subtracts it so slot boundaries stay aligned to the peer's
+ * real on-air clock instead of our receive timestamp. */
+static uint32_t peer_link_delay(const struct awdl_sched_peer *p)
+{
+    /* FCM363 awdl_sync_wire_phase: the peer's sync counter/deadline is
+     * stamped at its target_tx; the frame actually hit the air at phy_tx
+     * (later by the medium-access delay).  Our p->seen is the RX-descriptor
+     * hardware timestamp taken at phy_tx (+ propagation), so delay is
+     * phy_tx - target_tx.  Reject absurd values from a malformed frame. */
+    uint32_t d = p->phy_tx - p->target_tx;
+    if (d > 4u * 16384u)
+        return 0;
+    return d;
+}
+
 static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
                         uint32_t now, uint32_t start_guard_us,
                         uint32_t end_guard_us)
@@ -346,7 +377,8 @@ static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
     if (!peer_current(p, now) || !p->period || !ch)
         return false;
     uint32_t duration = (uint32_t)p->period * 4096u;
-    uint32_t elapsed = now - p->seen + (4u * p->period - p->down) * 1024u;
+    uint32_t elapsed = now - p->seen + (4u * p->period - p->down) * 1024u +
+                       peer_link_delay(p);
     unsigned slot = (p->aw / 4u + elapsed / duration) & 15u;
     unsigned into = elapsed % duration;
     if (p->channels[slot] != ch)
@@ -381,7 +413,7 @@ static uint8_t peer_channel_from_seq(const uint8_t seq[AWDL_SCHED_SLOTS])
 
 static void peer_phase(const struct awdl_sched_peer *p, uint32_t *phase_out)
 {
-    uint32_t anchor = p->seen - (64u - p->down) * 1024u;
+    uint32_t anchor = p->seen - (64u - p->down) * 1024u - peer_link_delay(p);
     *phase_out = anchor - (p->aw & 60u) * 16384u;
 }
 
@@ -404,6 +436,11 @@ bool awdl_sched_tx_window_open(uint32_t now_us)
      * BK's strict-window guard (13.5 ms end, 2 ms lead) for the larger
      * in-flight window used here. */
     return peer_window(p, g.channel, now_us, 1500u, 15000u);
+}
+
+void awdl_sched_set_mif_fast(bool fast)
+{
+    g.mif_fast = fast;
 }
 
 int awdl_sched_rx_slot(uint32_t now_us)
@@ -777,11 +814,12 @@ size_t awdl_sched_step(uint32_t now_us, uint8_t *out, size_t cap)
         m.phase_us = 0;
         m.cur_aw_seq = (uint16_t)(now_us >> 14);
     }
-    /* Limit MIF rate to 2/s.  Each MIF is a broadcast action frame on the
-     * MGMT queue; at 10/s (one per open slot) the Kestrel MGMT bulk-OUT
-     * endpoint runs out of WD/PLE pages after ~1500 frames (~2.5 min active)
-     * and every later TX fails with bulk-OUT timeout (-116).  Two per second
-     * keeps AWDL peer timing fresh while cutting page consumption 5x. */
+    /* Idle: keep MIF rate at 2/s.  Each MIF is a broadcast action frame on
+     * the MGMT queue; at 10/s the Kestrel MGMT bulk-OUT endpoint runs out of
+     * WD/PLE pages after ~1500 frames and every later TX fails (-116).
+     * During an active transfer send a MIF at the start of every open peer
+     * slot (like FCM363): Apple AWDL narrows our slots or tears down BA when
+     * MIFs are sparse. */
     if (post && g.have_last_mif && now_us - g.last_mif_us < 500000u)
         post = false;
     if (!post)

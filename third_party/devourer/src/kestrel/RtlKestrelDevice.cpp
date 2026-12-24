@@ -1441,12 +1441,6 @@ bool RtlKestrelDevice::prepare_tx_frame(const uint8_t *packet, size_t length,
                                               stf);
   if (use_data_q)
     ep = _tx_data_q;
-  {
-    const uint32_t txd_len = wd_len + kestrel::WD_INFO_LEN;
-    if (buf.size() >= txd_len)
-      kestrel_validate_final_frame(buf.data() + txd_len,
-                                   static_cast<uint32_t>(buf.size() - txd_len));
-  }
   out_buf = std::move(buf);
   out_ep = ep;
   out_aggregatable = aggregatable;

@@ -664,8 +664,40 @@ index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758
      }
  
  #if defined(MBEDTLS_ZLIB_SUPPORT)
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
+index eda11dc88215fa8a0fa25de9479caa84850214cf..91c38233ff571e5ebcbc129b632472ecd391137f 100644
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
+@@ -40,6 +40,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include <stdio.h>
+ 
+ #if LWIP_IPV6  /* don't build if not configured for use in lwipopts.h */
+ 
+@@ -1156,9 +1157,16 @@ ip6_output_if(struct pbuf *p, const ip6_addr_t *src, const ip6_addr_t *dest,
+       src_used = ip_2_ip6(ip6_select_source_address(netif, dest));
+       if ((src_used == NULL) || ip6_addr_isany(src_used)) {
+         /* No appropriate source address was found for this packet. */
+-        LWIP_DEBUGF(IP6_DEBUG | LWIP_DBG_LEVEL_SERIOUS, ("ip6_output: No suitable source address for packet.\n"));
+-        IP6_STATS_INC(ip6.rterr);
+-        return ERR_RTE;
++        fprintf(stderr, "[lwip] ip6_output no src idx=%d st0=0x%x\n",
++                netif ? (int)netif_get_index(netif) : -1,
++                netif ? (unsigned)netif_ip6_addr_state(netif, 0) : 0);
++        if (netif != NULL && !ip6_addr_isany(netif_ip6_addr(netif, 0))) {
++          src_used = netif_ip6_addr(netif, 0);
++        } else {
++          LWIP_DEBUGF(IP6_DEBUG | LWIP_DBG_LEVEL_SERIOUS, ("ip6_output: No suitable source address for packet.\n"));
++          IP6_STATS_INC(ip6.rterr);
++          return ERR_RTE;
++        }
+       }
+     }
+   }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
-index 005007eb73d8fda393c63c5eea59e76e803f4d56..d704207369747575fc6cbcda43044ab44049b73f 100755
+index 005007eb73d8fda393c63c5eea59e76e803f4d56..cd37366bd4d900ce5a503ec392699b12266a2aee 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 @@ -235,12 +235,14 @@ tcp_free_listen(struct tcp_pcb *pcb)
@@ -687,7 +719,21 @@ index 005007eb73d8fda393c63c5eea59e76e803f4d56..d704207369747575fc6cbcda43044ab4
      tcp_slowtmr();
    }
  }
-@@ -1297,11 +1299,18 @@ tcp_slowtmr_start:
+@@ -1289,19 +1291,30 @@ tcp_slowtmr_start:
+              * connect to somebody (i.e., we are in SYN_SENT). */
+             if (pcb->state != SYN_SENT) {
+               u8_t backoff_idx = LWIP_MIN(pcb->nrtx, sizeof(tcp_backoff) - 1);
+-              int calc_rto = ((pcb->sa >> 3) + pcb->sv) << tcp_backoff[backoff_idx];
+-              pcb->rto = (s16_t)LWIP_MIN(calc_rto, 0x7FFF);
++              int calc_rto = 1 << tcp_backoff[backoff_idx];
++              if (calc_rto < 1)
++                calc_rto = 1;
++              if (calc_rto > 2)
++                calc_rto = 2; /* AWDL: <= 1 s between recovery retries */
++              pcb->rto = (s16_t)calc_rto;
+             }
+ 
+             /* Reset the retransmission timer. */
              pcb->rtime = 0;
  
              /* Reduce congestion window and ssthresh. */
@@ -706,8 +752,19 @@ index 005007eb73d8fda393c63c5eea59e76e803f4d56..d704207369747575fc6cbcda43044ab4
              pcb->cwnd = pcb->mss;
              LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_slowtmr: cwnd %"TCPWNDSIZE_F
                                           " ssthresh %"TCPWNDSIZE_F"\n",
+@@ -1901,8 +1914,8 @@ tcp_alloc(u8_t prio)
+     /* As initial send MSS, we use TCP_MSS but limit it to 536.
+        The send MSS is updated when an MSS option is received. */
+     pcb->mss = INITIAL_MSS;
+-    pcb->rto = 3000 / TCP_SLOW_INTERVAL;
+-    pcb->sv = 3000 / TCP_SLOW_INTERVAL;
++    pcb->rto = 2; /* AWDL: 1 s initial retransmission timeout (2 ticks) */
++    pcb->sv = 2;
+     pcb->rtime = -1;
+     pcb->cwnd = 1;
+     pcb->tmr = tcp_ticks;
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
-index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42138f5c6d 100644
+index 428a6f48da78aa4afcf54287ccf5c512e52cd779..4a559fb22d45e3547c94618d6cda9624ab1a34f7 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 @@ -80,6 +80,109 @@ static u16_t tcp_optidx;
@@ -841,7 +898,17 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
          pcb->cwnd = pcb->ssthresh;
          pcb->bytes_acked = 0;
        }
-@@ -1246,6 +1354,8 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1241,11 +1349,16 @@ tcp_receive(struct tcp_pcb *pcb)
+       /* Reset the number of retransmissions. */
+       pcb->nrtx = 0;
+ 
+-      /* Reset the retransmission time-out. */
+-      pcb->rto = (s16_t)((pcb->sa >> 3) + pcb->sv);
++      /* Reset the retransmission time-out.  The slow timer ticks every
++       * TCP_SLOW_INTERVAL (500 ms); the RTT estimator stores sub-tick RTTs
++       * poorly and settled at 3 ticks (1.5 s), making every loss cost a
++       * 1.5 s stall.  AWDL RTT is ~40 ms, so one tick (500 ms) is ample. */
++      pcb->rto = 1;
  
        /* Record how much data this ACK acks */
        acked = (tcpwnd_size_t)(ackno - pcb->lastack);
@@ -850,7 +917,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
  
        /* Reset the fast retransmit variables. */
        pcb->dupacks = 0;
-@@ -1271,6 +1381,8 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1271,6 +1384,8 @@ tcp_receive(struct tcp_pcb *pcb)
            }
            LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_receive: congestion avoidance cwnd %"TCPWNDSIZE_F"\n", pcb->cwnd));
          }
@@ -859,7 +926,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
        }
        LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_receive: ACK for %"U32_F", unacked->seqno %"U32_F":%"U32_F"\n",
                                      ackno,
-@@ -1345,6 +1457,22 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1345,6 +1460,22 @@ tcp_receive(struct tcp_pcb *pcb)
        /* diff between this shouldn't exceed 32K since this are tcp timer ticks
           and a round-trip shouldn't be that long... */
        m = (s16_t)(tcp_ticks - pcb->rttest);
@@ -882,7 +949,16 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
  
        LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: experienced rtt %"U16_F" ticks (%"U16_F" msec).\n",
                                    m, (u16_t)(m * TCP_SLOW_INTERVAL)));
-@@ -1447,6 +1575,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1357,7 +1488,7 @@ tcp_receive(struct tcp_pcb *pcb)
+       }
+       m = (s16_t)(m - (pcb->sv >> 2));
+       pcb->sv = (s16_t)(pcb->sv + m);
+-      pcb->rto = (s16_t)((pcb->sa >> 3) + pcb->sv);
++      pcb->rto = 1; /* AWDL: one 500 ms slow-timer tick, see tcp_receive */
+ 
+       LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: RTO %"U16_F" (%"U16_F" milliseconds)\n",
+                                   pcb->rto, (u16_t)(pcb->rto * TCP_SLOW_INTERVAL)));
+@@ -1447,6 +1578,7 @@ tcp_receive(struct tcp_pcb *pcb)
          /* must be a duplicate of a packet that has already been correctly handled */
  
          LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_receive: duplicate seqno %"U32_F"\n", seqno));
@@ -890,7 +966,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
          tcp_ack_now(pcb);
        }
      }
-@@ -1538,6 +1667,8 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1538,6 +1670,8 @@ tcp_receive(struct tcp_pcb *pcb)
  #endif /* TCP_QUEUE_OOSEQ */
  
          pcb->rcv_nxt = seqno + tcplen;
@@ -899,7 +975,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
  
          /* Update the receiver's (our) window. */
          LWIP_ASSERT("tcp_receive: tcplen > rcv_wnd\n", pcb->rcv_wnd >= tcplen);
-@@ -1622,7 +1753,18 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1622,7 +1756,18 @@ tcp_receive(struct tcp_pcb *pcb)
  
  
          /* Acknowledge the segment(s). */
@@ -919,7 +995,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
  
  #if LWIP_TCP_SACK_OUT
          if (LWIP_TCP_SACK_VALID(pcb, 0)) {
-@@ -1643,6 +1785,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1643,6 +1788,7 @@ tcp_receive(struct tcp_pcb *pcb)
  
        } else {
          /* We get here if the incoming segment is out-of-sequence. */
@@ -927,7 +1003,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
  
  #if TCP_QUEUE_OOSEQ
          /* We queue the segment on the ->ooseq queue. */
-@@ -1873,6 +2016,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1873,6 +2019,7 @@ tcp_receive(struct tcp_pcb *pcb)
        }
      } else {
        /* The incoming segment is not within the window. */
@@ -935,7 +1011,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
        tcp_send_empty_ack(pcb);
      }
    } else {
-@@ -1965,6 +2109,13 @@ tcp_parseopt(struct tcp_pcb *pcb)
+@@ -1965,6 +2112,13 @@ tcp_parseopt(struct tcp_pcb *pcb)
              LWIP_ASSERT("window not at default value", pcb->rcv_wnd == TCPWND_MIN16(TCP_WND));
              LWIP_ASSERT("window not at default value", pcb->rcv_ann_wnd == TCPWND_MIN16(TCP_WND));
              pcb->rcv_wnd = pcb->rcv_ann_wnd = TCP_WND;
@@ -950,10 +1026,18 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42
            break;
  #endif /* LWIP_WND_SCALE */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
-index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65fbd15356e 100644
+index 724df1097ca42f794253f49788188cd8b1871612..ff26ab35f414edf59c93c86e8a9c80851ea1bf93 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
-@@ -78,6 +78,22 @@
+@@ -61,6 +61,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include <stdio.h>
+ 
+ #if LWIP_TCP /* don't build if not configured for use in lwipopts.h */
+ 
+@@ -78,6 +79,23 @@
  #include "lwip/sys.h"
  #endif
  
@@ -963,6 +1047,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
 +volatile uint32_t lwip_ack_wnd_max;
 +volatile uint32_t lwip_ack_wnd_last;
 +volatile uint64_t lwip_ack_wnd_sum;
++volatile uint32_t lwip_tx_retx_out, lwip_tx_retx_busy;
 +
 +void lwip_tcp_ack_wnd_reset(void)
 +{
@@ -976,7 +1061,85 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
  #include <string.h>
  
  #ifdef LWIP_HOOK_FILENAME
-@@ -1490,6 +1506,15 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
+@@ -131,13 +149,37 @@ static err_t tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct
+ static struct netif *
+ tcp_route(const struct tcp_pcb *pcb, const ip_addr_t *src, const ip_addr_t *dst)
+ {
++  struct netif *netif = NULL;
+   LWIP_UNUSED_ARG(src); /* in case IPv4-only and source-based routing is disabled */
+ 
+   if ((pcb != NULL) && (pcb->netif_idx != NETIF_NO_INDEX)) {
+-    return netif_get_by_index(pcb->netif_idx);
+-  } else {
+-    return ip_route(src, dst);
++    netif = netif_get_by_index(pcb->netif_idx);
++  }
++  if (netif == NULL) {
++    netif = ip_route(src, dst);
+   }
++  if (netif == NULL) {
++    struct netif *n;
++    fprintf(stderr,
++            "[lwip] tcp_route FAIL idx=%d src_any=%d dst_any=%d v6src=%d v6dst=%d\n",
++            pcb ? (int)pcb->netif_idx : -99,
++            src ? (int)ip_addr_isany(src) : -1,
++            dst ? (int)ip_addr_isany(dst) : -1,
++            src ? (int)IP_IS_V6(src) : -1,
++            dst ? (int)IP_IS_V6(dst) : -1);
++    for (n = netif_list; n != NULL; n = n->next) {
++      fprintf(stderr,
++              "[lwip] netif %c%c idx=%d flags=0x%x up=%d link=%d ip6st0=0x%x\n",
++              n->name[0], n->name[1], (int)netif_get_index(n),
++              (unsigned)n->flags, (int)netif_is_up(n),
++              (int)netif_is_link_up(n), (unsigned)netif_ip6_addr_state(n, 0));
++    }
++    /* Single-interface D1S AWDL bridge: a transient route/source-state
++       glitch must not abort an in-flight upload. */
++    if (netif_list != NULL && netif_list->next == NULL)
++      netif = netif_list;
++  }
++  return netif;
+ }
+ 
+ /**
+@@ -1247,6 +1289,11 @@ tcp_output(struct tcp_pcb *pcb)
+   LWIP_ASSERT_CORE_LOCKED();
+ 
+   LWIP_ASSERT("tcp_output: invalid pcb", pcb != NULL);
++  /* AWDL TX bound: the Kestrel MAC gives up on frames still queued when the
++   * peer leaves the channel. Keep the in-flight window small enough that the
++   * 15 ms TX end guard drains it (was 0.63..2 MB peer window). */
++  if (pcb->mss && pcb->cwnd > (tcpwnd_size_t)(280U * pcb->mss))
++    pcb->cwnd = (tcpwnd_size_t)(280U * pcb->mss);
+   /* pcb->state LISTEN not allowed here */
+   LWIP_ASSERT("don't call tcp_output for listen-pcbs",
+               pcb->state != LISTEN);
+@@ -1296,7 +1343,15 @@ tcp_output(struct tcp_pcb *pcb)
+   if (ip_addr_isany(&pcb->local_ip)) {
+     const ip_addr_t *local_ip = ip_netif_get_local_ip(netif, &pcb->remote_ip);
+     if (local_ip == NULL) {
+-      return ERR_RTE;
++      const ip_addr_t *fallback = netif_ip_addr6(netif, 0);
++      fprintf(stderr, "[lwip] tcp local_ip NULL idx=%d st0=0x%x fbany=%d\n",
++              (int)netif_get_index(netif),
++              (unsigned)netif_ip6_addr_state(netif, 0),
++              fallback ? (int)ip_addr_isany(fallback) : -1);
++      if (fallback != NULL && !ip_addr_isany(fallback))
++        local_ip = fallback;
++      else
++        return ERR_RTE;
+     }
+     ip_addr_copy(pcb->local_ip, *local_ip);
+   }
+@@ -1468,6 +1523,7 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
+   if (tcp_output_segment_busy(seg)) {
+     /* This should not happen: rexmit functions should have checked this.
+        However, since this function modifies p->len, we must not continue in this case. */
++    lwip_tx_retx_busy++;
+     LWIP_DEBUGF(TCP_RTO_DEBUG | LWIP_DBG_LEVEL_SERIOUS, ("tcp_output_segment: segment busy\n"));
+     return ERR_OK;
+   }
+@@ -1490,6 +1546,15 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
  
    pcb->rcv_ann_right_edge = pcb->rcv_nxt + pcb->rcv_ann_wnd;
  
@@ -992,7 +1155,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
    /* Add any requested options.  NB MSS option is only set on SYN
       packets, so ignore it here */
    /* cast through void* to get rid of alignment warnings */
-@@ -1536,8 +1561,12 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
+@@ -1536,8 +1601,12 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
    }
  
    if (pcb->rttest == 0) {
@@ -1005,7 +1168,23 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
  
      LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_output_segment: rtseq %"U32_F"\n", pcb->rtseq));
    }
-@@ -1779,12 +1808,19 @@ tcp_rexmit(struct tcp_pcb *pcb)
+@@ -1549,6 +1618,7 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
+   if (len == 0) {
+     /** Exclude retransmitted segments from this count. */
+     MIB2_STATS_INC(mib2.tcpoutsegs);
++    lwip_tx_retx_out++;
+   }
+ 
+   seg->p->len -= len;
+@@ -1737,6 +1807,7 @@ tcp_rexmit(struct tcp_pcb *pcb)
+   /* Give up if the segment is still referenced by the netif driver
+      due to deferred transmission. */
+   if (tcp_output_segment_busy(seg)) {
++    lwip_tx_retx_busy++;
+     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_rexmit busy\n"));
+     return ERR_VAL;
+   }
+@@ -1779,12 +1850,19 @@ tcp_rexmit(struct tcp_pcb *pcb)
   *
   * @param pcb the tcp_pcb for which to retransmit the first unacked segment
   */
@@ -1025,7 +1204,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
      /* This is fast retransmit. Retransmit the first unacked segment. */
      LWIP_DEBUGF(TCP_FR_DEBUG,
                  ("tcp_receive: dupacks %"U16_F" (%"U32_F
-@@ -1792,11 +1828,16 @@ tcp_rexmit_fast(struct tcp_pcb *pcb)
+@@ -1792,11 +1870,16 @@ tcp_rexmit_fast(struct tcp_pcb *pcb)
                   (u16_t)pcb->dupacks, pcb->lastack,
                   lwip_ntohl(pcb->unacked->tcphdr->seqno)));
      if (tcp_rexmit(pcb) == ERR_OK) {
@@ -1042,7 +1221,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65f
        if (pcb->ssthresh < (2U * pcb->mss)) {
          LWIP_DEBUGF(TCP_FR_DEBUG,
                      ("tcp_receive: The minimum value for ssthresh %"TCPWNDSIZE_F
-@@ -1861,6 +1902,14 @@ tcp_output_alloc_header(struct tcp_pcb *pcb, u16_t optlen, u16_t datalen,
+@@ -1861,6 +1944,14 @@ tcp_output_alloc_header(struct tcp_pcb *pcb, u16_t optlen, u16_t datalen,
      seqno_be, pcb->local_port, pcb->remote_port, TCP_ACK,
      TCPWND_MIN16(RCV_WND_SCALE(pcb, pcb->rcv_ann_wnd)));
    if (p != NULL) {

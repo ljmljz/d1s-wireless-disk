@@ -169,11 +169,12 @@ static uint32_t g_tx_bars;
 static uint64_t g_tx_qos_frames, g_tx_plain_frames, g_tx_ba_off_frames;
 static uint32_t g_tx_ba_starts, g_tx_delba_idle, g_tx_delba_rx;
 static uint64_t g_rx_active_until_us;
-static uint64_t g_open_us, g_sched_open_us, g_active_ext_us, g_loop_last_us;
+static uint64_t g_peer_rx_until_us, g_peer_rx_events, g_tx_present_us;
+static uint64_t g_open_us, g_sched_open_us, g_txopen_us, g_active_ext_us, g_loop_last_us;
 static bool g_rx_ba_enable = true;
 static bool g_rx_amsdu_enable = true;
 static bool g_rx_reorder_enable = true;
-#define TX_AMPDU_MAX 32
+#define TX_AMPDU_MAX 64 /* match iPhone's 64-frame BlockAck window */
 static bool g_tx_ampdu_enable;
 static bool g_tx_ba_hw_on;
 static struct awdl_ba_tx g_tx_ba;
@@ -279,6 +280,7 @@ extern uint64_t g_kestrel_seq_gap_events, g_kestrel_seq_dup_events;
 extern uint32_t g_kestrel_seq_next, g_kestrel_seq_lastgap;
 extern volatile uint32_t lwip_tx_fr_seq, lwip_tx_fr_ack, lwip_tx_fr_len,
                         lwip_tx_fr_mismatch;
+extern volatile uint32_t lwip_tx_retx_out, lwip_tx_retx_busy;
 
 #define PERF_SAMPLES 64
 struct perf_snap {
@@ -909,6 +911,12 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     }
     if (len >= 2 && f[0] == 0xd0)
         g_rx_action_frames++;
+    if (len >= 24 && memcmp(f + 4, k_awdl_self_mac, 6) == 0 &&
+        !(f[10] & 1) && memcmp(f + 10, k_awdl_self_mac, 6) != 0)
+    {
+        g_peer_rx_until_us = host_mono_us() + 12000;
+        g_peer_rx_events++;
+    }
     if (len >= 24 && memcmp(f + 10, k_awdl_self_mac, 6) != 0) {
         const uint8_t *pm = awdl_sched_peer_mac(tsfl);
         if (pm && memcmp(pm, f + 10, 6) == 0)
@@ -1370,60 +1378,6 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
     }
     if (len > TXQ_FRAME_MAX)
         return -1;
-    /* Validate the final 802.11 QoS/plain data frame's TCP checksum and
-     * count data frames reaching the bridge (drop detection). */
-    if (len > 160 && (f[0] == 0x88 || f[0] == 0x08)) {
-        uint32_t hdr = f[0] == 0x88 ? 26u : 24u;
-        const uint8_t *ip6 = f + hdr + 16;
-        if (len >= hdr + 16u + 40u + 20u && ip6[0] >> 4 == 6 &&
-            ip6[6] == 6) {
-            g_bridge_data_frames++;
-            uint32_t pl4 = ((uint32_t)ip6[4] << 8) | ip6[5];
-            if ((uint32_t)(hdr + 16u) + 40u + pl4 == len) {
-                uint32_t sum = 0;
-                sum = csum16_add(sum, ip6 + 8, 32);
-                sum += (pl4 >> 16) & 0xffffu;
-                sum += pl4 & 0xffffu;
-                sum += 6u;
-                sum = csum16_add(sum, ip6 + 40, pl4);
-                while (sum >> 16)
-                    sum = (sum & 0xffffu) + (sum >> 16);
-                if (sum == 0xffffu) {
-                    g_bridge_ck_ok++;
-                } else {
-                    g_bridge_ck_bad++;
-                    const uint8_t *tcp = ip6 + 40;
-                    g_bridge_ck_lastbad_seq =
-                        ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
-                        ((uint32_t)tcp[6] << 8) | tcp[7];
-                }
-                {
-                const uint8_t *tcp = ip6 + 40;
-                uint32_t doff = (uint32_t)(tcp[12] >> 4) * 4u;
-                if (doff >= 20u && doff <= pl4) {
-                    uint32_t tseq =
-                        ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
-                        ((uint32_t)tcp[6] << 8) | tcp[7];
-                    uint32_t dlen = pl4 - doff;
-                    if (g_bridge_seq_valid) {
-                        if (tseq == g_bridge_seq_next) {
-                        } else if ((int32_t)(tseq - g_bridge_seq_next) > 0) {
-                            g_bridge_seq_gap_events++;
-                            g_bridge_seq_lastgap = tseq;
-                        } else {
-                            g_bridge_seq_dup_events++;
-                        }
-                    }
-                    if (!g_bridge_seq_valid ||
-                        (int32_t)(tseq + dlen - g_bridge_seq_next) > 0) {
-                        g_bridge_seq_next = tseq + dlen;
-                        g_bridge_seq_valid = 1;
-                    }
-                }
-                }
-            }
-        }
-    }
     g_txb[g_txb_n].len = (uint16_t)len;
     memcpy(g_txb[g_txb_n].data, f, len);
     g_txb_enq_us[g_txb_n] = host_mono_us();
@@ -2537,7 +2491,15 @@ int main(int argc, char **argv)
                 mif_tx_count++;
             uint64_t mono_now = host_mono_us();
             bool sched_open = awdl_sched_window_open(now_us);
-            bool tx_open = awdl_sched_tx_window_open(now_us);
+            bool sched_tx_open = awdl_sched_tx_window_open(now_us);
+            /* FCM363: an iPhone receiving from us advertises only a few ch149
+             * slots but stays on channel and ACKs within ~0.4 ms while it is
+             * present; once it leaves, its ACKs/BA stop.  Extend TX for the
+             * 12 ms peer-RX window during an active upload only. */
+            bool tx_present = g_peer_rx_until_us > mono_now &&
+                              g_tx_ba_inited &&
+                              g_tx_ba.state == AWDL_BA_ACTIVE;
+            bool tx_open = sched_tx_open; /* isolate exp280 phase test */
             if (g_tx_ba_inited) {
                 uint64_t tnow = host_mono_us();
                 enum awdl_ba_tx_state ba_prev = g_tx_ba.state;
@@ -2608,6 +2570,10 @@ int main(int argc, char **argv)
                     g_active_ext_us += dt;
                 if (open)
                     g_open_us += dt;
+                if (tx_open)
+                    g_txopen_us += dt;
+                if (tx_present && !sched_tx_open)
+                    g_tx_present_us += dt;
             }
             g_loop_last_us = mono_now;
             if (open != last_open) {
@@ -2800,7 +2766,8 @@ int main(int argc, char **argv)
                             "bdat=%llu bck=%llu/%llu bckseq=%u "
                             "kck=%llu/%llu kckseq=%u bseqgap=%llu bseqdup=%llu "
                             "kseqgap=%llu kseqdup=%llu "
-                            "frseq=%u fra=%u frlen=%u frmis=%u baw=%u\n",
+                            "frseq=%u fra=%u frlen=%u frmis=%u retxout=%u "
+                            "retxbusy=%u linkretx=%llu baw=%u\n",
                             (unsigned)td[1], (unsigned)td[8],
                             (unsigned)td[2], (unsigned)td[0],
                             (unsigned)td[7], (unsigned)td[3],
@@ -2843,6 +2810,9 @@ int main(int argc, char **argv)
                             (unsigned)lwip_tx_fr_seq, (unsigned)lwip_tx_fr_ack,
                             (unsigned)lwip_tx_fr_len,
                             (unsigned)lwip_tx_fr_mismatch,
+                            (unsigned)lwip_tx_retx_out,
+                            (unsigned)lwip_tx_retx_busy,
+                            (unsigned long long)g_tx_tcp_rexmit_frames,
                             (unsigned)g_tx_ba.window);
                 }
             }
@@ -2896,7 +2866,8 @@ int main(int argc, char **argv)
                     fprintf(stderr,
                             "[airdropd] AWDL ch=%u pinned=%d rxdata=%llu agg=%llu "
                             "rxbytes=%llu rate=0x%x/0x%x bw=%u tx=%llu fail=%llu "
-                            "openms=%llu schedms=%llu extms=%llu dt=%llums\n",
+                            "openms=%llu schedms=%llu txopenms=%llu extms=%llu "
+                            "presms=%llu rxev=%llu sbusy=%d dt=%llums\n",
                             current_channel, pin_channel,
                             (unsigned long long)g_rx_data_frames,
                             (unsigned long long)g_rx_agg_frames,
@@ -2906,7 +2877,11 @@ int main(int argc, char **argv)
                             (unsigned long long)g_tx_fail,
                             (unsigned long long)(g_open_us / 1000ull),
                             (unsigned long long)(g_sched_open_us / 1000ull),
+                            (unsigned long long)(g_txopen_us / 1000ull),
                             (unsigned long long)(g_active_ext_us / 1000ull),
+                            (unsigned long long)(g_tx_present_us / 1000ull),
+                            (unsigned long long)g_peer_rx_events,
+                            (int)g_send_busy,
                             (unsigned long long)dt_ms);
                     uint64_t txsub = 0, txfail = 0;
                     uint32_t txinfl = 0;

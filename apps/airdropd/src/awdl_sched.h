@@ -31,6 +31,8 @@ struct awdl_sched_peer {
     uint32_t seen;
     uint32_t sequence_seen;
     uint32_t updated;
+    uint32_t phy_tx;
+    uint32_t target_tx;
 };
 
 int awdl_sched_init(const uint8_t local_mac[6], const char *instance,
@@ -39,6 +41,7 @@ int awdl_sched_learn(const uint8_t *frame, size_t len, uint32_t now_us);
 size_t awdl_sched_step(uint32_t now_us, uint8_t *out, size_t cap);
 bool awdl_sched_window_open(uint32_t now_us);
 bool awdl_sched_tx_window_open(uint32_t now_us);
+void awdl_sched_set_mif_fast(bool fast);
 bool awdl_sched_has_peer(uint32_t now_us);
 const uint8_t *awdl_sched_peer_mac(uint32_t now_us);
 uint8_t awdl_sched_channel(void);

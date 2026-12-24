@@ -1,6 +1,8 @@
 # 07 · D1s AirDrop 接收吞吐：从 0.385 到 10 MB/s
 
-> 最新进展（2026-12-24，实验 247–264，**D1s → iPhone 发送方向**）：修复 Kestrel AX TX 描述符 `WD_PAGE`（dword0 bit7）、切换到 1024/4096 槽 AWDL TXQ + 9/16 帧 USB 聚合批处理、POSIX 对齐 256 KiB SD 读（11 MB/s）、2 MB TCP sndbuf、以及 AWDL TX 时隙末尾 15 ms guard（防止 MAC 在 iPhone 离信道时静默丢弃队列帧）。10 MiB `send10m.bin`：`/Upload header` → 最后进度 **2.995 s = 3.50 MB/s**（十进制；3.34 MiB/s），含 HTTP 响应到 upload end 3.67 s / 2.86 MB/s；本轮 `tls_wait_ms=0`、`dupacks=33`、`fr=11`、`rtos=1`，瓶颈是发送线程串行 `read_ms=789 + tls_wr_ms=2105`（CE AES-CTR 0.34 s、GHASH 0.21 s、其余 mbedTLS/lwIP/拷贝 1.56 s）。修复前 80 MB `IMG_4274.MOV` 基线 82.99 s = 1.06 MB/s。
+> 最新进展（2026-12-24，实验 283，**D1s → iPhone 发送方向**）：80 MB `IMG_4274.MOV` 完整上传 `header→last progress` **23.924 s / 3.638 MB/s**（upload end 24.874 s / 3.531 MB/s）；详见 §9（exp282 26.549 s / 3.28 MB/s、exp276c 43.453 s / 2.00 MB/s）。10 MiB 最佳仍为 exp264 的 3.50 MB/s，见 §8。
+>
+> 历史基线（实验 247–264）：修复 Kestrel AX TX 描述符 `WD_PAGE`（dword0 bit7）、切换到 1024/4096 槽 AWDL TXQ + 9/16 帧 USB 聚合批处理、POSIX 对齐 256 KiB SD 读（11 MB/s）、2 MB TCP sndbuf、以及 AWDL TX 时隙末尾 15 ms guard（防止 MAC 在 iPhone 离信道时静默丢弃队列帧）。10 MiB `send10m.bin`：`/Upload header` → 最后进度 **2.995 s = 3.50 MB/s**（十进制；3.34 MiB/s），含 HTTP 响应到 upload end 3.67 s / 2.86 MB/s；本轮 `tls_wait_ms=0`、`dupacks=33`、`fr=11`、`rtos=1`，瓶颈是发送线程串行 `read_ms=789 + tls_wr_ms=2105`（CE AES-CTR 0.34 s、GHASH 0.21 s、其余 mbedTLS/lwIP/拷贝 1.56 s）。修复前 80 MB `IMG_4274.MOV` 基线 82.99 s = 1.06 MB/s。
 >
 > 最新进展（2026-12-21，实验 180）：RTL8852CU + CE AES-CTR/GHASH 重叠，iPhone 87,820,487 B 完整上传 23.65 s、主文件净吞吐 3.71 MB/s（perf `total_MBps=4.10`，开窗 7.20 MB/s，`out/perf/live180.log`，CRC `8b611ae9`），`commit=1 rc=0`；TLS CPU 4.87 s，主瓶颈转为 SD 写卡 `fwrite_us=13.69 s`（约 6.4 MB/s）与 `feed_ms=8.09 s`。
 >
@@ -414,3 +416,26 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 
 `patches/01-melis-kernel.patch`（`rtconfig.h`：`RT_LWIP_TCP_SND_BUF 1460*360 → 1460*1400`、`RT_LWIP_TCP_SEG_NUM 2048 → 4096`）与 `patches/03-lwip-mbedtls.patch`（lwIP TX 诊断/计数器、`TCP_SLOW_INTERVAL` 保持 500 ms 等）已按当前 SDK 树重新生成并更新 `patches/SHA256SUMS`；`scripts/apply-sdk-patch.sh` 说明/标记更新为 `rtl8852cu-sdk-exp264.applied`。新增 SDK 树相对基线仅 `lwipopts.h`、`tcp.c/tcp_in.c/tcp_out.c` 与 `rtconfig.h` 有变化，均已折入补丁。
 
+
+## 9. D1S → iPhone 发送方向续：实验 265–283（2026-12-24）
+
+> 口径同上：10 MiB/80 MB 的 `/Upload header` → 最后一条 `send progress`；另列 upload end（含剩余尾部与 200 响应）。80 MB 文件为 `/mnt/E/airdrop/IMG_4274.MOV`，87,820,487 B；最后一条 progress 为 87,031,808 B。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 265–267b | 预读线程上下文修复（`ctx=&fc.pf`），保留双 256 KiB 对齐读 | 10 MiB **3.448 s / 3.04 MB/s** | `read_ms` 0.18–0.36 s；`rt_mutex_take` 断言消失 |
+| 269b | `RT_LWIP_ETHTHREAD_MBOX_SIZE=64` 修复 512 B 以太线程栈 | 80 MB 51.25 s / **1.71 MB/s**（upload end 55.06 s / 1.61） | 此前 82.99 s / 1.06 MB/s |
+| 272–275 | FCM363 MIF 每槽/raw cur_aw_seq/直接减 delay、pace、plain TX 等试验 | 1.0–1.6 MB/s，均回退 | BA holes/RTO 激增；exp275 10 MiB 7.065 s / 1.48 MB/s |
+| 276c | **BAR interval 1 s→100 ms**（`AWDL_BA_BAR_INTERVAL_US=100000`） | 80 MB 43.453 s / **2.00 MB/s**（按最后 progress；全文件 2.02），upload end 44.300 s / **1.98 MB/s** | `rtos=20`、`fr=67`、`tls_wait_ms=30187`、`ba_holes=0`；Devourer 文档确认 BAR 推进 iPhone BA 窗口；保留 |
+| 277–279 | FCM363 peer-present 12 ms 扩展 + 诊断 `presms/rxev/sbusy` | 10 MiB 2.54/0.75 MB/s；无收益 | `rxev=3158` 但 `presms=46 ms`，iPhone 出广告槽位即不回 ACK；已关闭扩展（仅留诊断）；发现/同步 `awdl_sched.c` SDK 编译副本 |
+| 280 | **wire-phase 修正**：`delay=phy_tx-target_tx`，用 RX 描述符 tsfl；phase 减 delay、elapsed 加 delay | 80 MB 41.817 s / **2.08 MB/s**（全文件 2.10），upload end 43.701 s / 2.01 MB/s | 比 exp276c 略好；`rtos=17`、`fr=100` |
+| 281 | **lwIP TCP RTO 500 ms**（原 `pcb->rto=3` ticks=1.5 s；改 1 tick，初始/退避上限 2 ticks） | 前 40 MB 10.8 s / **~3.9 MB/s**，51.38 MB 时 `ERR_RTE/EHOSTUNREACH` 中止 | RTO 事件更密但更短；需要 route 修复 |
+| 282 | lwIP `tcp_route`/`ip6_output_if` 诊断 + 单 netif/源地址回退；保留 RTO 500 ms | 80 MB 26.549 s / **3.28 MB/s**（全文件 3.31），upload end 27.449 s / **3.20 MB/s** | 完整成功；`rtos=52`、`fr=315`、`ba_holes=7024`；未触发回退日志；保留 |
+| **283** | **`TX_AMPDU_MAX 32→64`**（匹配 iPhone 64 帧 BA window + Kestrel 硬件上限），其余同 exp282 | **80 MB 23.924 s / 3.64 MB/s（全文件 3.67）**，upload end 24.874 s / **3.53 MB/s** | `ba_bits_avg_x10=99`（9.9 MPDU/BA）、`ba_bits_max=64`、`ba_holes=503`、`rtos=47`、`fr=109`；比 exp282 快约 10%，当前 TX 最佳；CRC `ea7248c1` |
+
+**保留改动**：预读线程（`ctx=&fc.pf`）、boot mbox 修复、BAR 100 ms、`awdl_sched.c` 正确 wire-phase、lwIP RTO 500 ms/≤1 s 退避、lwIP 路由/源地址回退、`TX_AMPDU_MAX=64`、SDK 同步与补丁更新。
+**已回退/仅诊断**：旧 QoS seq 复用、14 MB/s pace、plain TX（关闭 `--tx-ampdu`）、MIF fast/raw aw_seq、peer-present TX 扩展（`presms/rxev/sbusy` 仅保留诊断；`tx_open` 仍仅 `sched_tx_open`）。
+**未完成/下一步**：
+1. 共享 `awdl_sched.c` phase 与 lwIP RTO/route 改动后**复测 RX 回归**（iPhone→D1s，上一版最佳 exp206 5.16 MB/s / 17.02 s）。
+2. 80 MB 仍 47 次 RTO、109 次 fast retrans；下一步降低边界丢包、评估更大的 USB TX 块/聚合与 500 ms RTO/时隙唤醒协同；10 MB/s 尚未达到，当前 80 MB 为 3.64 MB/s（最后一 progress）/3.53 MB/s（upload end）。
+3. `docs/04-airdrop.md` TX 实现说明与 `DEBUG.md §5.32` 已更新；SDK 补丁 `patches/01-melis-kernel.patch`、`patches/03-lwip-mbedtls.patch` 和 `SHA256SUMS` 已更新至 exp283（`apply-sdk-patch.sh` 标记 `rtl8852cu-sdk-exp283.applied`）。
