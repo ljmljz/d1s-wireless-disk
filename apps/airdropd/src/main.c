@@ -7,6 +7,7 @@
 #include <time.h>
 #include <rtthread.h>
 #include <ktimer.h>
+#include <finsh.h>
 
 #include "airdrop.h"
 #include "airdrop_ble.h"
@@ -155,20 +156,60 @@ static uint64_t g_rx_mgmt_other, g_rx_ctrl_frames;
 static uint16_t g_rx_last_rate;
 static uint8_t g_rx_last_bw;
 static uint16_t g_ba_seq;
+struct rx_ba_req_state {
+    bool valid;
+    uint8_t peer[6];
+    uint8_t token;
+    uint16_t ssn;
+    uint16_t window;
+};
+static struct rx_ba_req_state g_rx_ba_req[AWDL_RX_REORDER_TIDS];
 static uint64_t g_tx_frames, g_tx_fail;
+static uint32_t g_tx_bars;
+static uint64_t g_tx_qos_frames, g_tx_plain_frames, g_tx_ba_off_frames;
+static uint32_t g_tx_ba_starts, g_tx_delba_idle, g_tx_delba_rx;
 static uint64_t g_rx_active_until_us;
 static uint64_t g_open_us, g_sched_open_us, g_active_ext_us, g_loop_last_us;
 static bool g_rx_ba_enable = true;
 static bool g_rx_amsdu_enable = true;
 static bool g_rx_reorder_enable = true;
-#define TX_AMPDU_MAX 16
+#define TX_AMPDU_MAX 32
 static bool g_tx_ampdu_enable;
 static bool g_tx_ba_hw_on;
 static struct awdl_ba_tx g_tx_ba;
 static bool g_tx_ba_inited;
 static uint8_t g_tx_ba_peer[6];
+/* When a manual send (asend) is active, lock the AWDL scheduler preference to
+ * that peer so stray data frames from another AWDL peer (e.g. a PC nekodrop
+ * probing the board) cannot flip the TX-slot schedule to the wrong device.
+ * With multiple AWDL peers, following the wrong peer's 15/16 slot map makes
+ * the board transmit while the transfer target is off-channel, causing peer
+ * DELBA storms and TCP resets. */
+static bool g_prefer_locked;
+static uint8_t g_prefer_lock_mac[6];
+/* Per-action-frame AWDL scheduler dumps ([diag] seqchg/tlv4/tlv18/tlv24) are
+ * extremely chatty with more than one AWDL peer (peer alternation makes every
+ * action frame "changed"), and stderr to the 115200 UART blocks the main loop
+ * for milliseconds per line. Keep them off the hot path by default. */
+static bool g_log_diag;
 static uint64_t g_rx_amsdu_frames;
 static uint64_t g_rx_any_frames, g_rx_action_frames;
+/* TX feedback observed on air: peer BlockAck (0x94) bitmaps show how many
+ * MPDUs the receiver acknowledged per aggregate, i.e. whether the Kestrel
+ * MAC actually formed A-MPDUs; plain ACKs (0xd4) indicate single MPDUs. */
+static uint64_t g_rx_ba_frames, g_rx_ba_bits_sum, g_rx_ba_bits_max;
+static uint64_t g_rx_ba_zero_bits, g_rx_ba_span_bits, g_rx_ba_holes_max;
+uint64_t g_bridge_data_frames, g_bridge_ck_ok, g_bridge_ck_bad;
+uint32_t g_bridge_ck_lastbad_seq;
+uint64_t g_bridge_seq_gap_events, g_bridge_seq_dup_events;
+uint32_t g_bridge_seq_next, g_bridge_seq_lastgap;
+uint8_t g_bridge_seq_valid;
+static uint32_t g_tx_qos_first_seq, g_tx_qos_last_seq, g_tx_qos_seq_count;
+static uint32_t g_tx_qos_seq_bad;
+static int32_t g_ba_ssn_behind_min = 99999, g_ba_ssn_behind_max = -99999;
+static int64_t g_ba_ssn_behind_sum;
+static uint64_t g_ba_ssn_deep;
+static uint64_t g_rx_ack_frames;
 static uint64_t g_rx_open_frames, g_rx_closed_frames, g_rx_slot_hist[16];
 static uint64_t g_poll_calls, g_poll_frames, g_poll_us;
 static uint32_t g_rxdma_st0, g_rxpkt0;
@@ -222,6 +263,22 @@ extern volatile uint64_t gcm_diag_sw_bytes;
 extern volatile uint64_t gcm_diag_updates;
 extern void lwip_gcm_diag_reset(void);
 extern void lwip_tcp_diag_reset(void);
+extern void lwip_tcp_tx_diag(uint32_t out[12]);
+extern void lwip_tcp_tx_counters(uint32_t out[8]);
+extern void lwip_tcp_tx_rtt(uint32_t out[6]);
+extern uint64_t g_kestrel_tx_agg_calls, g_kestrel_tx_agg_frames,
+                g_kestrel_tx_agg_urbs, g_kestrel_tx_single;
+extern uint64_t g_tx_tcp_data_frames, g_tx_tcp_rexmit_frames;
+extern uint64_t g_tx_tcp_ck_ok, g_tx_tcp_ck_bad;
+extern uint32_t g_tx_tcp_ck_lastbad_seq;
+extern uint64_t g_tx_seq_gap_events, g_tx_seq_gap_bytes,
+                g_tx_seq_dup_events;
+extern uint64_t g_kestrel_tcpck_ok, g_kestrel_tcpck_bad;
+extern uint32_t g_kestrel_tcpck_lastseq;
+extern uint64_t g_kestrel_seq_gap_events, g_kestrel_seq_dup_events;
+extern uint32_t g_kestrel_seq_next, g_kestrel_seq_lastgap;
+extern volatile uint32_t lwip_tx_fr_seq, lwip_tx_fr_ack, lwip_tx_fr_len,
+                        lwip_tx_fr_mismatch;
 
 #define PERF_SAMPLES 64
 struct perf_snap {
@@ -805,6 +862,50 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             g_rx_mgmt_other++;
         else if (ftype == 0x04u)
             g_rx_ctrl_frames++;
+        if (f[0] == 0x94u && len >= 28u) {
+            unsigned bits = 0;
+            for (unsigned bi = 20; bi < 28; bi++)
+                bits += (unsigned)__builtin_popcount((unsigned)f[bi]);
+            g_rx_ba_frames++;
+            g_rx_ba_bits_sum += bits;
+            if (bits > g_rx_ba_bits_max)
+                g_rx_ba_bits_max = bits;
+            {
+                uint64_t bm = 0;
+                for (unsigned bi = 0; bi < 8u; bi++)
+                    bm |= (uint64_t)f[20u + bi] << (8u * bi);
+                unsigned hi = 0;
+                for (unsigned bi = 64; bi > 0; bi--) {
+                    if (bm & (1ull << (bi - 1))) {
+                        hi = bi;
+                        break;
+                    }
+                }
+                unsigned zeros = hi > bits ? hi - bits : 0;
+                g_rx_ba_span_bits += hi;
+                g_rx_ba_zero_bits += zeros;
+                if (zeros > g_rx_ba_holes_max)
+                    g_rx_ba_holes_max = zeros;
+                uint32_t ssn = (uint32_t)(((uint32_t)f[18] |
+                                           ((uint32_t)f[19] << 8)) >> 4) &
+                               0xfffu;
+                if (g_tx_qos_seq_count) {
+                    int32_t behind =
+                        (int32_t)((g_tx_qos_last_seq - ssn) & 0xfffu);
+                    if (behind > 2048)
+                        behind -= 4096;
+                    if (behind < g_ba_ssn_behind_min)
+                        g_ba_ssn_behind_min = behind;
+                    if (behind > g_ba_ssn_behind_max)
+                        g_ba_ssn_behind_max = behind;
+                    g_ba_ssn_behind_sum += behind;
+                    if (behind < 0 || behind > 1024)
+                        g_ba_ssn_deep++;
+                }
+            }
+        } else if (f[0] == 0xd4u) {
+            g_rx_ack_frames++;
+        }
     }
     if (len >= 2 && f[0] == 0xd0)
         g_rx_action_frames++;
@@ -854,7 +955,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             g_rx_foreign++;
             return;
         }
-        if (memcmp(f + 4, k_awdl_self_mac, 6) == 0 &&
+        if (!g_prefer_locked && memcmp(f + 4, k_awdl_self_mac, 6) == 0 &&
             memcmp(f + 10, k_awdl_self_mac, 6) != 0)
             awdl_sched_prefer(f + 10);
         /* Real AWDL data frames carry IPv6 over LLC 00:17:f2/0800. Feed them
@@ -883,29 +984,48 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             f[25] == 0) {
             struct awdl_ba_request req;
             if (awdl_ba_parse_addba_request(f, len, k_awdl_self_mac, &req)) {
-                if (g_tx_ampdu_enable) {
-                    tx_ba_ensure_peer(req.peer);
-                    if (g_tx_ba_inited && g_tx_ba.state == AWDL_BA_IDLE)
-                        awdl_ba_tx_start(&g_tx_ba, host_mono_us());
-                }
                 bool accept = g_rx_ba_enable && req.immediate &&
                               req.tid < AWDL_RX_REORDER_TIDS;
                 uint16_t win = req.window ? req.window : AWDL_BA_WINDOW;
 #if defined(RTL8852CU_DRIVER)
+                /* The Kestrel RX BA CAM has a single macid-0 entry: taking a
+                 * second TID would overwrite the TID0 agreement the iPhone's
+                 * TCP ACK stream rides on. Leave other TIDs on single frames. */
+                if (req.tid != 0)
+                    accept = false;
                 int hw_ba = -1;
+                bool repeat = false;
                 if (accept) {
-                    /* Program the Kestrel hardware BlockAck responder/BA CAM
-                     * before the ADDBA response goes out so the first A-MPDU
-                     * is already answered. */
-                    if (g_radio)
-                        hw_ba = rtl8852cu_dev_accept_block_ack(
-                                     g_radio, req.peer, req.tid, req.ssn,
-                                     win) == 0 ? 1 : 0;
-                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
-                                              host_mono_us()) != 0) {
-                        accept = false;
+                    struct rx_ba_req_state *st = &g_rx_ba_req[req.tid];
+                    repeat = st->valid && st->token == req.token &&
+                             st->ssn == req.ssn && st->window == win &&
+                             memcmp(st->peer, req.peer, 6) == 0;
+                    if (repeat) {
+                        /* Retransmitted ADDBA request: answer again without
+                         * reinitialising the live hardware BA CAM / reorder. */
+                        hw_ba = g_radio ? 1 : 0;
+                    } else {
+                        /* Program the Kestrel hardware BlockAck responder/BA CAM
+                         * before the ADDBA response goes out so the first A-MPDU
+                         * is already answered. */
                         if (g_radio)
-                            (void)rtl8852cu_dev_end_block_ack(g_radio);
+                            hw_ba = rtl8852cu_dev_accept_block_ack(
+                                         g_radio, req.peer, req.tid, req.ssn,
+                                         win) == 0 ? 1 : 0;
+                        if (hw_ba != 1 ||
+                            awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
+                                                  host_mono_us()) != 0) {
+                            accept = false;
+                            if (g_radio)
+                                (void)rtl8852cu_dev_end_block_ack(g_radio);
+                            st->valid = false;
+                        } else {
+                            st->valid = true;
+                            memcpy(st->peer, req.peer, 6);
+                            st->token = req.token;
+                            st->ssn = req.ssn;
+                            st->window = win;
+                        }
                     }
                 }
 #endif
@@ -927,19 +1047,19 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
 #endif
                 fprintf(stderr,
                         "[airdropd] ADDBA from %02x:%02x:%02x:%02x:%02x:%02x "
-                        "tid=%u window=%u imm=%d amsdu=%d -> %s(%u) "
-                        "resp_amsdu=%d tx=%d"
+                        "tid=%u token=%u ssn=%u window=%u imm=%d amsdu=%d -> "
+                        "%s(%u) resp_amsdu=%d tx=%d"
 #if defined(RTL8852CU_DRIVER)
-                        " hw_ba=%d"
+                        " hw_ba=%d repeat=%d"
 #endif
                         "\n",
                         req.peer[0], req.peer[1], req.peer[2], req.peer[3],
-                        req.peer[4], req.peer[5], req.tid, req.window,
-                        req.immediate ? 1 : 0, req.amsdu ? 1 : 0,
+                        req.peer[4], req.peer[5], req.tid, req.token, req.ssn,
+                        req.window, req.immediate ? 1 : 0, req.amsdu ? 1 : 0,
                         accept ? "accepted" : "declined", status,
                         allow_amsdu ? 1 : 0, trc
 #if defined(RTL8852CU_DRIVER)
-                        , hw_ba
+                        , hw_ba, repeat ? 1 : 0
 #endif
                         );
             }
@@ -947,6 +1067,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
             f[25] == 1 && g_tx_ba_inited) {
             uint64_t tnow = host_mono_us();
+            enum awdl_ba_tx_state prev = g_tx_ba.state;
             if (awdl_ba_tx_on_answer(&g_tx_ba, f, len, tnow) &&
                 g_tx_ba.state == AWDL_BA_SETUP_PENDING &&
                 awdl_ba_tx_confirm_setup(&g_tx_ba, tnow)) {
@@ -956,6 +1077,10 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                         g_tx_ba_peer[0], g_tx_ba_peer[1], g_tx_ba_peer[2],
                         g_tx_ba_peer[3], g_tx_ba_peer[4], g_tx_ba_peer[5],
                         g_tx_ba.window, g_tx_ampdu_enable ? 1 : 0);
+            } else if (prev == AWDL_BA_ASKING) {
+                fprintf(stderr,
+                        "[airdropd] TX ADDBA answer ignored state=%d\n",
+                        (int)g_tx_ba.state);
             }
         }
         if (f[0] == 0xd0 && len >= AWDL_BA_DELBA_LEN && f[24] == 3 &&
@@ -968,12 +1093,21 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                     awdl_rx_reorder_delba(f + 10, tid, host_mono_us(),
                                           reorder_emit_cb, NULL);
 #if defined(RTL8852CU_DRIVER)
-                    if (g_radio)
+                    if (tid < AWDL_RX_REORDER_TIDS)
+                        g_rx_ba_req[tid].valid = false;
+                    if (g_radio && tid == 0)
                         (void)rtl8852cu_dev_end_block_ack(g_radio);
 #endif
                 } else if (g_tx_ba_inited) {
-                    (void)awdl_ba_tx_on_delba(&g_tx_ba, f, len,
-                                              host_mono_us());
+                    bool had_tx_ba = awdl_ba_tx_on_delba(
+                        &g_tx_ba, f, len, host_mono_us());
+                    if (had_tx_ba)
+                        g_tx_delba_rx++;
+                    if (had_tx_ba || g_tx_ba.state == AWDL_BA_COOLDOWN)
+                        fprintf(stderr,
+                                "[airdropd] TX DELBA rx tid=%u matched=%d "
+                                "state=%d\n", tid, had_tx_ba ? 1 : 0,
+                                (int)g_tx_ba.state);
                 }
             }
         }
@@ -982,7 +1116,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         /* Action frames: FCM36-compatible peer timing/window tracking plus
          * the legacy component peer table/permanent neighbor entry. */
         int sched_rc = awdl_sched_learn(f, len, tsfl);
-        if (sched_rc) {
+        if (sched_rc && g_log_diag) {
             struct awdl_sched_peer sps[AWDL_SCHED_PEERS];
             int spn = awdl_sched_snapshot(sps, AWDL_SCHED_PEERS, tsfl);
             static uint8_t diag_mac[6];
@@ -1098,7 +1232,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
 }
 
 #define TXQ_FRAME_MAX 1600
-#define TX_BATCH_MAX 3
+#define TX_BATCH_MAX 16
 struct txb_item {
     uint16_t len;
     uint8_t data[TXQ_FRAME_MAX];
@@ -1107,13 +1241,20 @@ static struct txb_item g_txb[TX_BATCH_MAX];
 static int g_txb_n;
 static uint64_t g_txb_enq_us[TX_BATCH_MAX];
 
-/* Queue bridge output into a 3-frame batch and submit via one USB bulk-OUT
- * (rtl8822cu_dev_tx_frames -> devourer send_packets). Runs on the main thread
- * only, avoiding cross-thread USB TX and pthread cond/mutex IPC. */
+/* Queue bridge output into a 16-frame batch and submit via one USB bulk-OUT
+ * (rtl8822cu_dev_tx_frames -> devourer send_packets). A deeper feed lets the
+ * Kestrel MAC form multi-MPDU A-MPDUs. Runs on the main thread only, avoiding
+ * cross-thread USB TX and pthread cond/mutex IPC. */
+static uint64_t g_txb_flushes, g_txb_flushed_frames, g_txb_flush_max;
+
 static void bridge_tx_flush(void)
 {
     if (!g_txb_n || !g_radio)
         return;
+    g_txb_flushes++;
+    g_txb_flushed_frames += (uint64_t)g_txb_n;
+    if ((uint64_t)g_txb_n > g_txb_flush_max)
+        g_txb_flush_max = (uint64_t)g_txb_n;
     const void *frames[TX_BATCH_MAX];
     uint32_t lens[TX_BATCH_MAX];
     uint64_t now = host_mono_us();
@@ -1153,6 +1294,19 @@ static void tx_ba_ensure_peer(const uint8_t peer[6])
     g_tx_ba_inited = true;
 }
 
+extern int g_awdl_tx_rexmit_flag;
+static uint32_t csum16_add(uint32_t sum, const uint8_t *p, uint32_t len)
+{
+    while (len > 1u) {
+        sum += ((uint32_t)p[0] << 8) | p[1];
+        p += 2;
+        len -= 2u;
+    }
+    if (len)
+        sum += (uint32_t)p[0] << 8;
+    return sum;
+}
+
 static int bridge_tx(const void *frame, uint32_t len, void *ctx)
 {
     (void)ctx;
@@ -1160,24 +1314,116 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
         return -1;
     const uint8_t *f = (const uint8_t *)frame;
     uint8_t qos_frame[TXQ_FRAME_MAX];
+    if (!g_prefer_locked && (f[0] & 0x0cu) == 0x08u && !(f[4] & 1u) &&
+        memcmp(f + 4, k_awdl_self_mac, 6) != 0)
+        awdl_sched_prefer(f + 4);
     if (g_tx_ampdu_enable && (f[0] & 0x0cu) == 0x08u && !(f[4] & 1u)) {
+        bool is_locked_target = g_prefer_locked &&
+            memcmp(f + 4, g_prefer_lock_mac, 6) == 0;
+        bool other_peer = g_tx_ba_inited &&
+            memcmp(g_tx_ba_peer, f + 4, 6) != 0;
+        /* There is only one TX BA session (single peer). During a locked
+         * transfer only the locked peer may own it; other unicast traffic
+         * (e.g. replies to a second AWDL peer) goes out as plain data so it
+         * cannot reinitialize the in-progress session every few frames.
+         * Without a lock, don't preempt an established session either. */
+        if (is_locked_target ||
+            (!g_prefer_locked &&
+             (!other_peer || g_tx_ba.state == AWDL_BA_IDLE))) {
         tx_ba_ensure_peer(f + 4);
         if (g_tx_ba_inited && memcmp(g_tx_ba_peer, f + 4, 6) == 0) {
             uint64_t tnow = host_mono_us();
+            bool qos_ok = false;
             if (awdl_ba_tx_active(&g_tx_ba) && g_tx_ba_hw_on &&
                 len + 2 <= sizeof(qos_frame) &&
                 awdl_ba_tx_prepare_qos(&g_tx_ba, f, len, qos_frame,
                                        sizeof(qos_frame))) {
+                {
+                    uint16_t seq_used = g_tx_ba.pending_seq;
+                    if (g_tx_qos_seq_count &&
+                        (uint16_t)((g_tx_qos_last_seq + 1u) & 0xfffu) !=
+                            seq_used)
+                        g_tx_qos_seq_bad++;
+                    if (!g_tx_qos_seq_count)
+                        g_tx_qos_first_seq = seq_used;
+                    g_tx_qos_last_seq = seq_used;
+                    g_tx_qos_seq_count++;
+                }
                 awdl_ba_tx_confirm_submission(&g_tx_ba, true, tnow);
                 f = qos_frame;
                 len += 2;
+                qos_ok = true;
+                g_tx_qos_frames++;
             } else if (g_tx_ba.state == AWDL_BA_IDLE) {
                 awdl_ba_tx_start(&g_tx_ba, tnow);
+                g_tx_ba_starts++;
+                fprintf(stderr, "[airdropd] TX BA start seq=%u\n",
+                        g_tx_ba.start_seq);
             }
+            if (!qos_ok) {
+                g_tx_plain_frames++;
+                if (awdl_ba_tx_active(&g_tx_ba) && !g_tx_ba_hw_on)
+                    g_tx_ba_off_frames++;
+            }
+        }
         }
     }
     if (len > TXQ_FRAME_MAX)
         return -1;
+    /* Validate the final 802.11 QoS/plain data frame's TCP checksum and
+     * count data frames reaching the bridge (drop detection). */
+    if (len > 160 && (f[0] == 0x88 || f[0] == 0x08)) {
+        uint32_t hdr = f[0] == 0x88 ? 26u : 24u;
+        const uint8_t *ip6 = f + hdr + 16;
+        if (len >= hdr + 16u + 40u + 20u && ip6[0] >> 4 == 6 &&
+            ip6[6] == 6) {
+            g_bridge_data_frames++;
+            uint32_t pl4 = ((uint32_t)ip6[4] << 8) | ip6[5];
+            if ((uint32_t)(hdr + 16u) + 40u + pl4 == len) {
+                uint32_t sum = 0;
+                sum = csum16_add(sum, ip6 + 8, 32);
+                sum += (pl4 >> 16) & 0xffffu;
+                sum += pl4 & 0xffffu;
+                sum += 6u;
+                sum = csum16_add(sum, ip6 + 40, pl4);
+                while (sum >> 16)
+                    sum = (sum & 0xffffu) + (sum >> 16);
+                if (sum == 0xffffu) {
+                    g_bridge_ck_ok++;
+                } else {
+                    g_bridge_ck_bad++;
+                    const uint8_t *tcp = ip6 + 40;
+                    g_bridge_ck_lastbad_seq =
+                        ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
+                        ((uint32_t)tcp[6] << 8) | tcp[7];
+                }
+                {
+                const uint8_t *tcp = ip6 + 40;
+                uint32_t doff = (uint32_t)(tcp[12] >> 4) * 4u;
+                if (doff >= 20u && doff <= pl4) {
+                    uint32_t tseq =
+                        ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
+                        ((uint32_t)tcp[6] << 8) | tcp[7];
+                    uint32_t dlen = pl4 - doff;
+                    if (g_bridge_seq_valid) {
+                        if (tseq == g_bridge_seq_next) {
+                        } else if ((int32_t)(tseq - g_bridge_seq_next) > 0) {
+                            g_bridge_seq_gap_events++;
+                            g_bridge_seq_lastgap = tseq;
+                        } else {
+                            g_bridge_seq_dup_events++;
+                        }
+                    }
+                    if (!g_bridge_seq_valid ||
+                        (int32_t)(tseq + dlen - g_bridge_seq_next) > 0) {
+                        g_bridge_seq_next = tseq + dlen;
+                        g_bridge_seq_valid = 1;
+                    }
+                }
+                }
+            }
+        }
+    }
     g_txb[g_txb_n].len = (uint16_t)len;
     memcpy(g_txb[g_txb_n].data, f, len);
     g_txb_enq_us[g_txb_n] = host_mono_us();
@@ -1262,6 +1508,11 @@ static void usage(const char *argv0)
 static uint64_t host_mono_us(void)
 {
     return (uint64_t)ktime_get() / 1000ull;
+}
+
+uint64_t txdiag_now_us(void)
+{
+    return host_mono_us();
 }
 
 static uint64_t g_lb_rx_frames, g_lb_rx_bytes, g_lb_rx_other;
@@ -1410,6 +1661,263 @@ static int run_mac_loopback_bench(struct rtl8822cu_dev *radio, uint8_t channel,
             (unsigned long long)((host_mono_us() - t0) / 1000ull));
     return 0;
 }
+
+/* Temporary finsh diagnostics for device -> iPhone send tests. */
+#define ASEND_PATH_MAX 256
+#define ASEND_NAME_MAX 128
+
+struct manual_send_ctx {
+    uint8_t mac[6];
+    uint16_t port;
+    char path[ASEND_PATH_MAX];
+    char filename[ASEND_NAME_MAX];
+    uint64_t size;
+};
+
+static struct manual_send_ctx g_send_ctx;
+static volatile int g_send_busy;
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static int parse_mac_arg(const char *s, uint8_t out[6])
+{
+    int n = 0, hi = -1;
+    if (!s)
+        return -1;
+    for (; *s; s++) {
+        if (*s == ':' || *s == '-') {
+            if (hi >= 0)
+                return -1;
+            continue;
+        }
+        int v = hex_nibble(*s);
+        if (v < 0 || n >= 6)
+            return -1;
+        if (hi < 0) {
+            hi = v;
+        } else {
+            out[n++] = (uint8_t)((hi << 4) | v);
+            hi = -1;
+        }
+    }
+    return (n == 6 && hi < 0) ? 0 : -1;
+}
+
+static void fmt_mac(const uint8_t m[6], char out[18])
+{
+    snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
+             m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+static int apeers_cmd(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    struct airdrop_mdns_peer peers[AIRDROP_MDNS_PEERS_MAX];
+    int n = airdrop_mdns_get_peers(peers, AIRDROP_MDNS_PEERS_MAX);
+    printf("APEERS count=%d ifindex=%u default_port=%u\n", n,
+           (unsigned)platform_get_ifindex(), (unsigned)platform_airdrop_port());
+    for (int i = 0; i < n; i++) {
+        char mac[18];
+        fmt_mac(peers[i].addr, mac);
+        printf("APEER idx=%d mac=%s port=%u instance=\"%s\"\n",
+               i, mac, (unsigned)peers[i].port, peers[i].instance);
+    }
+    return 0;
+}
+
+static int agen_cmd(int argc, char **argv)
+{
+    const char *path = argc > 1 ? argv[1] : "/mnt/E/airdrop/send10m.bin";
+    uint64_t total = argc > 2 ? strtoull(argv[2], NULL, 0)
+                              : (10ull * 1024ull * 1024ull);
+    if (!total || total > (128ull * 1024ull * 1024ull)) {
+        printf("AGEN_FAIL invalid size=%llu\n", (unsigned long long)total);
+        return -1;
+    }
+    const size_t chunk = 64 * 1024;
+    uint8_t *buf = malloc(chunk);
+    FILE *f = fopen(path, "wb");
+    if (!buf || !f) {
+        printf("AGEN_FAIL open path=%s errno=%d\n", path, (int)errno);
+        if (f)
+            fclose(f);
+        free(buf);
+        return -1;
+    }
+    uint32_t st = 0x9e3779b9u ^ 0x5a5a1234u;
+    uint64_t left = total, done = 0;
+    uint64_t t0 = platform_uptime_ms();
+    int rc = 0;
+    while (left) {
+        size_t want = left > chunk ? chunk : (size_t)left;
+        /* Incompressible deterministic payload so DVZip stores it raw. */
+        for (size_t i = 0; i + 4 <= want; i += 4) {
+            st ^= st << 13;
+            st ^= st >> 17;
+            st ^= st << 5;
+            buf[i] = (uint8_t)st;
+            buf[i + 1] = (uint8_t)(st >> 8);
+            buf[i + 2] = (uint8_t)(st >> 16);
+            buf[i + 3] = (uint8_t)(st >> 24);
+        }
+        uint32_t tail = st;
+        for (size_t i = want & ~(size_t)3; i < want; i++) {
+            tail ^= tail << 13;
+            tail ^= tail >> 17;
+            tail ^= tail << 5;
+            buf[i] = (uint8_t)tail;
+        }
+        if (fwrite(buf, 1, want, f) != want) {
+            rc = -1;
+            break;
+        }
+        done += want;
+        left -= want;
+    }
+    if (fclose(f) != 0)
+        rc = -1;
+    free(buf);
+    uint64_t elapsed = platform_uptime_ms() - t0;
+    if (rc != 0)
+        printf("AGEN_FAIL path=%s wrote=%llu/%llu errno=%d\n", path,
+               (unsigned long long)done, (unsigned long long)total,
+               (int)errno);
+    else
+        printf("AGEN_OK path=%s bytes=%llu elapsed_ms=%llu\n", path,
+               (unsigned long long)done, (unsigned long long)elapsed);
+    return rc;
+}
+
+static void *manual_send_thread(void *arg)
+{
+    struct manual_send_ctx *c = arg;
+    char mac[18];
+    fmt_mac(c->mac, mac);
+    uint64_t t0 = platform_uptime_ms();
+    printf("[asend] start peer=%s port=%u file=\"%s\" size=%llu\n",
+           mac, (unsigned)c->port, c->filename,
+           (unsigned long long)c->size);
+    int rc = airdrop_send_file_path(c->mac, c->port, c->filename,
+                                    c->path, c->size);
+    uint64_t elapsed = platform_uptime_ms() - t0;
+    uint64_t bps = elapsed ? c->size * 1000ull / elapsed : 0;
+    printf("[asend] done rc=%d peer=%s port=%u bytes=%llu elapsed_ms=%llu "
+           "Bps=%llu MBps_x100=%llu\n",
+           rc, mac, (unsigned)c->port, (unsigned long long)c->size,
+           (unsigned long long)elapsed, (unsigned long long)bps,
+           (unsigned long long)(bps * 100ull / (1024ull * 1024ull)));
+    g_send_busy = 0;
+    g_prefer_locked = false;
+    return NULL;
+}
+
+static int asend_cmd(int argc, char **argv)
+{
+    if (g_send_busy) {
+        printf("ASEND_BUSY\n");
+        return -1;
+    }
+    const char *path = argc > 1 ? argv[1] : "/mnt/E/airdrop/send10m.bin";
+    struct airdrop_mdns_peer peers[AIRDROP_MDNS_PEERS_MAX];
+    int npeers = airdrop_mdns_get_peers(peers, AIRDROP_MDNS_PEERS_MAX);
+    struct manual_send_ctx c;
+    memset(&c, 0, sizeof(c));
+    snprintf(c.path, sizeof(c.path), "%s", path);
+    if (argc > 2) {
+        if (parse_mac_arg(argv[2], c.mac) != 0) {
+            printf("ASEND_FAIL invalid mac=%s\n", argv[2]);
+            return -1;
+        }
+    } else if (npeers > 0) {
+        memcpy(c.mac, peers[0].addr, 6);
+    } else {
+        printf("ASEND_FAIL no mDNS peers\n");
+        return -1;
+    }
+    if (argc > 3) {
+        int p = atoi(argv[3]);
+        if (p <= 0 || p > 65535) {
+            printf("ASEND_FAIL invalid port=%s\n", argv[3]);
+            return -1;
+        }
+        c.port = (uint16_t)p;
+    } else {
+        for (int i = 0; i < npeers; i++) {
+            if (memcmp(peers[i].addr, c.mac, 6) == 0 && peers[i].port) {
+                c.port = peers[i].port;
+                break;
+            }
+        }
+        if (!c.port)
+            c.port = platform_airdrop_port();
+    }
+    if (argc > 4) {
+        snprintf(c.filename, sizeof(c.filename), "%s", argv[4]);
+    } else {
+        const char *base = strrchr(c.path, '/');
+        base = (base && base[1]) ? base + 1 : c.path;
+        snprintf(c.filename, sizeof(c.filename), "%s", base);
+    }
+    FILE *f = fopen(c.path, "rb");
+    if (!f) {
+        printf("ASEND_FAIL open path=%s errno=%d\n", c.path, (int)errno);
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        printf("ASEND_FAIL seek path=%s\n", c.path);
+        fclose(f);
+        return -1;
+    }
+    long sz = ftell(f);
+    fclose(f);
+    if (sz <= 0) {
+        printf("ASEND_FAIL size path=%s size=%ld\n", c.path, sz);
+        return -1;
+    }
+    c.size = (uint64_t)sz;
+    if (g_bridge)
+        (void)awdl_bridge_add_neighbor(g_bridge, c.mac);
+    memcpy(g_prefer_lock_mac, c.mac, 6);
+    g_prefer_locked = true;
+    awdl_sched_prefer(c.mac);
+    g_send_ctx = c;
+    g_send_busy = 1;
+    pthread_t tid;
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc == 0) {
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        rc = pthread_create(&tid, &attr, manual_send_thread, &g_send_ctx);
+        pthread_attr_destroy(&attr);
+    }
+    if (rc != 0) {
+        g_send_busy = 0;
+        g_prefer_locked = false;
+        printf("ASEND_FAIL spawn rc=%d\n", rc);
+        return -1;
+    }
+    char mac[18];
+    fmt_mac(c.mac, mac);
+    printf("ASEND_ACCEPTED peer=%s port=%u file=\"%s\" size=%llu\n",
+           mac, (unsigned)c.port, c.filename,
+           (unsigned long long)c.size);
+    return 0;
+}
+
+FINSH_FUNCTION_EXPORT_ALIAS(apeers_cmd, __cmd_apeers, list discovered AirDrop peers);
+FINSH_FUNCTION_EXPORT_ALIAS(agen_cmd, __cmd_agen, generate outbound test file);
+FINSH_FUNCTION_EXPORT_ALIAS(asend_cmd, __cmd_asend, send file to AirDrop peer);
 
 
 int main(int argc, char **argv)
@@ -1809,6 +2317,7 @@ int main(int argc, char **argv)
         char berr[256] = {0};
         g_bridge = awdl_bridge_open(&bcfg, berr, sizeof(berr));
         if (g_bridge) {
+            platform_set_ifindex((uint32_t)awdl_bridge_ifindex(g_bridge));
             awdl_bridge_set_ack_interval_us(g_bridge,
                                             (uint32_t)ack_interval_us);
             const uint8_t *ip6 = awdl_bridge_ipv6(g_bridge);
@@ -2031,7 +2540,15 @@ int main(int argc, char **argv)
             bool tx_open = awdl_sched_tx_window_open(now_us);
             if (g_tx_ba_inited) {
                 uint64_t tnow = host_mono_us();
+                enum awdl_ba_tx_state ba_prev = g_tx_ba.state;
                 awdl_ba_tx_tick(&g_tx_ba, tnow);
+                if (ba_prev == AWDL_BA_ACTIVE &&
+                    g_tx_ba.state == AWDL_BA_COOLDOWN &&
+                    g_tx_ba.delba_pending) {
+                    g_tx_delba_idle++;
+                    fprintf(stderr,
+                            "[airdropd] TX BA idle timeout -> DELBA\n");
+                }
                 bool want_hw = g_tx_ampdu_enable &&
                                awdl_ba_tx_active(&g_tx_ba);
                 if (want_hw != g_tx_ba_hw_on) {
@@ -2046,9 +2563,15 @@ int main(int argc, char **argv)
                     uint8_t req[AWDL_BA_FRAME_LEN];
                     size_t rn = awdl_ba_tx_build_request(
                         &g_tx_ba, req, sizeof(req), tnow);
-                    if (rn)
-                        (void)rtl8822cu_dev_tx_frame(radio, req,
-                                                     (uint32_t)rn);
+                    if (rn) {
+                        int rrc = rtl8822cu_dev_tx_frame(radio, req,
+                                                         (uint32_t)rn);
+                        if (g_tx_ba.asks == 1)
+                            fprintf(stderr,
+                                    "[airdropd] TX ADDBA req token=%u "
+                                    "seq=%u tx=%d\n",
+                                    g_tx_ba.token, g_tx_ba.start_seq, rrc);
+                    }
                 }
                 if (tx_open && g_tx_ba.delba_pending) {
                     uint8_t delba[AWDL_BA_DELBA_LEN];
@@ -2058,6 +2581,19 @@ int main(int argc, char **argv)
                         int drc = rtl8822cu_dev_tx_frame(radio, delba,
                                                          (uint32_t)dn);
                         (void)awdl_ba_tx_confirm_delba(&g_tx_ba, drc == 0);
+                        fprintf(stderr,
+                                "[airdropd] TX DELBA tx rc=%d\n", drc);
+                    }
+                }
+                if (tx_open && awdl_ba_tx_bar_due(&g_tx_ba, tnow)) {
+                    uint8_t bar[AWDL_BA_BAR_LEN];
+                    size_t bn = awdl_ba_tx_build_bar(&g_tx_ba, bar,
+                                                     sizeof(bar), tnow);
+                    if (bn) {
+                        int brc = rtl8822cu_dev_tx_frame(radio, bar,
+                                                         (uint32_t)bn);
+                        if (brc == 0)
+                            g_tx_bars++;
                     }
                 }
             }
@@ -2240,6 +2776,77 @@ int main(int argc, char **argv)
             live_prev_valid = false;
         }
         was_upload_active = upload_active;
+        {
+            static unsigned long long next_tdiag_ms;
+            if (now >= next_tdiag_ms) {
+                next_tdiag_ms = now + 1000;
+                uint32_t td[12], tc[8], rt[6];
+                lwip_tcp_tx_diag(td);
+                lwip_tcp_tx_counters(tc);
+                lwip_tcp_tx_rtt(rt);
+                if (td[0] || td[7]) {
+                    struct awdl_bridge_tx_stats btx;
+                    memset(&btx, 0, sizeof(btx));
+                    if (g_bridge)
+                        awdl_bridge_get_tx_stats(g_bridge, &btx);
+                    fprintf(stderr,
+                            "[airdropd] t1 cwnd=%u ssth=%u wnd=%u infl=%u uns=%u "
+                            "sbuf=%u fl=%x acks=%u acked=%u dupacks=%u rtos=%u "
+                            "fr=%u shr=%u maxcw=%u rtt=%u/%u/%u n=%u drop=%llu "
+                            "pend=%llu txb=%d agg=%llu/%llu/%llu sgl=%llu "
+                            "flsh=%llu/%llu/%llu txfail=%llu "
+                            "tcpdata=%llu tcprx=%llu ckok=%llu ckbad=%llu "
+                            "ckseq=%u seqgap=%llu/%llu seqdup=%llu "
+                            "bdat=%llu bck=%llu/%llu bckseq=%u "
+                            "kck=%llu/%llu kckseq=%u bseqgap=%llu bseqdup=%llu "
+                            "kseqgap=%llu kseqdup=%llu "
+                            "frseq=%u fra=%u frlen=%u frmis=%u baw=%u\n",
+                            (unsigned)td[1], (unsigned)td[8],
+                            (unsigned)td[2], (unsigned)td[0],
+                            (unsigned)td[7], (unsigned)td[3],
+                            (unsigned)td[11],
+                            (unsigned)tc[0], (unsigned)tc[1],
+                            (unsigned)tc[2], (unsigned)tc[3],
+                            (unsigned)tc[4], (unsigned)tc[6],
+                            (unsigned)tc[5],
+                            (unsigned)rt[0], (unsigned)rt[1], (unsigned)rt[2],
+                            (unsigned)rt[3],
+                            (unsigned long long)btx.dropped,
+                            (unsigned long long)btx.pending, g_txb_n,
+                            (unsigned long long)g_kestrel_tx_agg_calls,
+                            (unsigned long long)g_kestrel_tx_agg_frames,
+                            (unsigned long long)g_kestrel_tx_agg_urbs,
+                            (unsigned long long)g_kestrel_tx_single,
+                            (unsigned long long)g_txb_flushes,
+                            (unsigned long long)g_txb_flushed_frames,
+                            (unsigned long long)g_txb_flush_max,
+                            (unsigned long long)g_tx_fail,
+                            (unsigned long long)g_tx_tcp_data_frames,
+                            (unsigned long long)g_tx_tcp_rexmit_frames,
+                            (unsigned long long)g_tx_tcp_ck_ok,
+                            (unsigned long long)g_tx_tcp_ck_bad,
+                            (unsigned)g_tx_tcp_ck_lastbad_seq,
+                            (unsigned long long)g_tx_seq_gap_events,
+                            (unsigned long long)g_tx_seq_gap_bytes,
+                            (unsigned long long)g_tx_seq_dup_events,
+                            (unsigned long long)g_bridge_data_frames,
+                            (unsigned long long)g_bridge_ck_ok,
+                            (unsigned long long)g_bridge_ck_bad,
+                            (unsigned)g_bridge_ck_lastbad_seq,
+                            (unsigned long long)g_kestrel_tcpck_ok,
+                            (unsigned long long)g_kestrel_tcpck_bad,
+                            (unsigned)g_kestrel_tcpck_lastseq,
+                            (unsigned long long)g_bridge_seq_gap_events,
+                            (unsigned long long)g_bridge_seq_dup_events,
+                            (unsigned long long)g_kestrel_seq_gap_events,
+                            (unsigned long long)g_kestrel_seq_dup_events,
+                            (unsigned)lwip_tx_fr_seq, (unsigned)lwip_tx_fr_ack,
+                            (unsigned)lwip_tx_fr_len,
+                            (unsigned)lwip_tx_fr_mismatch,
+                            (unsigned)g_tx_ba.window);
+                }
+            }
+        }
         if (now >= next_report && !upload_active) {
             next_report = now + stats_interval_ms;
             struct airdrop_stats st;
@@ -2307,9 +2914,61 @@ int main(int argc, char **argv)
                                                  &txinfl);
                     fprintf(stderr,
                             "[airdropd] txstats submitted=%llu failed=%llu "
-                            "inflight=%u\n",
+                            "inflight=%u txbars=%u qos=%llu plain=%llu "
+                            "baoff=%llu bast=%u barx=%u baidle=%u state=%d "
+                            "ba_rx=%llu ba_bits_avg_x10=%llu ba_bits_max=%llu "
+                            "ack_rx=%llu ba_span=%llu ba_holes=%llu "
+                            "ba_holes_max=%llu qcnt=%u qbad=%u "
+                            "bssn=%d/%d/%d bdeep=%llu\n",
                             (unsigned long long)txsub,
-                            (unsigned long long)txfail, txinfl);
+                            (unsigned long long)txfail, txinfl,
+                            (unsigned)g_tx_bars,
+                            (unsigned long long)g_tx_qos_frames,
+                            (unsigned long long)g_tx_plain_frames,
+                            (unsigned long long)g_tx_ba_off_frames,
+                            (unsigned)g_tx_ba_starts, (unsigned)g_tx_delba_rx,
+                            (unsigned)g_tx_delba_idle, (int)g_tx_ba.state,
+                            (unsigned long long)g_rx_ba_frames,
+                            (unsigned long long)(g_rx_ba_frames
+                                ? g_rx_ba_bits_sum * 10ull / g_rx_ba_frames : 0),
+                            (unsigned long long)g_rx_ba_bits_max,
+                            (unsigned long long)g_rx_ack_frames,
+                            (unsigned long long)g_rx_ba_span_bits,
+                            (unsigned long long)g_rx_ba_zero_bits,
+                            (unsigned long long)g_rx_ba_holes_max,
+                            (unsigned)g_tx_qos_seq_count,
+                            (unsigned)g_tx_qos_seq_bad,
+                            (int)(g_rx_ba_frames && g_ba_ssn_behind_min != 99999
+                                      ? g_ba_ssn_behind_min : 0),
+                            (int)(g_rx_ba_frames && g_ba_ssn_behind_max != -99999
+                                      ? g_ba_ssn_behind_max : 0),
+                            (int)(g_rx_ba_frames
+                                      ? g_ba_ssn_behind_sum /
+                                            (int64_t)g_rx_ba_frames
+                                      : 0),
+                            (unsigned long long)g_ba_ssn_deep);
+                    {
+                        uint32_t td[12], tc[8];
+                        lwip_tcp_tx_diag(td);
+                        lwip_tcp_tx_counters(tc);
+                        if (td[0] || td[7])
+                            fprintf(stderr,
+                                    "[airdropd] tcptx inflight=%u unsent=%u "
+                                    "cwnd=%u wnd=%u sbuf=%u mss=%u nrtx=%u "
+                                    "state=%u ssth=%u rto=%u dup=%u fl=%x "
+                                    "acks=%u acked=%u dupacks=%u rtos=%u "
+                                    "fr=%u maxcwnd=%u shrink=%u\n",
+                                    (unsigned)td[0], (unsigned)td[7],
+                                    (unsigned)td[1], (unsigned)td[2],
+                                    (unsigned)td[3], (unsigned)td[4],
+                                    (unsigned)td[5], (unsigned)td[6],
+                                    (unsigned)td[8], (unsigned)td[9],
+                                    (unsigned)td[10], (unsigned)td[11],
+                                    (unsigned)tc[0], (unsigned)tc[1],
+                                    (unsigned)tc[2], (unsigned)tc[3],
+                                    (unsigned)tc[4], (unsigned)tc[5],
+                                    (unsigned)tc[6]);
+                    }
                     struct rtl8822cu_dev_tx_report_stats txr;
                     if (rtl8822cu_dev_tx_report_stats(g_radio, &txr) == 0) {
                         unsigned rr1 = 0, rr2 = 0;

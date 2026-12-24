@@ -1,4 +1,4 @@
-> 最后更新：2026-12-22 · 阶段：**RTL8852CU 实验 195 为目前最佳完整上传：iPhone 87,820,487 B 文件 `/Upload HTTP 200`，19.86 s，主文件净吞吐 4.42 MB/s（perf `total_MBps=4.95`，开窗 58% / 8.47 MB/s），`commit=1 rc=0`；CE 输入对齐 + TLS 零拷贝读 + 固定槽 RX 环使 TLS 4.03 s、main 3.24 s、RX 2.54 s。** 见 [10 MB/s 优化计划](docs/07-performance.md) # TODO / 进度
+> 最后更新：2026-12-24 · 阶段：**D1S→iPhone 发送（10 MiB `send10m.bin`）实测 `/Upload header`→最后进度 2.995 s = 3.50 MB/s（十进制；3.34 MiB/s）**；`WD_PAGE` TXWD + 1024/4096 TXQ + 9/16 帧 USB 聚合 + POSIX 对齐 256 KiB SD 直读（11 MB/s）+ 2 MB TCP sndbuf + AWDL TX guard 15 ms；网络侧 `tls_wait_ms=0`，瓶颈转到发送线程串行 SD 读 + mbedTLS/lwIP 拷贝。见 [DEBUG.md](DEBUG.md) 5.31 与 [07-performance.md](docs/07-performance.md) # 8。
 
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险

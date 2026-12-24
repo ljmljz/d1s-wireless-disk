@@ -475,6 +475,8 @@ bool awdl_ba_tx_confirm_setup(struct awdl_ba_tx *tx, uint64_t now_us)
     tx->state = AWDL_BA_ACTIVE;
     tx->next_seq = tx->start_seq;
     tx->last_activity_us = now_us;
+    tx->last_bar_us = now_us;
+    tx->unbarred = 0;
     return true;
 }
 
@@ -505,9 +507,41 @@ bool awdl_ba_tx_confirm_submission(struct awdl_ba_tx *tx, bool submitted,
     if (submitted) {
         tx->next_seq = (uint16_t)((tx->pending_seq + 1u) & 0x0fff);
         tx->last_activity_us = now_us;
+        if (tx->unbarred != 0xffffu)
+            tx->unbarred++;
     }
     tx->pending_qos = false;
     return true;
+}
+
+bool awdl_ba_tx_bar_due(const struct awdl_ba_tx *tx, uint64_t now_us)
+{
+    if (!tx || tx->state != AWDL_BA_ACTIVE || !tx->unbarred)
+        return false;
+    if (tx->unbarred >= AWDL_BA_BAR_EVERY)
+        return true;
+    return now_us >= tx->last_bar_us &&
+           now_us - tx->last_bar_us >= AWDL_BA_BAR_INTERVAL_US;
+}
+
+size_t awdl_ba_tx_build_bar(struct awdl_ba_tx *tx, uint8_t *out, size_t cap,
+                            uint64_t now_us)
+{
+    if (!tx || tx->state != AWDL_BA_ACTIVE || !out || cap < AWDL_BA_BAR_LEN)
+        return 0;
+    memset(out, 0, AWDL_BA_BAR_LEN);
+    out[0] = 0x84; /* BlockAck Request (control) */
+    memcpy(&out[4], tx->peer, 6);
+    memcpy(&out[10], tx->own, 6);
+    uint16_t ctrl = (uint16_t)((AWDL_BA_TID & 0x0fu) << 12);
+    put16(&out[16], ctrl);
+    uint16_t ssn = (uint16_t)((tx->next_seq + 4096u - AWDL_BA_BAR_KEEP) &
+                              0x0fffu);
+    put16(&out[18], (uint16_t)(ssn << 4));
+    tx->unbarred = 0;
+    tx->last_bar_us = now_us;
+    tx->bars++;
+    return AWDL_BA_BAR_LEN;
 }
 
 bool awdl_ba_tx_request_delba(struct awdl_ba_tx *tx, uint64_t now_us)

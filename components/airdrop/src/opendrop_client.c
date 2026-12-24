@@ -1,11 +1,17 @@
 #include "opendrop_client.h"
 #include "airdrop_archive.h"
 #include "airdrop_crypto.h"
+#include "airdrop_icon.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #define BP_MAX_OBJ 128
 
@@ -103,6 +109,25 @@ static int bp_add_string(struct bp *b, const char *s)
     return bp_end(b, off);
 }
 
+static int bp_add_data(struct bp *b, const void *data, size_t n)
+{
+    size_t off;
+    if (bp_begin(b, &off) != 0)
+        return -1;
+    if (n < 15) {
+        uint8_t m = (uint8_t)(0x40 | n);
+        if (bp_append(b, &m, 1) != 0)
+            return -1;
+    } else {
+        uint8_t m = 0x4f;
+        if (bp_append(b, &m, 1) != 0 || bp_int_marker(b, n) != 0)
+            return -1;
+    }
+    if (n && bp_append(b, data, n) != 0)
+        return -1;
+    return bp_end(b, off);
+}
+
 static int bp_add_bool(struct bp *b, int v)
 {
     size_t off;
@@ -110,19 +135,6 @@ static int bp_add_bool(struct bp *b, int v)
         return -1;
     uint8_t m = v ? 0x09 : 0x08;
     if (bp_append(b, &m, 1) != 0)
-        return -1;
-    return bp_end(b, off);
-}
-
-static int bp_add_int64(struct bp *b, uint64_t v)
-{
-    size_t off;
-    if (bp_begin(b, &off) != 0)
-        return -1;
-    uint8_t buf[9];
-    buf[0] = 0x13;
-    put_be64(&buf[1], v);
-    if (bp_append(b, buf, sizeof(buf)) != 0)
         return -1;
     return bp_end(b, off);
 }
@@ -272,6 +284,7 @@ static int build_ask_tid(uint8_t *out, size_t cap, size_t *out_len,
                          const char *sender_name, const char *filename,
                          uint64_t size, const char *tid)
 {
+    (void)size; /* FCM363/Apple sender omits FileSize; /Upload carries TotalBytes. */
     if (!out || !out_len || !filename || !tid || cap < 128)
         return -1;
     char sid[13];
@@ -283,7 +296,7 @@ static int build_ask_tid(uint8_t *out, size_t cap, size_t *out_len,
         sid[i * 2 + 1] = hex[rnd[i] & 0x0f];
     }
     sid[12] = 0;
-    const char *sender = sender_name && sender_name[0] ? sender_name : "D1s";
+    const char *sender = sender_name && sender_name[0] ? sender_name : "WirelessDisk";
 
     struct bp b;
     memset(&b, 0, sizeof(b));
@@ -298,24 +311,21 @@ static int build_ask_tid(uint8_t *out, size_t cap, size_t *out_len,
     int vft = bp_add_dict(&b, NULL, NULL, 0);
     int tt_dict = bp_add_dict(&b, &kft, &vft, 1);
 
-    int fk[6], fv[6];
+    int fk[5], fv[5];
     fk[0] = bp_add_string(&b, "FileName");
     fv[0] = bp_add_string(&b, filename);
     fk[1] = bp_add_string(&b, "FileType");
     fv[1] = bp_add_string(&b, uniform_type(filename));
-    fk[2] = bp_add_string(&b, "FileSize");
-    fv[2] = bp_add_int64(&b, size);
     char bom[520];
     snprintf(bom, sizeof(bom), "./%s", filename);
-    fk[3] = bp_add_string(&b, "FileBomPath");
-    fv[3] = bp_add_string(&b, bom);
-    fk[4] = bp_add_string(&b, "FileIsDirectory");
+    fk[2] = bp_add_string(&b, "FileBomPath");
+    fv[2] = bp_add_string(&b, bom);
+    fk[3] = bp_add_string(&b, "FileIsDirectory");
+    fv[3] = bp_add_bool(&b, 0);
+    fk[4] = bp_add_string(&b, "ConvertMediaFormats");
     fv[4] = bp_add_bool(&b, 0);
-    fk[5] = bp_add_string(&b, "ShouldConvertMediaFormats");
-    fv[5] = bp_add_bool(&b, 0);
-    int file_dict = bp_add_dict(&b, fk, fv, 6);
+    int file_dict = bp_add_dict(&b, fk, fv, 5);
     int files_arr = bp_add_array(&b, &file_dict, 1);
-    int items_arr = bp_add_array(&b, NULL, 0);
 
     int tk[9], tv[9];
     tk[0] = bp_add_string(&b, "TransferID");
@@ -324,18 +334,18 @@ static int build_ask_tid(uint8_t *out, size_t cap, size_t *out_len,
     tv[1] = tt_dict;
     tk[2] = bp_add_string(&b, "SenderID");
     tv[2] = bp_add_string(&b, sid);
-    tk[3] = bp_add_string(&b, "BundleID");
-    tv[3] = bp_add_string(&b, "com.apple.finder");
-    tk[4] = bp_add_string(&b, "SenderComputerName");
-    tv[4] = bp_add_string(&b, sender);
-    tk[5] = bp_add_string(&b, "SenderModelName");
-    tv[5] = bp_add_string(&b, "MacBookPro18,3");
-    tk[6] = bp_add_string(&b, "Items");
-    tv[6] = items_arr;
+    tk[3] = bp_add_string(&b, "SenderModelName");
+    tv[3] = bp_add_string(&b, "WirelessDisk");
+    tk[4] = bp_add_string(&b, "BundleID");
+    tv[4] = bp_add_string(&b, "com.apple.finder");
+    tk[5] = bp_add_string(&b, "ConvertMediaFormats");
+    tv[5] = bp_add_bool(&b, 0);
+    tk[6] = bp_add_string(&b, "SenderComputerName");
+    tv[6] = bp_add_string(&b, sender);
     tk[7] = bp_add_string(&b, "Files");
     tv[7] = files_arr;
-    tk[8] = bp_add_string(&b, "ConvertMediaFormats");
-    tv[8] = bp_add_bool(&b, 0);
+    tk[8] = bp_add_string(&b, "FileIcon");
+    tv[8] = bp_add_data(&b, airdrop_generic_icon, sizeof(airdrop_generic_icon));
     for (int i = 0; i < 9; i++)
         if (tk[i] < 0 || tv[i] < 0)
             return -1;
@@ -407,12 +417,63 @@ static int find_header_value(const char *head, size_t len, const char *name,
     return -1;
 }
 
-static int http_read_response(const struct opendrop_transport_ops *t,
-                              int *status)
+static bool contains_bytes(const void *hay, size_t hay_len,
+                           const void *needle, size_t needle_len)
+{
+    if (!needle_len || needle_len > hay_len)
+        return false;
+    const uint8_t *h = hay;
+    const uint8_t *n = needle;
+    for (size_t i = 0; i + needle_len <= hay_len; i++)
+        if (memcmp(h + i, n, needle_len) == 0)
+            return true;
+    return false;
+}
+
+struct http_resp_info {
+    int status;
+    bool close;
+    bool chunked;
+    bool has_length;
+    size_t content_length;
+    bool connection_close;
+};
+
+static bool header_has_token(const char *head, size_t len, const char *name,
+                             const char *token)
+{
+    size_t nl = strlen(name);
+    size_t tl = strlen(token);
+    for (size_t i = 0; i + nl + 1 <= len; i++) {
+        if ((i == 0 || head[i - 1] == '\n') &&
+            ci_prefix(&head[i], name, nl) && head[i + nl] == ':') {
+            const char *v = &head[i + nl + 1];
+            size_t left = len - (size_t)(v - head);
+            for (size_t j = 0; j + tl <= left; j++) {
+                if (ci_prefix(&v[j], token, tl)) {
+                    bool left_ok = (j == 0) ||
+                                   !isalnum((unsigned char)v[j - 1]);
+                    bool right_ok = (j + tl >= left) ||
+                                    !isalnum((unsigned char)v[j + tl]);
+                    if (left_ok && right_ok)
+                        return true;
+                }
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+static int http_read_response_ex(const struct opendrop_transport_ops *t,
+                                 struct http_resp_info *info,
+                                 const char *tag)
 {
     char buf[4096];
     size_t len = 0;
     const char *end = NULL;
+    memset(info, 0, sizeof(*info));
+    info->status = -1;
     while (len < sizeof(buf)) {
         size_t got = 0;
         if (!t->recv || t->recv(t->priv, buf + len, sizeof(buf) - len,
@@ -432,23 +493,59 @@ static int http_read_response(const struct opendrop_transport_ops *t,
     }
     if (!end)
         return -1;
-    *status = parse_status(buf, len);
-    if (*status < 0)
+    info->status = parse_status(buf, len);
+    if (info->status < 0)
         return -1;
     size_t hdr_len = (size_t)(end - buf);
     size_t clen = 0;
-    if (find_header_value(buf, hdr_len, "Content-Length", &clen) != 0)
-        return 0;
+    info->has_length = find_header_value(buf, hdr_len, "Content-Length", &clen) == 0;
+    info->content_length = info->has_length ? clen : 0;
+    info->chunked = header_has_token(buf, hdr_len, "Transfer-Encoding", "chunked");
+    info->connection_close = header_has_token(buf, hdr_len, "Connection", "close");
+    info->close = info->connection_close || (!info->chunked && !info->has_length);
+    {
+        /* Log status line and framing without dumping a long plist body. */
+        size_t line = 0;
+        while (line < hdr_len && buf[line] != '\r' && buf[line] != '\n')
+            line++;
+        if (line > 80)
+            line = 80;
+        fprintf(stderr,
+                "[opendrop] send %s status=%d close=%d conn_close=%d "
+                "chunked=%d clen=%zu line=\"%.*s\"\n",
+                tag, info->status, info->close ? 1 : 0,
+                info->connection_close ? 1 : 0, info->chunked ? 1 : 0,
+                info->content_length, (int)line, buf);
+    }
     size_t have = len - hdr_len;
-    while (have < clen) {
-        size_t got = 0;
-        char scratch[1024];
-        size_t want = clen - have;
-        if (want > sizeof(scratch))
-            want = sizeof(scratch);
-        if (t->recv(t->priv, scratch, want, &got) != 0 || got == 0)
-            break;
-        have += got;
+    if (info->chunked) {
+        /* Replies here are tiny plists. Read until the terminating chunk. */
+        while (len < sizeof(buf)) {
+            bool done = false;
+            if (contains_bytes(buf + hdr_len, len - hdr_len, "\r\n0\r\n\r\n", 7) ||
+                (len - hdr_len >= 5 &&
+                 memcmp(buf + hdr_len, "0\r\n\r\n", 5) == 0)) {
+                done = true;
+            }
+            if (done)
+                break;
+            size_t got = 0;
+            if (t->recv(t->priv, buf + len, sizeof(buf) - len, &got) != 0 ||
+                got == 0)
+                break;
+            len += got;
+        }
+    } else if (info->has_length) {
+        while (have < info->content_length) {
+            size_t got = 0;
+            char scratch[1024];
+            size_t want = info->content_length - have;
+            if (want > sizeof(scratch))
+                want = sizeof(scratch);
+            if (t->recv(t->priv, scratch, want, &got) != 0 || got == 0)
+                break;
+            have += got;
+        }
     }
     return 0;
 }
@@ -476,26 +573,39 @@ int opendrop_client_discover(const uint8_t peer[6], uint16_t port,
     put_be64(&tr[24], 9);
     char head[256];
     int n = snprintf(head, sizeof(head),
-                     "POST /Discover HTTP/1.1\r\nHost: airdrop.local\r\n"
+                     "POST /Discover HTTP/1.1\r\n"
                      "User-Agent: AirDrop/1.0\r\n"
-                     "Content-Type: application/octet-stream\r\n"
+                     "Connection: close\r\n"
                      "Content-Length: %zu\r\n\r\n", total);
     int rc = send_all(t, head, (size_t)n) || send_all(t, body, total) ? -1 : 0;
-    int status = 0;
-    if (rc == 0 && http_read_response(t, &status) != 0)
+    struct http_resp_info info;
+    if (rc == 0 && http_read_response_ex(t, &info, "/Discover") != 0)
         rc = -1;
     t->close(t->priv);
     if (rc != 0)
         return -1;
-    return status == 200 ? 0 : -1;
+    return (info.status >= 200 && info.status < 300) ? 0 : -1;
 }
+
+/* Keep chunk header + payload + CRLF inside one 16 KiB TLS record so each
+ * upload chunk becomes one record instead of three (the old 16384 payload
+ * forced a separate 8-byte record for the line and another 3-byte record for
+ * the trailing CRLF, doubling the frame/ACK count on the AWDL link).
+ * 0x3ff0 = 16368 -> "3ff0\r\n" + 16368 + "\r\n" = 16376 < 2^14. */
+#define OPENDROP_UPLOAD_CHUNK 16368u
+#define OPENDROP_CHUNK_PREFIX 8u
 
 struct chunk_sink {
     const struct opendrop_transport_ops *t;
-    uint8_t buf[65536];
+    uint8_t wire[OPENDROP_CHUNK_PREFIX + OPENDROP_UPLOAD_CHUNK + 2];
     size_t used;
     bool failed;
 };
+
+static uint8_t *chunk_payload(struct chunk_sink *c)
+{
+    return c->wire + OPENDROP_CHUNK_PREFIX;
+}
 
 static int chunk_flush(struct chunk_sink *c)
 {
@@ -503,11 +613,18 @@ static int chunk_flush(struct chunk_sink *c)
         return -1;
     if (c->used == 0)
         return 0;
-    char line[32];
+    char line[16];
     int l = snprintf(line, sizeof(line), "%zx\r\n", c->used);
-    if (send_all(c->t, line, (size_t)l) != 0 ||
-        send_all(c->t, c->buf, c->used) != 0 ||
-        send_all(c->t, "\r\n", 2) != 0) {
+    if (l <= 0 || (size_t)l > OPENDROP_CHUNK_PREFIX) {
+        c->failed = true;
+        return -1;
+    }
+    uint8_t *payload = chunk_payload(c);
+    uint8_t *start = payload - (size_t)l;
+    memcpy(start, line, (size_t)l);
+    payload[c->used] = '\r';
+    payload[c->used + 1] = '\n';
+    if (send_all(c->t, start, (size_t)l + c->used + 2) != 0) {
         c->failed = true;
         return -1;
     }
@@ -522,13 +639,13 @@ static int chunk_write(void *ctx, const void *data, size_t len)
     if (c->failed)
         return -1;
     while (len) {
-        size_t room = sizeof(c->buf) - c->used;
+        size_t room = OPENDROP_UPLOAD_CHUNK - c->used;
         size_t take = len < room ? len : room;
-        memcpy(c->buf + c->used, p, take);
+        memcpy(chunk_payload(c) + c->used, p, take);
         c->used += take;
         p += take;
         len -= take;
-        if (c->used == sizeof(c->buf) && chunk_flush(c) != 0)
+        if (c->used == OPENDROP_UPLOAD_CHUNK && chunk_flush(c) != 0)
             return -1;
     }
     return 0;
@@ -551,6 +668,39 @@ static int dvzip_sink_write(void *ctx, const void *data, size_t len)
                                       data, len);
 }
 
+static void make_sender_credentials(char pseudonym[32], char push[65])
+{
+    uint8_t r[48];
+    static const char b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    (void)airdrop_crypto_random(r, sizeof(r));
+    char *p = pseudonym;
+    memcpy(p, "pseud:", 6);
+    p += 6;
+    for (int i = 0; i < 16; i += 3) {
+        uint32_t v = (uint32_t)r[i] << 16;
+        if (i + 1 < 16)
+            v |= (uint32_t)r[i + 1] << 8;
+        if (i + 2 < 16)
+            v |= (uint32_t)r[i + 2];
+        *p++ = b64[(v >> 18) & 63];
+        *p++ = b64[(v >> 12) & 63];
+        if (i + 1 < 16)
+            *p++ = b64[(v >> 6) & 63];
+        if (i + 2 < 16)
+            *p++ = b64[v & 63];
+    }
+    while (p > pseudonym + 6 && p[-1] == '=')
+        p--;
+    *p = 0;
+    static const char hex[] = "0123456789ABCDEF";
+    for (int i = 0; i < 32; i++) {
+        push[i * 2] = hex[r[16 + i] >> 4];
+        push[i * 2 + 1] = hex[r[16 + i] & 0x0f];
+    }
+    push[64] = 0;
+}
+
 static int send_file_stream(const uint8_t peer[6], uint16_t port,
                             const char *sender_name, const char *filename,
                             uint64_t file_size,
@@ -563,41 +713,98 @@ static int send_file_stream(const uint8_t peer[6], uint16_t port,
     if (!peer || !filename || !reader || !reader->read || !t ||
         !t->connect || !t->close)
         return -1;
-    uint8_t ask[2048];
-    size_t ask_len = 0;
+    fprintf(stderr,
+            "[opendrop] send start peer=%02x:%02x:%02x:%02x:%02x:%02x "
+            "port=%u file=\"%s\" size=%llu\n",
+            peer[0], peer[1], peer[2], peer[3], peer[4], peer[5],
+            (unsigned)port, filename, (unsigned long long)file_size);
+    uint64_t archive_len = airdrop_cpio_total_len(filename, file_size);
+    if (!archive_len) {
+        fprintf(stderr, "[opendrop] send invalid archive size\n");
+        return -1;
+    }
+    uint64_t wire_len = airdrop_dvzip_body_len(archive_len);
     char ask_tid[37];
     make_transfer_id(ask_tid);
-    if (build_ask_tid(ask, sizeof(ask), &ask_len, sender_name, filename,
-                      file_size, ask_tid) != 0)
+    const size_t ask_cap = 16384;
+    uint8_t *ask = malloc(ask_cap);
+    if (!ask) {
+        fprintf(stderr, "[opendrop] send ask alloc failed\n");
         return -1;
-    if (t->connect(t->priv, peer, port) != 0)
+    }
+    size_t ask_len = 0;
+    if (build_ask_tid(ask, ask_cap, &ask_len, sender_name, filename,
+                      file_size, ask_tid) != 0) {
+        fprintf(stderr, "[opendrop] send build /Ask failed\n");
+        free(ask);
         return -1;
+    }
+    char pseudonym[32], push[65];
+    make_sender_credentials(pseudonym, push);
 
     enum opendrop_send_result res = OPENDROP_SEND_FAILED;
-    char head[384];
+    struct http_resp_info ask_info, up_info;
+    memset(&ask_info, 0, sizeof(ask_info));
+    memset(&up_info, 0, sizeof(up_info));
+    up_info.status = -1;
+
+    /* Apple's sender performs /Discover first, then opens a fresh connection
+     * for /Ask and reuses that accepted connection for /Upload. */
+    int drc = opendrop_client_discover(peer, port, t);
+    fprintf(stderr, "[opendrop] send /Discover rc=%d\n", drc);
+
+    if (t->connect(t->priv, peer, port) != 0) {
+        fprintf(stderr, "[opendrop] send connect failed\n");
+        free(ask);
+        return -1;
+    }
+    fprintf(stderr, "[opendrop] send connect ok tid=%s ask_len=%zu "
+            "archive=%llu wire=%llu\n", ask_tid, ask_len,
+            (unsigned long long)archive_len, (unsigned long long)wire_len);
+
+    char head[512];
     int n = snprintf(head, sizeof(head),
-                     "POST /Ask HTTP/1.1\r\nHost: airdrop.local\r\n"
-                     "User-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\n"
-                     "Content-Type: application/octet-stream\r\n"
+                     "POST /Ask HTTP/1.1\r\n"
+                     "User-Agent: AirDrop/1.0\r\n"
+                     "Connection: keep-alive\r\n"
                      "Content-Length: %zu\r\n\r\n", ask_len);
-    int status = 0;
-    if (n >= 0 && send_all(t, head, (size_t)n) == 0 &&
-        send_all(t, ask, ask_len) == 0 &&
-        http_read_response(t, &status) == 0) {
-        if (status != 200) {
+    int ask_sent = n >= 0 && send_all(t, head, (size_t)n) == 0 &&
+                   send_all(t, ask, ask_len) == 0;
+    int ask_resp = ask_sent &&
+                   http_read_response_ex(t, &ask_info, "/Ask") == 0;
+    fprintf(stderr, "[opendrop] send /Ask sent=%d resp=%d status=%d close=%d\n",
+            ask_sent, ask_resp, ask_resp ? ask_info.status : -1,
+            ask_resp ? (ask_info.close ? 1 : 0) : -1);
+    if (ask_resp) {
+        if (ask_info.status != 200) {
             res = OPENDROP_SEND_DECLINED;
         } else {
+            if (ask_info.close) {
+                fprintf(stderr, "[opendrop] send ask connection closed; reconnect upload\n");
+                t->close(t->priv);
+                if (t->connect(t->priv, peer, port) != 0) {
+                    fprintf(stderr, "[opendrop] send upload reconnect failed\n");
+                    goto done;
+                }
+            }
             n = snprintf(head, sizeof(head),
-                         "POST /Upload HTTP/1.1\r\nHost: airdrop.local\r\n"
-                         "User-Agent: AirDrop/1.0\r\nConnection: keep-alive\r\n"
+                         "POST /Upload HTTP/1.1\r\n"
+                         "User-Agent: AirDrop/1.0\r\n"
                          "TotalBytes: %llu\r\n"
                          "Content-Type: application/x-dvzip\r\n"
+                         "SenderPseudonym: %s\r\n"
+                         "SenderPushToken: %s\r\n"
                          "TransferID: %s\r\n"
+                         "Connection: close\r\n"
                          "Transfer-Encoding: chunked\r\n\r\n",
-                         (unsigned long long)file_size, ask_tid);
+                         (unsigned long long)wire_len, pseudonym, push,
+                         ask_tid);
             struct chunk_sink *chunks = NULL;
             struct airdrop_dvzip_writer *dv = NULL;
-            if (n >= 0 && send_all(t, head, (size_t)n) == 0) {
+            int up_hdr = n >= 0 && send_all(t, head, (size_t)n) == 0;
+            fprintf(stderr, "[opendrop] send /Upload header=%d totalbytes=%llu\n",
+                    up_hdr, (unsigned long long)wire_len);
+            if (up_hdr) {
                 chunks = calloc(1, sizeof(*chunks));
                 dv = calloc(1, sizeof(*dv));
                 if (chunks && dv) {
@@ -612,43 +819,120 @@ static int send_file_stream(const uint8_t peer[6], uint16_t port,
                     };
                     uint64_t written = 0;
                     uint64_t remaining = file_size;
+                    const char *stage = "init";
                     int ok = airdrop_dvzip_writer_init(dv, &dv_sink) == 0 &&
                              airdrop_cpio_begin(&cpio_sink, filename,
                                                 file_size, &written) == 0;
-                    uint8_t buf[65536];
+                    if (!ok)
+                        stage = "archive-init";
+                    /* 256 KiB, 64-byte aligned: keeps the FAT read path on
+                     * the batched DRAM fast path and the SD host on IDMA
+                     * (no 512-byte single-sector reads, no bounce copy). */
+                    static uint8_t send_io_buf[256 * 1024]
+                        __attribute__((aligned(64)));
+                    uint8_t *buf = send_io_buf;
+                    const size_t buf_size = sizeof(send_io_buf);
+                    uint64_t next_progress = 1024ull * 1024ull;
+                    extern uint64_t txdiag_now_us(void);
+                    extern uint64_t g_tls_write_us, g_tls_wait_us, g_tls_bytes;
+                    extern uint32_t g_tls_calls;
+                    uint64_t up_read_us = 0, up_enc_us = 0;
+                    extern volatile uint64_t gcm_diag_ghash_ns, gcm_diag_ce_ns,
+                        gcm_diag_sw_ns, gcm_diag_ce_bytes;
+                    uint64_t g_hash0 = gcm_diag_ghash_ns, g_ce0 = gcm_diag_ce_ns;
+                    uint64_t g_sw0 = gcm_diag_sw_ns, g_bytes0 = gcm_diag_ce_bytes;
                     while (ok && remaining) {
-                        size_t want = remaining > sizeof(buf)
-                                          ? sizeof(buf)
+                        size_t want = remaining > buf_size
+                                          ? buf_size
                                           : (size_t)remaining;
                         size_t got = 0;
+                        uint64_t t1 = txdiag_now_us();
                         if (reader->read(reader->ctx, buf, want, &got) != 0 ||
                             got == 0 || got > want) {
+                            stage = "read";
                             ok = 0;
                             break;
                         }
+                        uint64_t t2 = txdiag_now_us();
+                        up_read_us += t2 - t1;
                         if (airdrop_cpio_write(&cpio_sink, &written, buf,
                                                got) != 0) {
+                            stage = "encode";
                             ok = 0;
                             break;
                         }
+                        up_enc_us += txdiag_now_us() - t2;
                         remaining -= got;
+                        uint64_t sent = file_size - remaining;
+                        if (sent >= next_progress) {
+                            fprintf(stderr,
+                                    "[opendrop] send progress %llu/%llu\n",
+                                    (unsigned long long)sent,
+                                    (unsigned long long)file_size);
+                            do {
+                                next_progress += 1024ull * 1024ull;
+                            } while (next_progress <= sent);
+                        }
                     }
-                    if (ok && airdrop_cpio_end(&cpio_sink, &written) != 0)
+                    if (ok && airdrop_cpio_end(&cpio_sink, &written) != 0) {
+                        stage = "cpio-end";
                         ok = 0;
-                    if (ok && airdrop_dvzip_writer_finish(dv) != 0)
+                    }
+                    if (ok && airdrop_dvzip_writer_finish(dv) != 0) {
+                        stage = "dvzip-finish";
                         ok = 0;
-                    if (ok && chunk_finish(chunks) != 0)
+                    }
+                    if (ok && chunk_finish(chunks) != 0) {
+                        stage = "chunk-finish";
                         ok = 0;
-                    if (ok && http_read_response(t, &status) == 0 &&
-                        status == 200)
+                    }
+                    int up_resp = ok &&
+                                  http_read_response_ex(t, &up_info, "/Upload") == 0;
+                    if (!ok)
+                        fprintf(stderr,
+                                "[opendrop] send upload failed stage=%s "
+                                "remaining=%llu chunk_failed=%d\n",
+                                stage, (unsigned long long)remaining,
+                                chunks->failed ? 1 : 0);
+                    else if (!up_resp)
+                        fprintf(stderr,
+                                "[opendrop] send upload response read failed\n");
+                    else if (up_info.status < 200 || up_info.status >= 300)
+                        fprintf(stderr,
+                                "[opendrop] send upload status=%d\n",
+                                up_info.status);
+                    else
                         res = OPENDROP_SEND_OK;
+                    fprintf(stderr,
+                            "[opendrop] send upload end ok=%d resp=%d "
+                            "status=%d remaining=%llu read_ms=%llu enc_ms=%llu "
+                            "tls_wr_ms=%llu tls_wait_ms=%llu tls_calls=%u "
+                            "tls_kb=%llu ce_ms=%llu ghash_ms=%llu sw_ms=%llu "
+                            "ce_kb=%llu\n",
+                            ok, up_resp, up_resp ? up_info.status : -1,
+                            (unsigned long long)remaining,
+                            (unsigned long long)(up_read_us / 1000ull),
+                            (unsigned long long)(up_enc_us / 1000ull),
+                            (unsigned long long)(g_tls_write_us / 1000ull),
+                            (unsigned long long)(g_tls_wait_us / 1000ull),
+                            (unsigned)g_tls_calls,
+                            (unsigned long long)(g_tls_bytes / 1024ull),
+                            (unsigned long long)((gcm_diag_ce_ns - g_ce0) / 1000000ull),
+                            (unsigned long long)((gcm_diag_ghash_ns - g_hash0) / 1000000ull),
+                            (unsigned long long)((gcm_diag_sw_ns - g_sw0) / 1000000ull),
+                            (unsigned long long)((gcm_diag_ce_bytes - g_bytes0) / 1024ull));
+                } else {
+                    fprintf(stderr, "[opendrop] send alloc failed\n");
                 }
             }
             free(chunks);
             free(dv);
         }
     }
+done:
     t->close(t->priv);
+    free(ask);
+    fprintf(stderr, "[opendrop] send done res=%d\n", (int)res);
     if (result)
         *result = res;
     return res == OPENDROP_SEND_OK ? 0 : -1;
@@ -695,15 +979,31 @@ int opendrop_client_send_file(const uint8_t peer[6], uint16_t port,
 }
 
 struct file_reader_ctx {
+#ifdef _WIN32
     FILE *f;
+#else
+    int fd;
+#endif
 };
 
 static int file_reader_read(void *ctx, void *buf, size_t cap, size_t *out_len)
 {
     struct file_reader_ctx *f = ctx;
+#ifdef _WIN32
     size_t n = fread(buf, 1, cap, f->f);
     *out_len = n;
     return ferror(f->f) ? -1 : 0;
+#else
+    ssize_t n = read(f->fd, buf, cap);
+    if (n < 0) {
+        if (errno == EINTR)
+            n = 0;
+        else
+            return -1;
+    }
+    *out_len = (size_t)n;
+    return 0;
+#endif
 }
 
 int opendrop_client_send_path(const uint8_t peer[6], uint16_t port,
@@ -714,16 +1014,27 @@ int opendrop_client_send_path(const uint8_t peer[6], uint16_t port,
 {
     if (!peer || !filename || !path || !t)
         return -1;
+#ifdef _WIN32
     FILE *f = fopen(path, "rb");
     if (!f)
         return -1;
     struct file_reader_ctx fc = { .f = f };
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    struct file_reader_ctx fc = { .fd = fd };
+#endif
     struct opendrop_reader r = {
         .ctx = &fc,
         .read = file_reader_read,
     };
     int rc = send_file_stream(peer, port, sender_name, filename, file_size,
                               &r, t, result);
+#ifdef _WIN32
     fclose(f);
+#else
+    close(fd);
+#endif
     return rc;
 }

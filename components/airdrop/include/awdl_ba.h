@@ -12,12 +12,20 @@ extern "C" {
 #define AWDL_BA_WINDOW 64
 #define AWDL_BA_FRAME_LEN 33
 #define AWDL_BA_DELBA_LEN 30
+#define AWDL_BA_BAR_LEN 20
 #define AWDL_BA_TID 0
 #define AWDL_BA_ASK_INTERVAL_US 100000ULL
 #define AWDL_BA_ASK_TIMEOUT_US 5000000ULL
 #define AWDL_BA_ASK_MAX 20
 #define AWDL_BA_COOLDOWN_US 60000000ULL
-#define AWDL_BA_IDLE_US 2500000ULL
+#define AWDL_BA_IDLE_US 600000000ULL
+/* BK7258 RTL8852CU runs a whole 30 MiB transfer under one agreement with no
+ * host BARs; our 20 ms / 32-frame BARs were firing ~50x/s and moving the
+ * peer's reorder window ahead of in-flight MPDUs. Keep BARs as a rare
+ * safety valve only. */
+#define AWDL_BA_BAR_EVERY 1024
+#define AWDL_BA_BAR_INTERVAL_US 1000000ULL
+#define AWDL_BA_BAR_KEEP 16
 
 struct awdl_ba_session {
     uint16_t start_seq;
@@ -58,6 +66,9 @@ struct awdl_ba_tx {
     uint64_t last_ask_us;
     uint64_t cooldown_until_us;
     uint64_t last_activity_us;
+    uint64_t last_bar_us;
+    uint16_t unbarred;
+    uint32_t bars;
 };
 
 struct awdl_ba_request {
@@ -149,6 +160,9 @@ size_t awdl_ba_tx_build_delba(struct awdl_ba_tx *tx, uint8_t *out,
 bool awdl_ba_tx_confirm_delba(struct awdl_ba_tx *tx, bool submitted);
 bool awdl_ba_tx_on_delba(struct awdl_ba_tx *tx, const uint8_t *frame,
                          size_t len, uint64_t now_us);
+bool awdl_ba_tx_bar_due(const struct awdl_ba_tx *tx, uint64_t now_us);
+size_t awdl_ba_tx_build_bar(struct awdl_ba_tx *tx, uint8_t *out, size_t cap,
+                            uint64_t now_us);
 
 #ifdef __cplusplus
 }

@@ -195,6 +195,14 @@ bool RtlKestrelDevice::BringUpMonitor(SelectedChannel channel) {
    * BB/RF tables -> channel. */
   if (!PowerOnFwAndTrx(_efuse))
     return false;
+  /* Drain the bulk-IN from here on: once intf_init has armed the USB RX
+   * path, nothing during the H2C-heavy BB/RF table load would read it, and
+   * the 8852C flags its RX DMA stuck (HAXI_IDCT bit1 -> DMAC_ERR_ISR 0x4000
+   * -> fw assert 0x30000024). Every bring-up step still reports success but
+   * TX queues later stop draining for good. StartRxLoop takes the endpoint
+   * over from this drain thread once bring-up finishes. */
+  if (_device.is_usb())
+    start_wp_drain();
   if (!_hal.phy_bb_rf_init(_efuse.rfe_type, _hal.read_cut()))
     return false;
   /* halrf RFK: DAC/ADC DC-offset calibration (vendored halrf DACK + RX-DCK)
@@ -209,6 +217,7 @@ bool RtlKestrelDevice::BringUpMonitor(SelectedChannel channel) {
   _hal.set_host_rpr();
   if (!_hal.set_channel(channel.Channel, channel.ChannelWidth, channel.ChannelOffset, channel.Band))
     return false;
+  (void)_hal.fw_err_state("bring-up");
   _brought_up = true;
   return true;
 }
@@ -1076,7 +1085,86 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   return c;
 }
 
-bool RtlKestrelDevice::send_packet(const uint8_t *packet, size_t length) {
+extern "C" {
+uint64_t g_kestrel_tcpck_ok, g_kestrel_tcpck_bad;
+uint32_t g_kestrel_tcpck_lastseq;
+uint64_t g_kestrel_seq_gap_events, g_kestrel_seq_dup_events;
+uint32_t g_kestrel_seq_next, g_kestrel_seq_lastgap;
+uint8_t g_kestrel_seq_valid;
+}
+static uint32_t kestrel_csum16_add(uint32_t sum, const uint8_t *p, uint32_t len)
+{
+  while (len > 1u) {
+    sum += ((uint32_t)p[0] << 8) | p[1];
+    p += 2;
+    len -= 2u;
+  }
+  if (len)
+    sum += (uint32_t)p[0] << 8;
+  return sum;
+}
+static void kestrel_validate_final_frame(const uint8_t *f, uint32_t len)
+{
+  if (!f || len <= 160u)
+    return;
+  if (f[0] != 0x88u && f[0] != 0x08u)
+    return;
+  uint32_t hdr = f[0] == 0x88u ? 26u : 24u;
+  if (len < hdr + 16u + 40u + 20u)
+    return;
+  const uint8_t *ip6 = f + hdr + 16u;
+  if ((ip6[0] >> 4) != 6 || ip6[6] != 6)
+    return;
+  uint32_t pl4 = ((uint32_t)ip6[4] << 8) | ip6[5];
+  if (hdr + 16u + 40u + pl4 != len)
+    return;
+  uint32_t sum = 0;
+  sum = kestrel_csum16_add(sum, ip6 + 8, 32);
+  sum += (pl4 >> 16) & 0xffffu;
+  sum += pl4 & 0xffffu;
+  sum += 6u;
+  sum = kestrel_csum16_add(sum, ip6 + 40, pl4);
+  while (sum >> 16)
+    sum = (sum & 0xffffu) + (sum >> 16);
+  if (sum == 0xffffu) {
+    g_kestrel_tcpck_ok++;
+  } else {
+    g_kestrel_tcpck_bad++;
+    const uint8_t *tcp = ip6 + 40;
+    g_kestrel_tcpck_lastseq =
+        ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
+        ((uint32_t)tcp[6] << 8) | tcp[7];
+  }
+  {
+    const uint8_t *tcp = ip6 + 40;
+    uint32_t doff = (uint32_t)(tcp[12] >> 4) * 4u;
+    if (doff >= 20u && doff <= pl4) {
+      uint32_t tseq = ((uint32_t)tcp[4] << 24) |
+                      ((uint32_t)tcp[5] << 16) |
+                      ((uint32_t)tcp[6] << 8) | tcp[7];
+      uint32_t dlen = pl4 - doff;
+      if (g_kestrel_seq_valid) {
+        if (tseq == g_kestrel_seq_next) {
+        } else if ((int32_t)(tseq - g_kestrel_seq_next) > 0) {
+          g_kestrel_seq_gap_events++;
+          g_kestrel_seq_lastgap = tseq;
+        } else {
+          g_kestrel_seq_dup_events++;
+        }
+      }
+      if (!g_kestrel_seq_valid ||
+          (int32_t)(tseq + dlen - g_kestrel_seq_next) > 0) {
+        g_kestrel_seq_next = tseq + dlen;
+        g_kestrel_seq_valid = 1;
+      }
+    }
+  }
+}
+
+bool RtlKestrelDevice::prepare_tx_frame(const uint8_t *packet, size_t length,
+                                        std::vector<uint8_t> &out_buf,
+                                        uint8_t &out_ep,
+                                        bool &out_aggregatable) {
   if (!_tx_up) {
     _logger->error("Kestrel: send_packet before InitWrite (TX not up)");
     return false;
@@ -1353,12 +1441,26 @@ bool RtlKestrelDevice::send_packet(const uint8_t *packet, size_t length) {
                                               stf);
   if (use_data_q)
     ep = _tx_data_q;
-  /* USB: pipeline the frame plane. A synchronous bulk-OUT blocks the pipe
-   * thread until the card consumes each frame, so the card never holds more
-   * than one MPDU and cannot build A-MPDUs - TX stays latency-bound. tx_async
-   * posts the URB and reaps completions on the next submit (bounded by
-   * kMaxInflight), letting the card aggregate. PCIe keeps the sync path: its
-   * doorbell batching (tx_kick) already pipelines the ring. */
+  {
+    const uint32_t txd_len = wd_len + kestrel::WD_INFO_LEN;
+    if (buf.size() >= txd_len)
+      kestrel_validate_final_frame(buf.data() + txd_len,
+                                   static_cast<uint32_t>(buf.size() - txd_len));
+  }
+  out_buf = std::move(buf);
+  out_ep = ep;
+  out_aggregatable = aggregatable;
+  return true;
+}
+
+bool RtlKestrelDevice::send_packet(const uint8_t *packet, size_t length) {
+  std::vector<uint8_t> buf;
+  uint8_t ep = 0;
+  bool aggregatable = false;
+  if (!prepare_tx_frame(packet, length, buf, ep, aggregatable))
+    return false;
+  /* USB: pipeline the frame plane via the async bulk-OUT ring. PCIe keeps the
+   * sync path: its doorbell batching (tx_kick) already pipelines the ring. */
   if (_device.is_usb()) {
     if (!_device.bulk_send_data_async_ep(ep, buf.data(), buf.size(), 1000)) {
       _logger->error("Kestrel: send_packet bulk-OUT ep 0x{:02x} async submit "
@@ -1376,4 +1478,129 @@ bool RtlKestrelDevice::send_packet(const uint8_t *packet, size_t length) {
     return false;
   }
   return true;
+}
+
+extern "C" {
+uint64_t g_kestrel_tx_agg_calls;
+uint64_t g_kestrel_tx_agg_frames;
+uint64_t g_kestrel_tx_agg_urbs;
+uint64_t g_kestrel_tx_single;
+}
+size_t RtlKestrelDevice::send_packets(const TxPacketView *pkts, size_t count) {
+  if (!_device.is_usb() || !pkts || count == 0)
+    return IRadio::send_packets(pkts, count);
+
+  /* USB TX aggregation (BK7258 RTL8852CU proven path): pack up to 9
+   * consecutive aggregatable data MPDUs, each with its own AX TXWD, into one
+   * bulk-OUT URB. The first WD's body dword1[14:8] carries the block count
+   * (AX_TXD_DMA_TXAGG_NUM_V1). The MAC then sees back-to-back MPDUs in one
+   * transfer and forms real multi-MPDU A-MPDUs with its hardware BA engine. */
+  constexpr size_t kMaxBlocks = 9;
+  constexpr size_t kUrbMax = 16000; /* < WIFI_TX_SLOT_BYTES (16384) */
+  const size_t txd_len = ((_variant == kestrel::ChipVariant::C8852C)
+                              ? kestrel::WD_BODY_LEN_V1
+                              : kestrel::WD_BODY_LEN) +
+                         kestrel::WD_INFO_LEN;
+  struct Prepared {
+    std::vector<uint8_t> buf;
+    uint8_t ep = 0;
+    bool agg = false;
+  };
+  size_t done = 0, ok = 0;
+  bool have_pending = false;
+  Prepared pending;
+  auto next_prepared = [&](Prepared &out) -> bool {
+    if (have_pending) {
+      out = std::move(pending);
+      have_pending = false;
+      return true;
+    }
+    while (done < count) {
+      const TxPacketView &v = pkts[done++];
+      if (!v.data || !v.len)
+        continue;
+      if (!prepare_tx_frame(v.data, v.len, out.buf, out.ep, out.agg))
+        continue;
+      return true;
+    }
+    return false;
+  };
+  auto submit_single = [&](Prepared &p) -> bool {
+    if (_device.is_usb())
+      return _device.bulk_send_data_async_ep(p.ep, p.buf.data(), p.buf.size(),
+                                             1000);
+    int rc = _device.bulk_send_data_sync_ep(
+        p.ep, p.buf.data(), static_cast<int>(p.buf.size()), 1000);
+    return rc >= 0 && static_cast<size_t>(rc) == p.buf.size();
+  };
+
+  for (;;) {
+    Prepared first;
+    if (!next_prepared(first))
+      break;
+    if (!first.agg) {
+      g_kestrel_tx_single++;
+      if (submit_single(first))
+        ++ok;
+      continue;
+    }
+    std::vector<uint8_t> urb;
+    struct Block { size_t off; size_t len; };
+    std::vector<Block> blocks;
+    urb.insert(urb.end(), first.buf.begin(), first.buf.end());
+    blocks.push_back({0, first.buf.size()});
+    const uint8_t burst_ep = first.ep;
+    for (;;) {
+      Prepared q;
+      if (!next_prepared(q))
+        break;
+      if (!q.agg || q.ep != burst_ep) {
+        pending = std::move(q);
+        have_pending = true;
+        break;
+      }
+      const size_t off = (urb.size() + 7u) & ~static_cast<size_t>(7u);
+      const size_t blen = q.buf.size();
+      /* Keep each descriptor from ending on a 512-byte boundary and never
+       * end the whole URB on an exact MPS multiple (no ZLP on this path). */
+      if (blocks.size() >= kMaxBlocks || off + blen > kUrbMax ||
+          ((off + txd_len) % 512u) == 0u ||
+          ((off + blen) % 512u) == 0u) {
+        pending = std::move(q);
+        have_pending = true;
+        break;
+      }
+      if (off > urb.size())
+        urb.resize(off, 0);
+      urb.insert(urb.end(), q.buf.begin(), q.buf.end());
+      blocks.push_back({off, blen});
+    }
+    if (blocks.size() > 1) {
+      const size_t cnt = blocks.size();
+      uint8_t *d1 = urb.data() + blocks[0].off + 4;
+      uint32_t v = static_cast<uint32_t>(d1[0]) |
+                   (static_cast<uint32_t>(d1[1]) << 8) |
+                   (static_cast<uint32_t>(d1[2]) << 16) |
+                   (static_cast<uint32_t>(d1[3]) << 24);
+      v = (v & ~(kestrel::txd::DMA_TXAGG_NUM_MSK
+                 << kestrel::txd::DMA_TXAGG_NUM_SH)) |
+          (static_cast<uint32_t>(cnt) << kestrel::txd::DMA_TXAGG_NUM_SH);
+      d1[0] = static_cast<uint8_t>(v);
+      d1[1] = static_cast<uint8_t>(v >> 8);
+      d1[2] = static_cast<uint8_t>(v >> 16);
+      d1[3] = static_cast<uint8_t>(v >> 24);
+    }
+    g_kestrel_tx_agg_calls++;
+    g_kestrel_tx_agg_frames += blocks.size();
+    g_kestrel_tx_agg_urbs++;
+    if (_device.bulk_send_data_async_ep(burst_ep, urb.data(), urb.size(),
+                                        1000)) {
+      ok += blocks.size();
+    } else {
+      _logger->error("Kestrel: send_packets bulk-OUT ep 0x{:02x} burst "
+                     "{} blocks/{} bytes failed", burst_ep, blocks.size(),
+                     urb.size());
+    }
+  }
+  return ok;
 }

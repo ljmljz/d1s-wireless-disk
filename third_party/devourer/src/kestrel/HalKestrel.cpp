@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -1822,6 +1823,11 @@ bool HalKestrel::set_station_identity(const uint8_t own[6],
     set_channel_mac(_cur_width_mhz);
   bool ok = false;
   if (_variant == ChipVariant::C8852C) {
+    /* Make CCTL word5/word6 deterministic before the CAM entry goes valid:
+     * ALL_ACK_SUPPORT varies across boots and set makes the RMAC answer
+     * A-MPDUs with an HE Multi-STA BlockAck the iPhone ignores. */
+    if (!program_responder_cctl(/*macid=*/0))
+      _logger->error("Kestrel: CCTL responder fixup failed");
     /* Host-write both CAM entries (vendor no-fw path) so the 8852C has the
      * complete station identity regardless of firmware H2C commit timing. */
     ok = write_addr_cam_sta(/*idx=*/0, own, bssid, r::MAC_AX_NET_TYPE_ADHOC,

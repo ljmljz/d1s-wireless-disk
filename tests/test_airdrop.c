@@ -1195,7 +1195,7 @@ static void test_archive_and_sender(void)
     assert(opendrop_client_send_file(k_peer, 8771, "PC", "note.txt", text,
                                      strlen(text), &ft.ops, &res) == 0);
     assert(res == OPENDROP_SEND_OK);
-    assert(ft.connects == 1 && ft.closes == 1 && ft.recv_calls == 2);
+    assert(ft.connects == 2 && ft.closes == 2 && ft.recv_calls == 3);
     assert(ft.len > 200);
 
     const char *ask = memmem(ft.log, ft.len, "POST /Ask HTTP/1.1", 18);
@@ -1288,9 +1288,34 @@ static int srv_read_until(int fd, char *buf, size_t cap, size_t *len,
     return -1;
 }
 
-static int srv_handle(int cfd)
+static int srv_handle_discover(int cfd)
 {
     char buf[4096];
+    size_t len = 0;
+    if (srv_read_until(cfd, buf, sizeof(buf), &len, "\r\n\r\n") != 0)
+        return -1;
+    char *cl = memmem(buf, len, "Content-Length:", 15);
+    if (!cl)
+        return -1;
+    size_t body = (size_t)strtoull(cl + 15, NULL, 10);
+    char *he = memmem(buf, len, "\r\n\r\n", 4);
+    size_t hdr = (size_t)(he - buf) + 4;
+    while (len < hdr + body) {
+        ssize_t n = recv(cfd, buf + len, sizeof(buf) - len, 0);
+        if (n <= 0)
+            return -1;
+        len += (size_t)n;
+    }
+    const char *ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    if (send(cfd, ok, strlen(ok), 0) < 0)
+        return -1;
+    close(cfd);
+    return 0;
+}
+
+static int srv_handle(int cfd)
+{
+    char buf[32768];
     size_t len = 0;
     if (srv_read_until(cfd, buf, sizeof(buf), &len, "\r\n\r\n") != 0)
         return -1;
@@ -1345,8 +1370,14 @@ static void test_tls_transport_plain(void)
     pid_t pid = fork();
     assert(pid >= 0);
     if (pid == 0) {
-        int c = accept(lfd, NULL, NULL);
-        int rc = c >= 0 ? srv_handle(c) : -1;
+        int rc = 0;
+        for (int k = 0; k < 2 && rc == 0; k++) {
+            int c = accept(lfd, NULL, NULL);
+            if (c < 0)
+                rc = -1;
+            else
+                rc = k == 0 ? srv_handle_discover(c) : srv_handle(c);
+        }
         close(lfd);
         _exit(rc == 0 ? 0 : 1);
     }

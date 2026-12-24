@@ -47,6 +47,7 @@ struct mdns_responder {
     mdns_peer_cb on_peer;
     void *ctx;
     uint64_t next_announce_ms;
+    uint64_t next_query_ms;
 };
 
 static void *mem_find(const void *hay, size_t hlen, const void *needle, size_t nlen)
@@ -163,6 +164,7 @@ struct mdns_responder *mdns_responder_start(int ifindex, uint16_t port,
     r->fd = fd;
     (void)airdrop_mdns_set_ipv6(ipv6);
     r->next_announce_ms = now_ms(); /* announce immediately */
+    r->next_query_ms = now_ms() + 500; /* browse peers actively */
     return r;
 }
 
@@ -215,11 +217,13 @@ int mdns_responder_poll(struct mdns_responder *r)
                     have_mac = true;
                 if (have_mac && memcmp(mac, self_mac, 6) != 0) {
                     fprintf(stderr,
-                            "[airdropd] mDNS peer %02x:%02x:%02x:%02x:%02x:%02x \"%s\" port=%u\n",
+                            "[airdropd] mDNS peer %02x:%02x:%02x:%02x:%02x:%02x \"%s\" port=%u raw_port=%u v6=%d an=%u ar=%u\n",
                             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                            info.instance, info.port ? info.port : r->port);
-                    r->on_peer(mac, info.instance,
-                               info.port ? info.port : r->port, r->ctx);
+                            info.instance, info.port ? info.port : r->port,
+                            (unsigned)info.port, info.has_ipv6 ? 1 : 0,
+                            (unsigned)((pkt[6] << 8) | pkt[7]),
+                            (unsigned)((pkt[10] << 8) | pkt[11]));
+                    r->on_peer(mac, info.instance, info.port, r->ctx);
                 }
             }
         }
@@ -257,6 +261,19 @@ int mdns_responder_poll(struct mdns_responder *r)
         }
     }
     uint64_t now = now_ms();
+    if (now >= r->next_query_ms) {
+        r->next_query_ms = now + 2000;
+        uint8_t q[128];
+        size_t qlen = airdrop_mdns_build_query(q, sizeof(q),
+                                               "_airdrop._tcp.local");
+        if (qlen) {
+            int rc = send_mcast(r, q, qlen);
+            static unsigned qn;
+            if (++qn <= 4 || rc)
+                fprintf(stderr, "[mdns] query #%u len=%u rc=%d errno=%d\n",
+                        qn, (unsigned)qlen, rc, rc ? errno : 0);
+        }
+    }
     if (now >= r->next_announce_ms) {
         r->next_announce_ms = now + 2000;
         uint8_t ann[1024];

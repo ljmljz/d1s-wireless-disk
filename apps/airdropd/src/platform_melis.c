@@ -11,6 +11,7 @@ static char g_iface[64] = "awdl0";
 static char g_cert_path[768];
 static char g_key_path[768];
 static uint16_t g_airdrop_port = 8771;
+static uint32_t g_ifindex;
 
 static struct opendrop_tls_transport g_transport;
 static int g_transport_init;
@@ -46,6 +47,16 @@ void platform_set_airdrop_port(uint16_t port)
 uint16_t platform_airdrop_port(void)
 {
     return g_airdrop_port;
+}
+
+void platform_set_ifindex(uint32_t ifindex)
+{
+    g_ifindex = ifindex;
+}
+
+uint32_t platform_get_ifindex(void)
+{
+    return g_ifindex;
 }
 
 static int read_file(const char *path, uint8_t *dst, size_t cap, size_t *len)
@@ -157,6 +168,7 @@ const struct opendrop_transport_ops *platform_airdrop_transport(void)
         memset(&cfg, 0, sizeof(cfg));
         cfg.hostname = "airdrop.local";
         cfg.iface_name = g_iface;
+        cfg.scope_id = g_ifindex;
         cfg.enable_tls = true;
         cfg.authmode = 0;
         load_identity();

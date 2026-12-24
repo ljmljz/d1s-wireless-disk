@@ -138,6 +138,14 @@ BLE wake advertisement 为 24 字节 Apple 广播：
 - `awdl_send_data()` 队列 + `awdl_radio_ops.tx_ampdu()` 聚合发送；
 - `rtl8822cu_awdl_radio_ops()` 把 `tx_ampdu` 接到 `rtl8822cu_raw_tx_ampdu()`。
 
+### RTL8852CU（Kestrel）出站发送实现（实验 247–264）
+
+- **TX 描述符**：`devourer/src/kestrel/TxDescKestrel.h` 构建 AX V1 `WD+MPDU`，USB store-forward 帧需设置 `WD_PAGE`（wd_body dword0 bit7）与 `STF_MODE`；`AGG_EN`、`MAX_AGGNUM=31`、`AMPDU_DENSITY=4`，并用 `DMA_TXAGG_NUM`（首 WD body dword1[14:8]）告诉固件本 URB 内包含的 `[WD+MPDU]` 块数（最多 9 块/URB，8B 对齐，避让 512B 边界）。
+- **TX BA 会话**：`awdl_ba_tx` 在主机侧完成 ADDBA/DELBA/序号分配与 QoS 封装；多 peer 时必须把 AWDL 偏好锁定到目标 peer，并且只有该 peer 使用唯一 TX BA 会话（其他 peer 走 plain），避免会话被反复重置。BAR 仅保留稀有安全阀。
+- **USB 批量 TX**：`send_packets` 将连续的 QoS 数据块打包为一个 bulk-OUT URB；主循环对数据帧采用 txq≥9 才唤醒的浅批策略（ACK/mDNS 立即发），并配合 `awdl_sched_tx_window_open` 的 start 1.5 ms / end 15 ms guard，避免 Kestrel MAC 在 iPhone 离开 AWDL 时隙时静默丢弃队列中的帧。
+- **发送线程路径**：`opendrop_client_send_path` 用 POSIX `open/read` + 256 KiB 64B 对齐静态缓冲读 SD/FAT（命中 DRAM 批量预读与 SD IDMA），chunked `/Upload` 单 16 KiB TLS 记录封装；`opendrop_tls.c` 走 mbedTLS AES-128-GCM + CE AES-CTR 卸载。
+- 结果：10 MiB 发送 `3.50 MB/s`（`/Upload` 头到发完 2.995 s）；已知剩余瓶颈为发送线程串行读 + TLS/lwIP 拷贝，详见 `docs/07-performance.md` §8 与 `DEBUG.md` §5.31。
+
 硬件路径：`scripts/patch-rtl8822cu-vendor.py` 为 libc0607 增加
 `rtl8822cu_monitor_xmit_mpdus()`（多 MPDU 各带 TXDESC 的 USB 聚合，首帧
 `AGG_EN/MAX_AGG_NUM/DMA_TXAGG_NUM`）并把 `NR_XMITBUFF` 从 4 提到 16；

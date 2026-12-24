@@ -661,7 +661,7 @@ void set_data_rate_for(rtl8852cu_dev *dev, uint8_t channel, uint8_t width_mhz) {
         m.vht_nss = dev->data_nss ? dev->data_nss : 1;
         m.vht_mcs = dev->data_mcs <= 9 ? dev->data_mcs : 9;
         m.bw_mhz = 80;
-        m.sgi = true;
+        m.sgi = false;
         m.ldpc = true;
         dev->data_tx_mode = m;
         dev->data_tx_mode_enabled = true;
@@ -670,7 +670,7 @@ void set_data_rate_for(rtl8852cu_dev *dev, uint8_t channel, uint8_t width_mhz) {
         m.mode = devourer::TxMode::Mode::HT;
         m.ht_mcs = 7;
         m.bw_mhz = 40;
-        m.sgi = true;
+        m.sgi = false;
         m.ldpc = true;
         dev->data_tx_mode = m;
         dev->data_tx_mode_enabled = true;
@@ -831,11 +831,8 @@ extern "C" struct rtl8852cu_dev *rtl8852cu_dev_open(
         data_rate_override = true;
     }
     if (!data_rate_override) {
-        /* NekoDrop Kestrel USB recipe: no per-frame TX verdict reaches the
-         * host on this generation, so use the proven 5G/80MHz aggregated rate
-         * (VHT 2SS MCS7 + SGI) instead of 1SS MCS9. */
         dev->data_nss = 2;
-        dev->data_mcs = 9;
+        dev->data_mcs = 7;
     }
     dev->tx_mode = devourer::parse_tx_mode_str(tx_spec);
     if (width_mhz == 40 || width_mhz == 80)
@@ -1521,10 +1518,10 @@ extern "C" int rtl8852cu_dev_set_ampdu_mode(struct rtl8852cu_dev *dev,
     devourer::AmpduMode m;
     m.enabled = enabled;
     m.tid = 0;
-    if (max_num == 0 || max_num > 0x1f)
+    if (max_num == 0 || max_num > 64)
         max_num = 16;
     m.max_num = max_num;
-    m.density = 7;
+    m.density = 4;
     m.no_ack = no_ack;
     m.max_time = 0x20;
     m.clear_burst_mode = true;

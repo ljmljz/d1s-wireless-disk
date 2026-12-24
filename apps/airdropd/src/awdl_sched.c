@@ -398,8 +398,12 @@ bool awdl_sched_tx_window_open(uint32_t now_us)
     const struct awdl_sched_peer *p = best_peer(now_us);
     if (!p)
         return false;
-    /* Match the RX schedule guards used by the proven strict-window baseline. */
-    return peer_window(p, g.channel, now_us, 3000u, 4000u);
+    /* TX end guard: the Kestrel MAC silently gives up on frames still in
+     * its queue when the peer leaves the channel (TCP sees unexplained
+     * holes). 4 ms was far too short with a multi-URB USB pipeline; match
+     * BK's strict-window guard (13.5 ms end, 2 ms lead) for the larger
+     * in-flight window used here. */
+    return peer_window(p, g.channel, now_us, 1500u, 15000u);
 }
 
 int awdl_sched_rx_slot(uint32_t now_us)

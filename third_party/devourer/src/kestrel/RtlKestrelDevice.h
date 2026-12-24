@@ -6,6 +6,7 @@
 #include <cstring>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include "TxMode.h"
 
@@ -84,6 +85,7 @@ public:
   bool SetCcaGates(bool primary_disabled, bool edcca_disabled) override;
   bool GetCcaGates(bool &primary_disabled, bool &edcca_disabled) override;
   bool send_packet(const uint8_t *packet, size_t length) override;
+  size_t send_packets(const TxPacketView *pkts, size_t count) override;
   devourer::TxStats GetTxStats() override { return _device.GetTxStats(); }
   SelectedChannel GetSelectedChannel() override { return _channel; }
 
@@ -261,6 +263,13 @@ public:
    * so it is kept out of BringUpMonitor to leave RX-only CCA on. InitWrite
    * calls it after the shared bring-up. */
   void EnableTxScheduler();
+
+  /* Build the radiotap-stripped 802.11 frame's TX descriptor + payload into
+   * out_buf, resolving the USB bulk-OUT endpoint and whether the frame is
+   * eligible for TX aggregation. Does not submit. */
+  bool prepare_tx_frame(const uint8_t *packet, size_t length,
+                        std::vector<uint8_t> &out_buf, uint8_t &out_ep,
+                        bool &out_aggregatable);
 
 private:
   /* Route a C2H firmware message (RPKT_TYPE_C2H payload). Currently decodes the

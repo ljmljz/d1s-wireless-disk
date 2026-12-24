@@ -314,6 +314,49 @@ public:
     return _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
   }
 
+  /* Fail if the indirect read window reports a transfer error. */
+  bool try_read_mac_mem32(uint32_t internal_addr, uint32_t &out) {
+    if (!_device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr))
+      return false;
+    const uint32_t v = _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
+    if (v == 0xffffffffu)
+      return false;
+    out = v;
+    return true;
+  }
+
+  /* 8852C: make macid's CCTL deterministic before arming the hardware ACK/BA
+   * responder. Nothing initialises this table on that die, so word5 bit12
+   * (ALL_ACK_SUPPORT) comes up set on some boots; set, the RMAC answers an
+   * A-MPDU with an HE Multi-STA BlockAck an HT/VHT peer ignores and retries.
+   * Clear it and point word6's ADDR_CAM_INDEX at our entry, verifying the
+   * SRAM words read back. */
+  bool program_responder_cctl(uint8_t macid) {
+    if (_variant != ChipVariant::C8852C)
+      return true;
+    const uint32_t base =
+        reg::CMAC_TBL_MEM_BASE + static_cast<uint32_t>(macid) * reg::CCTL_INFO_SIZE;
+    uint32_t w5 = 0, w6 = 0;
+    if (!try_read_mac_mem32(base + 20, w5) ||
+        !try_read_mac_mem32(base + 24, w6))
+      return false;
+    const uint32_t n5 = w5 & ~reg::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
+    const uint32_t n6 =
+        (w6 & ~reg::B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK) | (macid & 0xffu);
+    const bool sent5 = write_mac_mem32(base + 20, n5);
+    const bool sent6 = write_mac_mem32(base + 24, n6);
+    uint32_t g5 = 0, g6 = 0;
+    const bool read5 = try_read_mac_mem32(base + 20, g5);
+    const bool read6 = try_read_mac_mem32(base + 24, g6);
+    const bool ok = read5 && read6 && g5 == n5 && g6 == n6;
+    fprintf(stderr,
+            "[wifi] CCTL macid=%u w5=%08x->%08x w6=%08x->%08x sent=%d/%d "
+            "readback=%d (%08x/%08x)\n",
+            (unsigned)macid, w5, n5, w6, n6, sent5 ? 1 : 0, sent6 ? 1 : 0,
+            ok ? 1 : 0, g5, g6);
+    return ok;
+  }
+
   bool clear_addr_cam_entry(uint8_t idx) {
     return write_mac_mem32(addr_cam_entry_addr(idx), 0u);
   }

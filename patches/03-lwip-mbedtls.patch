@@ -1,5 +1,5 @@
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
-index f72fd712..ab8ed62a 100755
+index f72fd712688a3eb94e9190c1c14fd0803c91e94c..ab8ed62a8f5f9a0a1d11d2a88c5126628c69be60 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 @@ -89,6 +89,7 @@ obj-$(CONFIG_LWIP) +=src/api/api_lib.o \
@@ -11,7 +11,7 @@ index f72fd712..ab8ed62a 100755
      	src/netif/bridgeif_fdb.o \
      	src/netif/slipif.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
-index 8fbd82ad..829cac21 100755
+index 8fbd82ad09c1b449c9f75bc61bd5e9569d6ba494..829cac21a39c94b88dc6b3dddb61ef37d2100aee 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 @@ -41,6 +41,8 @@ subdir-ccflags-y += 	-I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lw
@@ -32,7 +32,7 @@ index 8fbd82ad..829cac21 100755
  		      library/x509write_csr.o \
  		      library/hmac_drbg.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
-index 7b7adc74..2f906128 100644
+index 7b7adc743d4e36381be42c1fbbe3cf96fa8bafb4..2f90612848f48d9fca003ff7cd17719d6dcfdde7 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 @@ -2753,7 +2753,7 @@
@@ -45,7 +45,7 @@ index 7b7adc74..2f906128 100644
  /* X509 options */
  //#define MBEDTLS_X509_MAX_INTERMEDIATE_CA   8   /**< Maximum number of intermediate CAs in a verification chain. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
-index 1e5a507a..d5cdcfbd 100644
+index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de651c0466d0 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 @@ -53,8 +53,11 @@ extern "C" {
@@ -63,7 +63,7 @@ index 1e5a507a..d5cdcfbd 100644
      uint64_t add_len;                     /*!< The total length of the additional data. */
      unsigned char base_ectr[16];          /*!< The first ECTR for tag. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
-index 51e843ae..2bd13b90 100644
+index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a31a4437f4 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
 @@ -2486,6 +2486,12 @@ int mbedtls_ssl_renegotiate( mbedtls_ssl_context *ssl );
@@ -80,7 +80,7 @@ index 51e843ae..2bd13b90 100644
   * \brief          Try to write exactly 'len' application data bytes
   *
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-index 294a86d3..70c35217 100644
+index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bfc45409be 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 @@ -40,6 +40,12 @@
@@ -582,7 +582,7 @@ index 294a86d3..70c35217 100644
  
      return( 0 );
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-index 08751693..1c9644dc 100644
+index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758a1cf8e2f 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
 @@ -5659,7 +5659,11 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
@@ -665,7 +665,7 @@ index 08751693..1c9644dc 100644
  
  #if defined(MBEDTLS_ZLIB_SUPPORT)
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
-index 005007eb..0be055d0 100755
+index 005007eb73d8fda393c63c5eea59e76e803f4d56..d704207369747575fc6cbcda43044ab44049b73f 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 @@ -235,12 +235,14 @@ tcp_free_listen(struct tcp_pcb *pcb)
@@ -687,11 +687,30 @@ index 005007eb..0be055d0 100755
      tcp_slowtmr();
    }
  }
+@@ -1297,11 +1299,18 @@ tcp_slowtmr_start:
+             pcb->rtime = 0;
+ 
+             /* Reduce congestion window and ssthresh. */
++            {
++              extern volatile uint32_t lwip_tx_rto;
++              lwip_tx_rto++;
++            }
+             eff_wnd = LWIP_MIN(pcb->cwnd, pcb->snd_wnd);
+             pcb->ssthresh = eff_wnd >> 1;
+             if (pcb->ssthresh < (tcpwnd_size_t)(pcb->mss << 1)) {
+               pcb->ssthresh = (tcpwnd_size_t)(pcb->mss << 1);
+             }
++            if (pcb->mss && pcb->ssthresh < (tcpwnd_size_t)(128U * pcb->mss)) {
++              pcb->ssthresh = (tcpwnd_size_t)(128U * pcb->mss);
++            }
+             pcb->cwnd = pcb->mss;
+             LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_slowtmr: cwnd %"TCPWNDSIZE_F
+                                          " ssthresh %"TCPWNDSIZE_F"\n",
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
-index 428a6f48..eec4e607 100644
+index 428a6f48da78aa4afcf54287ccf5c512e52cd779..9aaf00ceebf4a67f34a97f9973c6ce42138f5c6d 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
-@@ -80,6 +80,27 @@ static u16_t tcp_optidx;
+@@ -80,6 +80,109 @@ static u16_t tcp_optidx;
  static u32_t seqno, ackno;
  static tcpwnd_size_t recv_acked;
  static u16_t tcplen;
@@ -705,6 +724,20 @@ index 428a6f48..eec4e607 100644
 +volatile uint32_t lwip_tcp_ack_delay_set;
 +volatile uint32_t lwip_tcp_ack_delay_flush;
 +volatile int lwip_tcp_ack_immediate;
++/* TX-side TCP loss/congestion diagnostics. */
++volatile uint32_t lwip_tx_acks;
++volatile uint64_t lwip_tx_bytes_acked;
++volatile uint32_t lwip_tx_dupacks;
++volatile uint32_t lwip_tx_rto;
++volatile uint32_t lwip_tx_fast_retx;
++volatile uint32_t lwip_tx_max_cwnd;
++volatile uint32_t lwip_tx_cwnd_shrink;
++volatile uint64_t lwip_tx_rtt_start_us;
++volatile uint32_t lwip_tx_rtt_last_us;
++volatile uint32_t lwip_tx_rtt_min_us;
++volatile uint32_t lwip_tx_rtt_max_us;
++volatile uint32_t lwip_tx_rtt_n;
++volatile uint64_t lwip_tx_rtt_sum_us;
 +
 +void lwip_tcp_diag_reset(void)
 +{
@@ -715,11 +748,141 @@ index 428a6f48..eec4e607 100644
 +  lwip_tcp_rx_drop = 0;
 +  lwip_tcp_ack_delay_set = 0;
 +  lwip_tcp_ack_delay_flush = 0;
++  lwip_tx_acks = 0;
++  lwip_tx_bytes_acked = 0;
++  lwip_tx_dupacks = 0;
++  lwip_tx_rto = 0;
++  lwip_tx_fast_retx = 0;
++  lwip_tx_max_cwnd = 0;
++  lwip_tx_cwnd_shrink = 0;
++  lwip_tx_rtt_start_us = 0;
++  lwip_tx_rtt_last_us = 0;
++  lwip_tx_rtt_min_us = 0;
++  lwip_tx_rtt_max_us = 0;
++  lwip_tx_rtt_n = 0;
++  lwip_tx_rtt_sum_us = 0;
++}
++
++void lwip_tcp_tx_rtt(uint32_t out[6])
++{
++  out[0] = lwip_tx_rtt_n ? (uint32_t)(lwip_tx_rtt_sum_us / lwip_tx_rtt_n) : 0;
++  out[1] = lwip_tx_rtt_min_us;
++  out[2] = lwip_tx_rtt_max_us;
++  out[3] = lwip_tx_rtt_n;
++  out[4] = lwip_tx_rtt_last_us;
++  out[5] = 0;
++}
++
++void lwip_tcp_tx_counters(uint32_t out[8])
++{
++  out[0] = lwip_tx_acks;
++  out[1] = (uint32_t)lwip_tx_bytes_acked;
++  out[2] = lwip_tx_dupacks;
++  out[3] = lwip_tx_rto;
++  out[4] = lwip_tx_fast_retx;
++  out[5] = lwip_tx_max_cwnd;
++  out[6] = lwip_tx_cwnd_shrink;
++  out[7] = 0;
++}
++
++/* Snapshot the most-active TCP PCB for TX diagnostics:
++ * out = {inflight, cwnd, snd_wnd, snd_buf, mss, nrtx, state, unsent_segs,
++ *        ssthresh, rto_ticks, dupacks, flags}. */
++void lwip_tcp_tx_diag(uint32_t out[12])
++{
++  struct tcp_pcb *pcb;
++  uint32_t best = 0;
++  for (unsigned i = 0; i < 12; i++)
++    out[i] = 0;
++  for (pcb = tcp_active_pcbs; pcb != NULL; pcb = pcb->next) {
++    uint32_t inflight = (uint32_t)(pcb->snd_nxt - pcb->lastack);
++    uint32_t unsent = 0;
++    struct tcp_seg *seg;
++    for (seg = pcb->unsent; seg != NULL; seg = seg->next)
++      unsent++;
++    if (inflight + unsent * pcb->mss < best && best != 0)
++      continue;
++    best = inflight + unsent * pcb->mss;
++    out[0] = inflight;
++    out[1] = pcb->cwnd;
++    out[2] = pcb->snd_wnd;
++    out[3] = pcb->snd_buf;
++    out[4] = pcb->mss;
++    out[5] = pcb->nrtx;
++    out[6] = pcb->state;
++    out[7] = unsent;
++    out[8] = pcb->ssthresh;
++    out[9] = pcb->rto;
++    out[10] = pcb->dupacks;
++    out[11] = pcb->flags;
++  }
 +}
  static u8_t flags;
  
  static u8_t recv_flags;
-@@ -1447,6 +1468,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1214,7 +1317,11 @@ tcp_receive(struct tcp_pcb *pcb)
+               }
+               if (pcb->dupacks >= 3) {
+                 /* Do fast retransmit (checked via TF_INFR, not via dupacks count) */
+-                tcp_rexmit_fast(pcb);
++                lwip_tx_dupacks++;
++                if (!(pcb->flags & TF_INFR))
++                  tcp_rexmit_fast(pcb);
++                else if ((pcb->dupacks & 15u) == 0 && pcb->unacked != NULL)
++                  (void)tcp_rexmit(pcb);
+               }
+             }
+           }
+@@ -1234,6 +1341,7 @@ tcp_receive(struct tcp_pcb *pcb)
+          slow start threshold. */
+       if (pcb->flags & TF_INFR) {
+         tcp_clear_flags(pcb, TF_INFR);
++        lwip_tx_cwnd_shrink++;
+         pcb->cwnd = pcb->ssthresh;
+         pcb->bytes_acked = 0;
+       }
+@@ -1246,6 +1354,8 @@ tcp_receive(struct tcp_pcb *pcb)
+ 
+       /* Record how much data this ACK acks */
+       acked = (tcpwnd_size_t)(ackno - pcb->lastack);
++      lwip_tx_acks++;
++      lwip_tx_bytes_acked += acked;
+ 
+       /* Reset the fast retransmit variables. */
+       pcb->dupacks = 0;
+@@ -1271,6 +1381,8 @@ tcp_receive(struct tcp_pcb *pcb)
+           }
+           LWIP_DEBUGF(TCP_CWND_DEBUG, ("tcp_receive: congestion avoidance cwnd %"TCPWNDSIZE_F"\n", pcb->cwnd));
+         }
++        if (pcb->cwnd > lwip_tx_max_cwnd)
++          lwip_tx_max_cwnd = pcb->cwnd;
+       }
+       LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_receive: ACK for %"U32_F", unacked->seqno %"U32_F":%"U32_F"\n",
+                                     ackno,
+@@ -1345,6 +1457,22 @@ tcp_receive(struct tcp_pcb *pcb)
+       /* diff between this shouldn't exceed 32K since this are tcp timer ticks
+          and a round-trip shouldn't be that long... */
+       m = (s16_t)(tcp_ticks - pcb->rttest);
++      {
++        extern uint64_t txdiag_now_us(void);
++        uint64_t rnow = txdiag_now_us();
++        uint64_t rstart = lwip_tx_rtt_start_us;
++        if (rnow > rstart && rnow - rstart < 5000000ull) {
++          uint32_t rus = (uint32_t)(rnow - rstart);
++          lwip_tx_rtt_last_us = rus;
++          lwip_tx_rtt_sum_us += rus;
++          lwip_tx_rtt_n++;
++          if (!lwip_tx_rtt_min_us || rus < lwip_tx_rtt_min_us)
++            lwip_tx_rtt_min_us = rus;
++          if (rus > lwip_tx_rtt_max_us)
++            lwip_tx_rtt_max_us = rus;
++        }
++        lwip_tx_rtt_start_us = 0;
++      }
+ 
+       LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_receive: experienced rtt %"U16_F" ticks (%"U16_F" msec).\n",
+                                   m, (u16_t)(m * TCP_SLOW_INTERVAL)));
+@@ -1447,6 +1575,7 @@ tcp_receive(struct tcp_pcb *pcb)
          /* must be a duplicate of a packet that has already been correctly handled */
  
          LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_receive: duplicate seqno %"U32_F"\n", seqno));
@@ -727,7 +890,7 @@ index 428a6f48..eec4e607 100644
          tcp_ack_now(pcb);
        }
      }
-@@ -1538,6 +1560,8 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1538,6 +1667,8 @@ tcp_receive(struct tcp_pcb *pcb)
  #endif /* TCP_QUEUE_OOSEQ */
  
          pcb->rcv_nxt = seqno + tcplen;
@@ -736,7 +899,7 @@ index 428a6f48..eec4e607 100644
  
          /* Update the receiver's (our) window. */
          LWIP_ASSERT("tcp_receive: tcplen > rcv_wnd\n", pcb->rcv_wnd >= tcplen);
-@@ -1622,7 +1646,18 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1622,7 +1753,18 @@ tcp_receive(struct tcp_pcb *pcb)
  
  
          /* Acknowledge the segment(s). */
@@ -756,7 +919,7 @@ index 428a6f48..eec4e607 100644
  
  #if LWIP_TCP_SACK_OUT
          if (LWIP_TCP_SACK_VALID(pcb, 0)) {
-@@ -1643,6 +1678,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1643,6 +1785,7 @@ tcp_receive(struct tcp_pcb *pcb)
  
        } else {
          /* We get here if the incoming segment is out-of-sequence. */
@@ -764,7 +927,7 @@ index 428a6f48..eec4e607 100644
  
  #if TCP_QUEUE_OOSEQ
          /* We queue the segment on the ->ooseq queue. */
-@@ -1873,6 +1909,7 @@ tcp_receive(struct tcp_pcb *pcb)
+@@ -1873,6 +2016,7 @@ tcp_receive(struct tcp_pcb *pcb)
        }
      } else {
        /* The incoming segment is not within the window. */
@@ -772,7 +935,7 @@ index 428a6f48..eec4e607 100644
        tcp_send_empty_ack(pcb);
      }
    } else {
-@@ -1965,6 +2002,13 @@ tcp_parseopt(struct tcp_pcb *pcb)
+@@ -1965,6 +2109,13 @@ tcp_parseopt(struct tcp_pcb *pcb)
              LWIP_ASSERT("window not at default value", pcb->rcv_wnd == TCPWND_MIN16(TCP_WND));
              LWIP_ASSERT("window not at default value", pcb->rcv_ann_wnd == TCPWND_MIN16(TCP_WND));
              pcb->rcv_wnd = pcb->rcv_ann_wnd = TCP_WND;
@@ -787,7 +950,7 @@ index 428a6f48..eec4e607 100644
            break;
  #endif /* LWIP_WND_SCALE */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
-index 724df109..12a2427f 100644
+index 724df1097ca42f794253f49788188cd8b1871612..94f245590af1450e4bf4c4f23f31d65fbd15356e 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 @@ -78,6 +78,22 @@
@@ -829,7 +992,57 @@ index 724df109..12a2427f 100644
    /* Add any requested options.  NB MSS option is only set on SYN
       packets, so ignore it here */
    /* cast through void* to get rid of alignment warnings */
-@@ -1861,6 +1886,14 @@ tcp_output_alloc_header(struct tcp_pcb *pcb, u16_t optlen, u16_t datalen,
+@@ -1536,8 +1561,12 @@ tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif
+   }
+ 
+   if (pcb->rttest == 0) {
++    extern uint64_t txdiag_now_us(void);
++    extern volatile uint64_t lwip_tx_rtt_start_us;
+     pcb->rttest = tcp_ticks;
+     pcb->rtseq = lwip_ntohl(seg->tcphdr->seqno);
++    if (!lwip_tx_rtt_start_us)
++      lwip_tx_rtt_start_us = txdiag_now_us();
+ 
+     LWIP_DEBUGF(TCP_RTO_DEBUG, ("tcp_output_segment: rtseq %"U32_F"\n", pcb->rtseq));
+   }
+@@ -1779,12 +1808,19 @@ tcp_rexmit(struct tcp_pcb *pcb)
+  *
+  * @param pcb the tcp_pcb for which to retransmit the first unacked segment
+  */
++volatile uint32_t lwip_tx_fr_seq, lwip_tx_fr_ack, lwip_tx_fr_len,
++                 lwip_tx_fr_mismatch;
+ void
+ tcp_rexmit_fast(struct tcp_pcb *pcb)
+ {
+   LWIP_ASSERT("tcp_rexmit_fast: invalid pcb", pcb != NULL);
+ 
+   if (pcb->unacked != NULL && !(pcb->flags & TF_INFR)) {
++    lwip_tx_fr_seq = lwip_ntohl(pcb->unacked->tcphdr->seqno);
++    lwip_tx_fr_ack = pcb->lastack;
++    lwip_tx_fr_len = pcb->unacked->len;
++    if (lwip_tx_fr_seq != (uint32_t)pcb->lastack)
++      lwip_tx_fr_mismatch++;
+     /* This is fast retransmit. Retransmit the first unacked segment. */
+     LWIP_DEBUGF(TCP_FR_DEBUG,
+                 ("tcp_receive: dupacks %"U16_F" (%"U32_F
+@@ -1792,11 +1828,16 @@ tcp_rexmit_fast(struct tcp_pcb *pcb)
+                  (u16_t)pcb->dupacks, pcb->lastack,
+                  lwip_ntohl(pcb->unacked->tcphdr->seqno)));
+     if (tcp_rexmit(pcb) == ERR_OK) {
++      extern volatile uint32_t lwip_tx_fast_retx;
++      lwip_tx_fast_retx++;
+       /* Set ssthresh to half of the minimum of the current
+        * cwnd and the advertised window */
+       pcb->ssthresh = LWIP_MIN(pcb->cwnd, pcb->snd_wnd) / 2;
+ 
+       /* The minimum value for ssthresh should be 2 MSS */
++      if ((tcpwnd_size_t)pcb->ssthresh < (256U * pcb->mss) && pcb->mss) {
++        pcb->ssthresh = 256U * pcb->mss;
++      }
+       if (pcb->ssthresh < (2U * pcb->mss)) {
+         LWIP_DEBUGF(TCP_FR_DEBUG,
+                     ("tcp_receive: The minimum value for ssthresh %"TCPWNDSIZE_F
+@@ -1861,6 +1902,14 @@ tcp_output_alloc_header(struct tcp_pcb *pcb, u16_t optlen, u16_t datalen,
      seqno_be, pcb->local_port, pcb->remote_port, TCP_ACK,
      TCPWND_MIN16(RCV_WND_SCALE(pcb, pcb->rcv_ann_wnd)));
    if (p != NULL) {
@@ -845,7 +1058,7 @@ index 724df109..12a2427f 100644
      pcb->rcv_ann_right_edge = pcb->rcv_nxt + pcb->rcv_ann_wnd;
    }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-index 718bec82..8583a861 100755
+index 718bec8267de65bbd8349a02a5ec91b23b8a4809..1befd1aeb96c698e99fdb6041b61b2ee75a79faa 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 @@ -306,6 +306,12 @@
@@ -888,7 +1101,19 @@ index 718bec82..8583a861 100755
  
  /* TCP Maximum segment size. */
  #define TCP_MSS                     1460
-@@ -376,6 +402,11 @@
+@@ -366,7 +392,10 @@
+ /* TCP writable space (bytes). This must be less than or equal
+    to TCP_SND_BUF. It is the amount of space which must be
+    available in the tcp snd_buf for select to return writable */
+-#define TCP_SNDLOWAT                (TCP_SND_BUF/2)
++/* Keep the select()-writable threshold small and well below the u16 window
++ * field limit (lwIP sanity check requires < 0xFFFF - 4*MSS); with the larger
++ * sender buffer the app can refill as soon as a few MSS drain. */
++#define TCP_SNDLOWAT                (8 * TCP_MSS)
+ #define TCP_SNDQUEUELOWAT           TCP_SND_QUEUELEN/2
+ 
+ /* TCP receive window. */
+@@ -376,6 +405,11 @@
  #define TCP_WND                     (TCP_MSS * 4)
  #endif
  
@@ -900,7 +1125,7 @@ index 718bec82..8583a861 100755
  /* Maximum number of retransmissions of data segments. */
  #define TCP_MAXRTX                  12
  
-@@ -388,12 +419,12 @@
+@@ -388,12 +422,12 @@
  #define TCPIP_THREAD_PRIO           RT_LWIP_TCPTHREAD_PRIORITY
  #define TCPIP_THREAD_STACKSIZE      RT_LWIP_TCPTHREAD_STACKSIZE
  #else
@@ -915,7 +1140,7 @@ index 718bec82..8583a861 100755
  
  /* ---------- ARP options ---------- */
  #define LWIP_ARP                    1
-@@ -410,6 +441,11 @@
+@@ -410,6 +444,11 @@
  #define CHECKSUM_CHECK_UDP              0
  #define CHECKSUM_CHECK_TCP              0
  #define CHECKSUM_CHECK_ICMP             0

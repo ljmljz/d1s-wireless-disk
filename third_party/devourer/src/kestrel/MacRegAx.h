@@ -672,6 +672,15 @@ constexpr uint16_t B_AX_CTN_TXEN_HGQ = 1u << 11;
 /* ADDR_CAM: CAT_MAC, CL_ADDR_CAM_UPDATE(6), FUNC_ADDRCAM_INFO(0). 15-dword body. */
 constexpr uint8_t FWCMD_H2C_CL_ADDR_CAM_UPDATE = 0x6;
 constexpr uint8_t FWCMD_H2C_FUNC_ADDRCAM_INFO = 0x0;
+/* CCTL table in MAC table SRAM (rtw89 CMAC_TBL_BASE_ADDR / CCTL_INFO_SIZE). */
+constexpr uint32_t CMAC_TBL_MEM_BASE = 0x18840000;
+constexpr uint8_t CCTL_INFO_SIZE = 32;
+/* CCTL word5 bit12: when SET the 8852C BA responder answers an A-MPDU with an
+ * HE Multi-STA BlockAck that HT/VHT peers (iPhone AWDL) ignore; clear it so it
+ * sends an ordinary compressed BlockAck. Word6[7:0] = address CAM index. */
+constexpr uint32_t B_AX_CCTL_W5_ALL_ACK_SUPPORT = 1u << 12;
+constexpr uint32_t B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK = 0xffu;
+
 /* CCTL/DCTL: CAT_MAC, CL_FR_EXCHG(5), FUNC CCTLINFO_UD(2)/DCTLINFO_UD(1). */
 constexpr uint8_t FWCMD_H2C_CL_FR_EXCHG = 0x5;
 constexpr uint8_t FWCMD_H2C_FUNC_CCTLINFO_UD = 0x2;

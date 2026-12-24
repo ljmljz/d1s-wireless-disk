@@ -619,3 +619,25 @@ PC monitor（RTL8852CU 被动监听 ch149/80MHz）观察到：空闲期 ch149 �
 - **实验 205（跨时隙零间隙唤醒，已回退）**：在实验 202 上记录 `awdl_sched_rx_slot()`，时隙变化时跳过 1 tick 等待直接进入下一轮；完整上传 `HTTP 200 read=87829383 elapsed_ms=19390`、`commit=1 rc=0`，19.39 s / 主文件 4.53 MB/s（perf 4.96，open 58% / 8.46 MB/s），`slots_avg=9.15`、`rx_retry=3150`、`wakes_s=619`，无收益已回退（代码回到实验 202）。
 - **实验 206（GHASH 单块字节循环完全展开，CRC `90225771`，`out/perf/live206.log`）**：把 `gcm_ghash_blocks()` 中固定 7+8 次字节迭代改为宏展开（算法/表不变），消除 GHASH 热路径的循环分支。完整上传 `HTTP 200 read=87830902 elapsed_ms=17020`、`storage bytes=87820487 commit=1 rc=0`，**17.02 s / 主文件 5.16 MB/s**（perf `total_MBps=5.74`，开窗 68% / 8.41 MB/s），为目前最佳；`ghash_ms=1721`（实验 202 2014、实验 205 1884）、`ce_ms=926`、TLS CPU 3.40 s（实验 202 4.26 s、实验 205 3.91 s）；main 2.97 s、RX 2.37 s、drop_sd 1.39 s、tcpip 0.27 s、idle 41%，SD `fwrite_us=8.90 s`、`slots_avg=10.76`（9→15→9）、`rx_retry=1197`；日志中上传前有一次重复 `TLS handshake/setup failed`，随后握手成功。保留并提交 SDK 源码 `f79f2b38`。
 - **SDK 补丁固化（按类型拆分，含实验 196–206）**：4 个小补丁（共约 106 KB，校验值见 `patches/SHA256SUMS`）：`01-melis-kernel.patch`（23.5 KB）、`02-melis-drivers.patch`（16.7 KB）、`03-lwip-mbedtls.patch`（38.7 KB，含 exp194 CE 对齐、exp195 TLS 零拷贝读、exp199 跳过入站 TCP 校验和、exp206 GHASH 循环展开）、`04-board-project.patch`（26.7 KB，含 exp198 SD 256 KiB 配置）。`scripts/apply-sdk-patch.sh` 应用补丁并从顶层仓库复制 AirDrop/驱动/devourer 源码、从 `d1s-nezha` 复制基线资产；`MARKER_NAME=rtl8852cu-sdk-exp206.applied`。SDK 最新源码提交 `f79f2b38`；已在干净 `b289fdae` worktree 验证应用成功且 696 个 SDK 变更路径与提交一致；应用后不要运行 `scripts/new-board.sh`。私钥 `airdrop_key.pem` 不入库，运行时放 SD `/mnt/airdrop/`。
+
+
+### 5.31 实验 207–264：RX 方向工作区并入与 D1S→iPhone 发送 3.5 MB/s（2026-12-23/24）
+
+- 本分支此前的 207–236 工作区改动（RX 侧零拷贝/异步 SD/CE 等；详见 `git diff` 与 `docs/07-performance.md` 既有 RX 记录）随本次提交一起固化；实验 237/238 将 TCP 发送缓冲/接收窗口设为 2 MB 级并保持 80 MHz 信道，实验 239 关闭 TX A-MPDU 的 A/B 仍受 PC 侧项链路丢包影响，不作为 D1s 发送结论。
+- 实验 240–244：修复多 peer 下 TX BA 被抢占（AWDL 偏好锁定 + 唯一 TX BA 会话只给目标 peer，其他 peer 走 plain），关闭 `[diag]`/`[seqdiag]` 热路径 UART 刷屏（70 s 5327 行→0，`poll_us 4.1 s/5 s→0.18 s/5 s`）；10 MiB 上传 12.78 s / 0.82 MB/s。
+- 实验 247–248：新增 lwIP TX 计数器后发现 cwnd 慢启动到 429 KB 后被 8 次 fast-retransmit 减半到 30 KB；加 cwnd floor 后 cwnd 保持 368 KB，但 `dupacks=1753/fr=26/rtos=7`，吞吐反降（0.67 MB/s）→ 说明根因是丢帧/乱序，不是 cwnd 太小。
+- 实验 249：**Kestrel AX TX descriptor 补 `WD_PAGE`（dword0 bit7，data+mgmt；USB store-forward 路径）**：`dupacks 1753→365`、`fr 26→4`、`rtos 7→1`，上传 8.91 s / 1.28 MB/s。同轮新增 URB 聚合诊断，发现主循环被逐帧 `tx_notify` 提前唤醒，每 URB 仅 ~2 帧。
+- 实验 250：数据帧 `tx_notify` 阈值改为 txq≥9，`awdl_bridge_poll_tap` 对 <9 帧的 TCP 数据最多等 1.5 ms（ACK/mDNS 等小帧立即发），URB 聚合达到 8.4 帧/flush、7.2 帧/URB；另加每 16 个 dupack 重传头段。但仍有 RTO 停顿（1.05 MB/s）。
+- 实验 251：**修复 SD 读路径**：`fread`+stdio 小缓冲/非对齐改为 POSIX `read` + 静态 256 KiB 64B 对齐 DRAM 缓冲（命中 `fat_file_read` 的批量 `esFSYS_pread` + SD IDMA 路径）；`read_ms 4461→947`（10 MiB ≈ 11 MB/s）。上传 6.13 s / 1.71 MB/s。80 MB 修复前基线（`IMG_4274.MOV` 87,820,487 B）82.99 s / 1.06 MB/s：`read_ms 42.6 s`、`tls_wait_ms 26.5 s`、`tls_wr_ms 13.8 s`。
+- 实验 252–253：`TCP_SLOW_INTERVAL` 100 ms 触发虚假 RTO（5.36 s / 1.96 MB/s 但 4 次 RTO），回退 500 ms；USB TX ring 16→32；5.86 s / 1.79 MB/s。
+- 实验 254–261 逐层定位“TCP 空洞但 802.11 正常”：
+  - lwIP→linkoutput 全部 TCP 校验和正确（`ckbad=0`）、TCP seq 连续（`seqgap=0/0`）、`seqdup==tcprx`；
+  - `bridge_tx`（802.11 QoS 编码后）校验和仍全对（`bck=ok/0`，`bdat≈tcpdata`）；`prepare_tx_frame` 生成 `WD+MPDU` 后 `kck` 全对、顺序连续（`bseqgap/kseqgap` 仅连接切换 1 次）；
+  - host QoS 序号连续（`qbad=0`）；iPhone BA 的 SSN 与 host 序号对齐（落后 1..297，均值 60，`bdeep=0`），收到的 1243 个 BA bitmap 全部连续全 1（`ba_holes=0`）——即 802.11 层没有任何丢帧/空洞；
+  - 结论：帧不是损坏/漏发在 802.11 上，而是 Kestrel MAC **在 iPhone 离开 AWDL 信道时静默丢弃其内部队列中尚未发出的帧**（Kestrel CLAUDE.md 已记录此行为），主机侧看不到，TCP 出现空洞并反复 dupack，直到 RTO 才恢复。
+- 实验 262：TX 窗口 end guard 4000→15000 us（start 2000 us）后，前 8.7 MB `dupacks=0/fr=0/rtos=0`，末尾仅 374 dupacks/fr=4/rtos=1；上传 5.69 s / 1.84 MB/s。但 15 ms guard 把 `openms` 占空比降至 ~36%，且 525 KB sndbuf 不够跨时隙。
+- 实验 263：guard 9 ms + 2 MB sndbuf + 4096 TXQ + 64 槽 ring：9 ms 边界仍丢帧（dupacks=2061/fr=23/rtos=6），且 cwnd floor 钉在 368 KB，退化到 0.97 MB/s。
+- **实验 264（当前最佳）**：guard 恢复 15 ms，USB TX ring 回 16 槽（减少目标时隙末尾 MAC 内积压），保留 `TCP_SND_BUF 2.0 MB`/`TCP_SEG_NUM 4096`/`AWDL_TXQ_SIZE 4096`。10 MiB `send10m.bin`：`/Upload header`→最后进度 **2.995 s = 3.50 MB/s**（3.34 MiB/s；到 upload end 3.67 s = 2.86 MB/s）；`tls_wait_ms=0`，dupacks=33/fr=11/rtos=1；`read_ms=789`、`tls_wr_ms=2105`（CE 0.34 s + GHASH 0.21 s + mbedTLS/lwIP 拷贝 1.56 s），瓶颈已从无线/TCP 转到发送线程串行读+TLS 拷贝。
+- 实验 265（已回退）：尝试在 `opendrop_client.c` 用双 256 KiB 缓冲预读线程隐藏 SD 读，并增加 `tls_bio_ms` 计时；上传启动后触发 `rt_mutex_take` line 716 断言（疑似 64 KB 线程栈/并发 FAT 读破坏锁对象），故全部回退到实验 264 代码后提交。
+- 提交：本分支 `rtl8852cu` 固化 exp207–264 代码与文档；SDK 补丁 `01-melis-kernel.patch`/`03-lwip-mbedtls.patch` 更新为 exp264 状态（`SHA256SUMS` 已更新，`apply-sdk-patch.sh` 标记 `rtl8852cu-sdk-exp264.applied`）。
+

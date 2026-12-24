@@ -1,5 +1,7 @@
 # 07 · D1s AirDrop 接收吞吐：从 0.385 到 10 MB/s
 
+> 最新进展（2026-12-24，实验 247–264，**D1s → iPhone 发送方向**）：修复 Kestrel AX TX 描述符 `WD_PAGE`（dword0 bit7）、切换到 1024/4096 槽 AWDL TXQ + 9/16 帧 USB 聚合批处理、POSIX 对齐 256 KiB SD 读（11 MB/s）、2 MB TCP sndbuf、以及 AWDL TX 时隙末尾 15 ms guard（防止 MAC 在 iPhone 离信道时静默丢弃队列帧）。10 MiB `send10m.bin`：`/Upload header` → 最后进度 **2.995 s = 3.50 MB/s**（十进制；3.34 MiB/s），含 HTTP 响应到 upload end 3.67 s / 2.86 MB/s；本轮 `tls_wait_ms=0`、`dupacks=33`、`fr=11`、`rtos=1`，瓶颈是发送线程串行 `read_ms=789 + tls_wr_ms=2105`（CE AES-CTR 0.34 s、GHASH 0.21 s、其余 mbedTLS/lwIP/拷贝 1.56 s）。修复前 80 MB `IMG_4274.MOV` 基线 82.99 s = 1.06 MB/s。
+>
 > 最新进展（2026-12-21，实验 180）：RTL8852CU + CE AES-CTR/GHASH 重叠，iPhone 87,820,487 B 完整上传 23.65 s、主文件净吞吐 3.71 MB/s（perf `total_MBps=4.10`，开窗 7.20 MB/s，`out/perf/live180.log`，CRC `8b611ae9`），`commit=1 rc=0`；TLS CPU 4.87 s，主瓶颈转为 SD 写卡 `fwrite_us=13.69 s`（约 6.4 MB/s）与 `feed_ms=8.09 s`。
 >
 > 历史记录（2026-12-20，实验 82 阶段）。方向为 iPhone → RTL8822CU → D1s/Melis → SD 卡 FAT 文件。当时最佳为实验 82（接受 RX ADDBA + A-MSDU、立即 ACK、1 USB RX worker、绕过主机重排、主线程 3 帧批量 TX），同图 `/Upload` 1.30 s ≈ **1.48 MB/s**（9/16 时隙、`open_pct=63%`、`open_MBps=2.52`）；实验 83–90 确认延迟 ACK、lwIP 直收、lwIP 输入路径、镜像 TLV18、force-master 及当前板卡配置在低占空比下均未超过它。实验 91 增加 TX report、RSSI/SNR、数据 PPDU 直方图并试 3 ms 主机重排与 RX 聚合超时 4：同图全程 5/16 时隙，4.19 s ≈ 0.46 MB/s（`open_MBps=1.50`），退化，已回退重排/聚合参数；新诊断显示 RSSI -34 dBm、SNR 原始均值 55、iPhone 发送 VHT2SS MCS9，但平均每 PPDU 仅约 2.05 个数据 MPDU、采样 TX ACK 18/350 丢弃且出现 500 ms 无数据停顿，证实距 10 MB/s 的核心是窄 TCP 拥塞窗口/ACK 丢失与浅聚合，而非空口速率。实验 88–90 已确认：iPhone 在主传输中自行切换 15/9/5/3 时隙，即使接受 D1s 为 root 也不改变其广播；9/16 与 5/16 的整段差异主要来自对端占空比。下列 §2–§3 中的措施仍为后续计划，不是已达成的指标。
@@ -380,3 +382,35 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - **实验 205（跨时隙零间隙唤醒，已回退）**：在实验 202 上于时隙编号变化时跳过一次 1 tick 事件等待并立即进入下一轮；完整上传 `HTTP 200 read=87829383 elapsed_ms=19390`、`commit=1 rc=0`，19.39 s / 主文件 4.53 MB/s（perf 4.96，open 58% / 8.46 MB/s），`slots_avg=9.15`、`rx_retry=3150`，无收益已回退至实验 202 配置。
 - **实验 206（GHASH 单块字节循环完全展开，CRC `90225771`，`out/perf/live206.log`）**：将 `gcm_ghash_blocks()` 的固定 7+8 字节迭代手工展开，算法与查表完全不变，仅去掉循环控制开销。完整上传 `HTTP 200 read=87830902 elapsed_ms=17020`、`storage bytes=87820487 commit=1 rc=0`：**17.02 s / 主文件 5.16 MB/s**（perf `total_MBps=5.74`，开窗 68% / 8.41 MB/s），**目前最佳**；`ghash_ms=1721`（实验 202 2014、实验 205 1884），TLS CPU 3.40 s（实验 202 4.26 s、实验 205 3.91 s），`ce_ms=926`；main 2.97 s、RX 2.37 s、drop_sd 1.39 s、tcpip 0.27 s、idle 41%，SD `fwrite_us=8.90 s`、`slots_avg=10.76`、`rx_retry=1197`。GHASH CPU 收益明确，保留并提交 SDK 源码 `f79f2b38`。
 - **SDK 补丁固化（含实验 196–206）**：4 个小补丁（`patches/01-melis-kernel.patch` 23.5 KB、`02-melis-drivers.patch` 16.7 KB、`03-lwip-mbedtls.patch` 38.7 KB、`04-board-project.patch` 26.7 KB，总约 106 KB；校验 `patches/SHA256SUMS`）；新源码由 `scripts/apply-sdk-patch.sh` 从顶层仓库复制，基线资产从 `d1s-nezha` 复制；SDK 源码提交至 `f79f2b38`；已在干净 `b289fdae` worktree 验证补丁应用后 696 个 SDK 变更路径与提交一致。
+
+
+## 8. D1S → iPhone 发送方向：从 1.0 到 3.50 MB/s（实验 237–264）
+
+> 口径：`/Upload header`（收到 `/Ask` 200、发出 Upload 头）→ 最后一条 `send progress 10485760/10485760`；不把用户点接受的等待算入。10 MiB = 10,485,760 B。1 MB = 1,000,000 B。
+
+| 实验 | 变更 | 结果（10 MiB，除非标注） | 关键证据 |
+|---|---|---:|---|
+| 244 | 关闭 `[diag]/[seqdiag]` 串口热路径刷屏 | 上传 10 MiB 12.78 s = **0.82 MB/s**（端到端 15.39 s / 0.65 MB/s） | 此前 70 s 打 5327 行阻塞 115200 UART，`poll_us=4.1 s/5 s` → `0.18 s/5 s`；但 USB 聚合平均仅 ~2 帧/URB |
+| 247a/b | lwIP TX 诊断、1024 槽 TXQ、cwnd floors、去掉 3 ms 浅批等待 | 10.13 s = **1.04 MB/s** | `maxcwnd=429278` 后 8 次 fast-retransmit 减半到 30 KB；3 ms 等待反而阻塞主循环 ACK 处理 |
+| 248a | cwnd floor 256/128 MSS（保持 cwnd≥368 KB） | 15.58 s = **0.67 MB/s** | cwnd 不再崩溃但 `dupacks=1753/fr=26/rtos=7` → 深挖丢帧 |
+| 249a | **Kestrel AX TXWD 补 `WD_PAGE`（wd_body dword0 bit7）**（data+mgmt，USB store-forward）；URB 聚合计数 | 8.91 s = **1.28 MB/s** | `dupacks 1753→365`、`fr 26→4`、`rtos 7→1`；平均仅 2 帧/URB |
+| 250a | TX 批处理唤醒（数据帧 txq≥9 才 `tx_notify`，poll_tap <9 帧且 age<1.5 ms 暂缓）；每 16 dupack 重传头段 | 10.03 s = **1.05 MB/s** | URB 聚合生效（8.4 帧/flush、7.2 帧/URB），但仍有丢包导致的 RTO 停顿 |
+| 251a | **SD 读修复**：`fread`/stdio 小缓冲改为 POSIX `read` + 静态 256 KiB 64B 对齐 DRAM 缓冲（走 FAT 批量 `esFSYS_pread` + SD IDMA） | 6.13 s = **1.71 MB/s** | `read_ms 4461→947`（~11 MB/s）；`enc_ms=1785`（tls 1.5 s + wait 0.19 s） |
+| 251b | 80 MB 基线 `IMG_4274.MOV` 87,820,487 B（修复前） | 82.99 s = **1.06 MB/s** | `read_ms=42585`、`tls_wait_ms=26513`（fr=136/rtos=19）、`tls_wr_ms=13781` |
+| 252a | `TCP_SLOW_INTERVAL` 100 ms（失败） | 5.36 s = **1.96 MB/s**，但 `rtos=4` 虚假 RTO | 降 RTO 粒度触发虚假重传，已回退 500 ms |
+| 253a | 回退 SLOW=500 ms + USB TX ring 16→32 | 5.86 s = **1.79 MB/s** | 仍有 dupacks=653/fr=8/rtos=2 |
+| 254–261 | 逐层校验诊断：TCP checksum（lwIP→linkoutput→bridge QoS→WD+MPDU）、TCP seq 连续性、帧数、BA SSN/bitmap 对齐 | 同上（诊断版略慢 1.0–1.5 MB/s） | `ckbad=0`、`seqgap=0`、`bdat≈tcpdata`、`kckbad=0`、`qbad=0`；BA 的 SSN 与 host QoS seq 对齐（behind 1..297、avg 60、`ba_holes=0`）→ 802.11 层无空洞，内容未损坏 |
+| 262a | 依据 Kestrel MAC 在 peer 离信道时静默丢弃队列帧：TX 窗口 end guard 4→15 ms、start 2 ms | 5.69 s = **1.84 MB/s**，**前 8.7 MB dupacks=0/fr=0/rtos=0**，末尾 374 dupacks/fr=4/rtos=1 | 丢包大幅消除即根因确认；但 15 ms guard 使 `openms` 占空比降到 ~36%，且 525 KB sndbuf 不足以跨时隙 |
+| 263a | guard 缩到 9 ms（失败）+ 2 MB sndbuf + 4096 TXQ + 64 槽 ring | 10.85 s = **0.97 MB/s** | 9 ms 在队列尾部仍丢帧，dupacks=2061/fr=23/rtos=6，cwnd 被 floor 钉在 368 KB |
+| 264a | **guard 15 ms + ring 16 + 2 MB sndbuf + 1.5 ms/15 ms guard + 4096 TXQ** | **2.995 s = 3.50 MB/s**（到 upload end 3.67 s = 2.86 MB/s） | `tls_wait_ms=0`，dupacks=33/fr=11/rtos=1；`read_ms=789`、`tls_wr_ms=2105`（CE+GHASH 0.54 s），瓶颈转为发送线程串行读 + TLS/lwIP 拷贝 |
+
+后续瓶颈与下一步（尚未实现）：
+1. **发送线程串行化**：SD 读 ~0.79 s/10 MiB（~12.6 MB/s）与 TLS/加密 ~2.1 s（~5 MB/s）串行；预读线程曾尝试（exp265）但触发 `rt_mutex_take` 断言（64 KB 线程栈/并发 FAT 读问题），已回退。需改用更稳妥的预读方案（例如在收发线程外由已存在的 `drop_sd` 类工作线程做有界读队列，或加大线程栈并串行化 FAT 访问）。
+2. **TLS 写路径 CPU**：CE AES-CTR 0.34 s + GHASH 0.21 s（per 10 MiB）之外，mbedTLS 记录处理 + lwIP socket/`tcp_write`/pbuf 分配 + 多层拷贝占 1.56 s；可对照 BK 的 raw lwIP `tcp_write(..., flags=0)` 零拷贝/`tcp_nagle_disable` 路径、或减少 awdl_linkoutput/bridge_tx/g_txb/prepare_tx_frame 拷贝。
+3. **AWDL guard 与占空比**：15 ms guard 在高 sndbuf 下能消除边界丢帧但吃掉 ~19 ms/时隙；可限制 USB/MAC 在途队列（例如主循环按剩余窗口时间限速喂 URB）后用更小 guard（5–8 ms）以提升有效占空比。
+4. 80 MB 完整回归与多次取中位数；`docs/04-airdrop.md` 已补充 TX 路径说明。
+
+### SDK 补丁更新（实验 247–264）
+
+`patches/01-melis-kernel.patch`（`rtconfig.h`：`RT_LWIP_TCP_SND_BUF 1460*360 → 1460*1400`、`RT_LWIP_TCP_SEG_NUM 2048 → 4096`）与 `patches/03-lwip-mbedtls.patch`（lwIP TX 诊断/计数器、`TCP_SLOW_INTERVAL` 保持 500 ms 等）已按当前 SDK 树重新生成并更新 `patches/SHA256SUMS`；`scripts/apply-sdk-patch.sh` 说明/标记更新为 `rtl8852cu-sdk-exp264.applied`。新增 SDK 树相对基线仅 `lwipopts.h`、`tcp.c/tcp_in.c/tcp_out.c` 与 `rtconfig.h` 有变化，均已折入补丁。
+
