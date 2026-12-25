@@ -496,3 +496,22 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - 经验：单纯加快加密线程会造成 Kestrel USB/MAC 过灌（BA holes/重传）；用 lwIP `ERR_MEM` 背压把桥接队列限制在 ~18 帧，既保住 CPU 收益又避免队列溢出。
 
 **下一步**：可继续减少 `linkoutput→txq→encode→g_txb→URB` 的主机拷贝、尝试 64 KiB/32 块 URB 与评估 CE 输出拷贝/DMA；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）仍需复测。
+
+## 13. D1S → iPhone TX 拷贝削减与 64 KiB URB：实验 295（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV`，`/Upload header` → 最后 progress（87,031,808 B）/ upload end；iPhone 动态端口 `53896`。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 295 run1 | **TX 拷贝削减 + 64 KiB/32 块 URB**：① `poll_tap` 大帧直接从 txq 编码，不再 `memcpy(eth)` 整帧；② `bridge_tx` 将 QoS 帧直接写入 `g_txb` 槽，去掉 `qos_frame` 中间拷贝；③ mbedTLS `out_buf` 也偏移 3 字节使 `out_msg` 4 字节对齐，去掉 CE 加密源缓冲整段拷贝；④ `WIFI_TX_SLOT_BYTES=65536`、`kMaxBlocks=32`、`kUrbMax=60000`、TCP 软上限 30 帧 | 20.186 s / 4.311 MB/s，end 21.186 s / 4.145 MB/s | `200 OK`；上传前半 iPhone 为 5 槽、后半 15 槽（`tls_wait_ms=8.85 s`），BA holes 仅 142；`ce_ms=1275、ghash_ms=1823`（合计 3.10 s） |
+| **295 run2** | 同上 | **13.807 s / 6.303 MB/s**，upload end **14.651 s / 5.994 MB/s** | `200 OK`；上传全程 15 槽；`ba_holes` 增约 191；`read_ms=1661、enc_ms=12226、tls_wait_ms=974`；`ce_ms=1803、ghash_ms=1642`（合计 3.45 s） |
+
+**保留改动（exp295）**：
+- `awdl_bridge.c`：`AWDL_TX_DATA_SOFT_MAX=30`；`poll_tap` 直接使用 txq 数据编码（仅 ≤160 B 小帧拷入 `eth`）。
+- `main.c`：`bridge_tx` QoS 输出直接写入 `g_txb[g_txb_n].data`，省去一次整帧拷贝。
+- `RtlKestrelDevice.cpp` / `rtl8852cu_usb_melis.c`：TX slot/URB 64 KiB、最多 32 块（TX ring 16×64 KiB）。
+- SDK `ssl_tls.c`：`out_buf` 偏移 +3 对齐（已并入 `patches/03-lwip-mbedtls.patch`）；保留 exp287/294 CE/GHASH 4 KiB 流水。
+- 未改 RX 解密路径、RX BA/聚合、调度/MIF、BAR、`TX_AMPDU_MAX=64`、`g_rx_ba_enable=true`。
+- 相对 exp294：last progress **+15.0%**、upload end **+13.0%**；相对 exp286：**+20.0% / +20.5%**。`ce_ms+ghash_ms` 由 exp286 的 5.32 s 降至 3.45 s。
+
+**下一步**：`linkoutput` 仍先将 lwIP pbuf 拷入 txq；可进一步用 pbuf 引用/零拷贝队列、`awdl_output_ip6` 去中间 pbuf、以及 CE 直接写目标缓冲（需验证 DMA 缓存一致性）继续削减主机拷贝；RX 回归仍待复测。

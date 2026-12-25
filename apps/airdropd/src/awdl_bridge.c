@@ -426,7 +426,7 @@ static uint32_t g_tcp_tx_max_end;
 /* Bound the host bridge queue for TCP data. When full, return ERR_MEM so
  * lwIP keeps the segment in its unsent queue and retries on the next ACK,
  * preventing a fast TLS producer from overrunning Kestrel's USB/MAC queue. */
-#define AWDL_TX_DATA_SOFT_MAX 18
+#define AWDL_TX_DATA_SOFT_MAX 30
 static uint64_t g_tcp_tx_last_us;
 
 static uint32_t csum16_add(uint32_t sum, const uint8_t *p, uint32_t len)
@@ -996,7 +996,7 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
     int sent = 0;
     static uint64_t pace_last_us;
     static int64_t pace_tokens;
-    uint8_t eth[AWDL_TXQ_FRAME];
+    uint8_t eth[160];
     uint8_t frame[AWDL_TXQ_FRAME + 64];
     /* Hold a shallow TCP-data backlog briefly so lwIP can enqueue the rest
      * of the current TLS record; avoids flushing 1-2 frame USB URBs. */
@@ -1072,15 +1072,19 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         }
         pace_tokens -= (int64_t)len;
         g_awdl_tx_rexmit_flag = b->txq[b->tx_head].tcp_rexmit ? 1 : 0;
-        memcpy(eth, b->txq[b->tx_head].data, len);
+        const int hidx = b->tx_head;
+        const uint8_t *src = b->txq[hidx].data;
+        if (len <= sizeof(eth))
+            memcpy(eth, src, len);
         b->tx_head = (b->tx_head + 1) % AWDL_TXQ_SIZE;
         b->tx_count--;
         if (b->lock)
             rt_mutex_release(b->lock);
-        if (len < 14 || eth[12] != 0x86 || eth[13] != 0xdd)
+        const uint8_t *ethp = len <= sizeof(eth) ? eth : src;
+        if (len < 14 || ethp[12] != 0x86 || ethp[13] != 0xdd)
             continue;
         uint16_t seq = (uint16_t)(b->awdl_seq++ & 0x0fff);
-        size_t flen = awdl_bridge_encode_data(eth, len, b->self_mac,
+        size_t flen = awdl_bridge_encode_data(ethp, len, b->self_mac,
                                               b->bssid, seq, frame,
                                               sizeof(frame));
         if (!flen || tx(frame, (uint32_t)flen, ctx) != 0)
@@ -1090,7 +1094,7 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         if (is_tcp_ack) {
             b->last_pure_ack_tx_us = now_us;
             if (len <= sizeof(b->last_ack_eth)) {
-                memcpy(b->last_ack_eth, eth, len);
+                memcpy(b->last_ack_eth, ethp, len);
                 b->last_ack_eth_len = len;
                 b->ack_replay_count = 0;
                 b->last_ack_eth_us = now_us;

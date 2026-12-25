@@ -1321,7 +1321,7 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
     if (!g_radio || !frame || len < 24 || len > TXQ_FRAME_MAX)
         return -1;
     const uint8_t *f = (const uint8_t *)frame;
-    uint8_t qos_frame[TXQ_FRAME_MAX];
+    bool copied = false;
     if (!g_prefer_locked && (f[0] & 0x0cu) == 0x08u && !(f[4] & 1u) &&
         memcmp(f + 4, k_awdl_self_mac, 6) != 0)
         awdl_sched_prefer(f + 4);
@@ -1342,10 +1342,12 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
         if (g_tx_ba_inited && memcmp(g_tx_ba_peer, f + 4, 6) == 0) {
             uint64_t tnow = host_mono_us();
             bool qos_ok = false;
+            /* Write the QoS-inserted frame directly into the batch slot so
+             * the 802.11 payload is not copied twice (qos_frame -> g_txb). */
             if (awdl_ba_tx_active(&g_tx_ba) && g_tx_ba_hw_on &&
-                len + 2 <= sizeof(qos_frame) &&
-                awdl_ba_tx_prepare_qos(&g_tx_ba, f, len, qos_frame,
-                                       sizeof(qos_frame))) {
+                len + 2 <= TXQ_FRAME_MAX &&
+                awdl_ba_tx_prepare_qos(&g_tx_ba, f, len,
+                                       g_txb[g_txb_n].data, TXQ_FRAME_MAX)) {
                 {
                     uint16_t seq_used = g_tx_ba.pending_seq;
                     if (g_tx_qos_seq_count &&
@@ -1358,9 +1360,10 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
                     g_tx_qos_seq_count++;
                 }
                 awdl_ba_tx_confirm_submission(&g_tx_ba, true, tnow);
-                f = qos_frame;
+                f = g_txb[g_txb_n].data;
                 len += 2;
                 qos_ok = true;
+                copied = true;
                 g_tx_qos_frames++;
             } else if (g_tx_ba.state == AWDL_BA_IDLE) {
                 awdl_ba_tx_start(&g_tx_ba, tnow);
@@ -1379,7 +1382,8 @@ static int bridge_tx(const void *frame, uint32_t len, void *ctx)
     if (len > TXQ_FRAME_MAX)
         return -1;
     g_txb[g_txb_n].len = (uint16_t)len;
-    memcpy(g_txb[g_txb_n].data, f, len);
+    if (!copied)
+        memcpy(g_txb[g_txb_n].data, f, len);
     g_txb_enq_us[g_txb_n] = host_mono_us();
     g_txb_n++;
     if (g_txb_n == TX_BATCH_MAX)

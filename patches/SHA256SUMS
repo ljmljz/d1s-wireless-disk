@@ -1,4 +1,4 @@
 091834734e9648bb3667a0df06e3123f52b5a3e27ca2e6369b6e5f74e209083d  patches/01-melis-kernel.patch
 ff91a07e8979a308261a022e9f6bef2b6a9cd948c46adeed61c18628dc47a6d5  patches/02-melis-drivers.patch
-70564915845b471e81b7046e86a53c16cafb22060a2965a2cf43eeabc69c06d6  patches/03-lwip-mbedtls.patch
+99ae480dfa40df6599075def524d0139e682f233f5edeca8a2877ac59e878fa2  patches/03-lwip-mbedtls.patch
 b7ed4792042e385a68f5388d327ac9cedc1cef0316ddbdcfd0aca0cb1fb549cc  patches/04-board-project.patch

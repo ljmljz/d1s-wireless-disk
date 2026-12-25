@@ -444,9 +444,9 @@ int rtl8852cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
  * block if the ring is actually full.  Completion runs in EHCI IRQ context
  * and only publishes status/actual through an atomic state. */
 #define WIFI_TX_RING_SLOTS 16
-/* One Kestrel USB TX aggregation burst packs up to 20 [WD+MPDU] blocks
- * (20 x ~1.6 KiB + 8-byte alignment) into one bulk-OUT URB. */
-#define WIFI_TX_SLOT_BYTES 32768
+/* One Kestrel USB TX aggregation burst packs up to 32 [WD+MPDU] blocks
+ * (32 x ~1.6 KiB + 8-byte alignment) into one bulk-OUT URB. */
+#define WIFI_TX_SLOT_BYTES 65536
 #define WIFI_TX_FREE 0
 #define WIFI_TX_INFLIGHT 1
 #define WIFI_TX_DONE 2

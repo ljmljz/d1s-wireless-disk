@@ -1502,8 +1502,8 @@ size_t RtlKestrelDevice::send_raw_frames(const RawTxFrame *frames, size_t count)
    * their resolved TxMode come straight from the driver batch: no radiotap
    * build/parse and no per-frame temporary vectors. Blocks are appended
    * directly into one reusable URB buffer. */
-  constexpr size_t kMaxBlocks = 20;
-  constexpr size_t kUrbMax = 32000; /* < WIFI_TX_SLOT_BYTES (32768) */
+  constexpr size_t kMaxBlocks = 32;
+  constexpr size_t kUrbMax = 60000; /* < WIFI_TX_SLOT_BYTES (65536) */
   const uint32_t wd_len = (_variant == kestrel::ChipVariant::C8852C)
                               ? kestrel::WD_BODY_LEN_V1
                               : kestrel::WD_BODY_LEN;
@@ -1640,8 +1640,8 @@ size_t RtlKestrelDevice::send_packets(const TxPacketView *pkts, size_t count) {
    * bulk-OUT URB. The first WD's body dword1[14:8] carries the block count
    * (AX_TXD_DMA_TXAGG_NUM_V1). The MAC then sees back-to-back MPDUs in one
    * transfer and forms real multi-MPDU A-MPDUs with its hardware BA engine. */
-  constexpr size_t kMaxBlocks = 20;
-  constexpr size_t kUrbMax = 32000; /* < WIFI_TX_SLOT_BYTES (32768) */
+  constexpr size_t kMaxBlocks = 32;
+  constexpr size_t kUrbMax = 60000; /* < WIFI_TX_SLOT_BYTES (65536) */
   const size_t txd_len = ((_variant == kestrel::ChipVariant::C8852C)
                               ? kestrel::WD_BODY_LEN_V1
                               : kestrel::WD_BODY_LEN) +
