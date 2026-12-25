@@ -42,7 +42,11 @@ struct tx_slot {
     bool tcp_rexmit;
     uint32_t ack_hash;
     uint32_t tcp_ack_num;
-    uint8_t data[AWDL_TXQ_FRAME];
+    struct pbuf *pbuf;   /* referenced IPv6/raw pbuf for zero-copy queue */
+    uint8_t dmac[6];
+    uint16_t ethertype;
+    uint8_t pbuf_off;    /* 0 = IPv6 payload pbuf, 14 = raw Ethernet pbuf */
+    uint8_t data[160];   /* copied small frames (ACKs/mDNS/ND) only */
 };
 
 struct awdl_bridge {
@@ -194,6 +198,43 @@ size_t awdl_bridge_encode_data(const uint8_t *eth, size_t eth_len,
     memcpy(&p[6], &eth[12], 2);
     p += 8;
     memcpy(p, &eth[14], plen);
+    return total;
+}
+
+static size_t awdl_bridge_encode_pbuf(const uint8_t dmac[6],
+                                      uint16_t ethertype, struct pbuf *pb,
+                                      uint8_t pbuf_off, size_t eth_len,
+                                      const uint8_t self_mac[6],
+                                      const uint8_t bssid[6], uint16_t seq,
+                                      uint8_t *out, size_t cap)
+{
+    if (!dmac || !pb || !self_mac || !bssid || !out || eth_len < 14)
+        return 0;
+    size_t plen = eth_len - 14;
+    size_t total = 24 + 8 + 8 + plen;
+    if (total > cap)
+        return 0;
+    uint8_t *p = out;
+    memset(p, 0, 24);
+    p[0] = 0x08;
+    p[1] = 0x00;
+    memcpy(&p[4], dmac, 6);
+    memcpy(&p[10], self_mac, 6);
+    memcpy(&p[16], bssid, 6);
+    wr16le(&p[22], (uint16_t)((seq & 0x0fff) << 4));
+    p += 24;
+    p[0] = 0xaa; p[1] = 0xaa; p[2] = 0x03;
+    p[3] = AWDL_LLC_OUI_0; p[4] = AWDL_LLC_OUI_1; p[5] = AWDL_LLC_OUI_2;
+    p[6] = AWDL_LLC_PID_HI; p[7] = AWDL_LLC_PID_LO;
+    p += 8;
+    wr16le(&p[0], AWDL_DATA_HEAD);
+    wr16le(&p[2], seq);
+    wr16le(&p[4], 0);
+    p[6] = (uint8_t)(ethertype >> 8);
+    p[7] = (uint8_t)(ethertype & 0xff);
+    p += 8;
+    if (pbuf_copy_partial(pb, p, (u16_t)plen, pbuf_off) != (u16_t)plen)
+        return 0;
     return total;
 }
 
@@ -464,94 +505,34 @@ static bool awdl_tcp_seq_prefix(const uint8_t *h, uint32_t hlen,
     return true;
 }
 
-static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
+static err_t awdl_tx_submit(struct awdl_bridge *b, const uint8_t *prefix,
+                            uint16_t total, struct pbuf *p,
+                            const uint8_t dmac[6], uint16_t ethertype,
+                            uint8_t pbuf_off, bool small_copy, bool have_tcp,
+                            const struct awdl_tcp_info *ti, bool tcp_ack,
+                            uint32_t ack_hash, uint32_t ack_num,
+                            bool tcp_data, bool tcp_rexmit)
 {
-    struct awdl_bridge *b = (struct awdl_bridge *)netif->state;
-    if (!b || p->tot_len > AWDL_TXQ_FRAME)
-        return ERR_VAL;
-    uint8_t small[160];
-    bool small_copy = p->tot_len <= sizeof(small);
-    uint32_t ack_hash = 0, ack_num = 0;
-    bool tcp_ack = false;
-    struct awdl_tcp_info ti;
-    bool have_tcp = false;
-    uint8_t prefix[160];
-    uint32_t plen = p->tot_len < sizeof(prefix) ? p->tot_len
-                                                : (uint32_t)sizeof(prefix);
-    pbuf_copy_partial(p, prefix, plen, 0);
-    if (small_copy) {
-        memcpy(small, prefix, p->tot_len);
-        have_tcp = awdl_tcp_info_parse(small, p->tot_len, &ti);
-        tcp_ack = awdl_is_pure_tcp_ack(small, p->tot_len, &ack_hash,
-                                       &ack_num);
-    }
-    bool tcp_data = !tcp_ack && awdl_is_tcp_data_prefix(prefix, plen,
-                                                        p->tot_len);
-    if (tcp_data) {
-        if (b->lock)
-            rt_mutex_take(b->lock, RT_WAITING_FOREVER);
-        bool full = b->tx_count >= AWDL_TX_DATA_SOFT_MAX;
-        if (b->lock)
-            rt_mutex_release(b->lock);
-        if (full)
-            return ERR_MEM;
-    }
-    bool tcp_rexmit = false;
-    if (tcp_data) {
-        uint32_t qseq = 0, qlen = 0;
-        if (awdl_tcp_seq_prefix(prefix, plen, p->tot_len, &qseq, &qlen)) {
-            if (!g_tcp_tx_max_end ||
-                (int32_t)(qseq - g_tcp_tx_max_end) > 0x20000000 ||
-                (int32_t)(g_tcp_tx_max_end - qseq) > 0x40000000) {
-                g_tcp_tx_max_end = 0;
-            }
-            g_tx_tcp_data_frames++;
-            if (g_tcp_emit_valid) {
-                if (qseq == g_tcp_emit_next) {
-                    /* contiguous */
-                } else if ((int32_t)(qseq - g_tcp_emit_next) > 0) {
-                    g_tx_seq_gap_events++;
-                    g_tx_seq_gap_bytes += (uint32_t)(qseq - g_tcp_emit_next);
-                } else {
-                    g_tx_seq_dup_events++;
-                }
-            }
-            if (!g_tcp_emit_valid ||
-                (int32_t)(qseq + qlen - g_tcp_emit_next) > 0) {
-                g_tcp_emit_next = qseq + qlen;
-                g_tcp_emit_valid = 1;
-            }
-            if (g_tcp_tx_max_end &&
-                (int32_t)(qseq - g_tcp_tx_max_end) < 0) {
-                g_tx_tcp_rexmit_frames++;
-                tcp_rexmit = true;
-            }
-            if (!g_tcp_tx_max_end ||
-                (int32_t)(qseq + qlen - g_tcp_tx_max_end) > 0) {
-                g_tcp_tx_max_end = qseq + qlen;
-            }
-        }
-    }
     if (b->lock)
         rt_mutex_take(b->lock, RT_WAITING_FOREVER);
     uint64_t now_us = (uint64_t)ktime_get() / 1000;
     if (have_tcp) {
-        if ((ti.flags & 0x02) != 0) {
+        if ((ti->flags & 0x02) != 0) {
             b->synack_seen = true;
-            b->synack_ws = ti.has_ws ? ti.ws : 0xff;
-            b->synack_wnd = ti.wnd;
-            b->synack_sack = ti.sack_perm;
+            b->synack_ws = ti->has_ws ? ti->ws : 0xff;
+            b->synack_wnd = ti->wnd;
+            b->synack_sack = ti->sack_perm;
         }
         if (tcp_ack) {
-            if (!b->tcp_ack_wnd_count || ti.wnd < b->tcp_ack_wnd_min)
-                b->tcp_ack_wnd_min = ti.wnd;
-            if (ti.wnd > b->tcp_ack_wnd_max)
-                b->tcp_ack_wnd_max = ti.wnd;
-            b->tcp_ack_wnd_last = ti.wnd;
+            if (!b->tcp_ack_wnd_count || ti->wnd < b->tcp_ack_wnd_min)
+                b->tcp_ack_wnd_min = ti->wnd;
+            if (ti->wnd > b->tcp_ack_wnd_max)
+                b->tcp_ack_wnd_max = ti->wnd;
+            b->tcp_ack_wnd_last = ti->wnd;
             b->tcp_ack_wnd_count++;
-            if (ti.sack_blocks) {
+            if (ti->sack_blocks) {
                 b->sack_ack_segs++;
-                b->sack_blocks += ti.sack_blocks;
+                b->sack_blocks += ti->sack_blocks;
             }
         }
     }
@@ -571,8 +552,8 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
             int idx = (b->tx_head + i) % AWDL_TXQ_SIZE;
             if (b->txq[idx].tcp_ack && b->txq[idx].ack_hash == ack_hash &&
                 (int32_t)(ack_num - b->txq[idx].tcp_ack_num) > 0) {
-                b->txq[idx].len = p->tot_len;
-                memcpy(b->txq[idx].data, small, p->tot_len);
+                b->txq[idx].len = total;
+                memcpy(b->txq[idx].data, prefix, total);
                 b->txq[idx].tcp_ack_num = ack_num;
                 b->coalesced++;
                 if (b->lock)
@@ -606,17 +587,23 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
         idx = (b->tx_head + b->tx_count) % AWDL_TXQ_SIZE;
         b->tx_count++;
     }
-    b->txq[idx].len = p->tot_len;
+    b->txq[idx].len = total;
     b->txq[idx].queued_us = now_us;
     b->txq[idx].tcp_ack = tcp_ack;
     b->txq[idx].tcp_data = tcp_data;
     b->txq[idx].tcp_rexmit = tcp_rexmit;
     b->txq[idx].ack_hash = ack_hash;
     b->txq[idx].tcp_ack_num = tcp_ack ? ack_num : 0;
-    if (small_copy)
-        memcpy(b->txq[idx].data, small, p->tot_len);
-    else
-        pbuf_copy_partial(p, b->txq[idx].data, p->tot_len, 0);
+    b->txq[idx].ethertype = ethertype;
+    b->txq[idx].pbuf_off = pbuf_off;
+    if (small_copy) {
+        b->txq[idx].pbuf = NULL;
+        memcpy(b->txq[idx].data, prefix, total);
+    } else {
+        memcpy(b->txq[idx].dmac, dmac, 6);
+        pbuf_ref(p);
+        b->txq[idx].pbuf = p;
+    }
     if (b->lock)
         rt_mutex_release(b->lock);
     /* Batch TCP data: hold the wakeup until ~9 MPDUs are queued so the main
@@ -627,10 +614,107 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     return ERR_OK;
 }
 
+static err_t awdl_tx_frame(struct awdl_bridge *b, const uint8_t *prefix,
+                           uint32_t plen, uint16_t total, struct pbuf *p,
+                           const uint8_t dmac[6], uint16_t ethertype,
+                           uint8_t pbuf_off, bool small_copy)
+{
+    uint32_t ack_hash = 0, ack_num = 0;
+    bool tcp_ack = false;
+    struct awdl_tcp_info ti;
+    memset(&ti, 0, sizeof(ti));
+    bool have_tcp = false;
+    if (small_copy) {
+        have_tcp = awdl_tcp_info_parse(prefix, total, &ti);
+        tcp_ack = awdl_is_pure_tcp_ack(prefix, total, &ack_hash, &ack_num);
+    }
+    bool tcp_data = !tcp_ack && awdl_is_tcp_data_prefix(prefix, plen, total);
+    if (tcp_data) {
+        if (b->lock)
+            rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+        bool full = b->tx_count >= AWDL_TX_DATA_SOFT_MAX;
+        if (b->lock)
+            rt_mutex_release(b->lock);
+        if (full)
+            return ERR_MEM;
+    }
+    bool tcp_rexmit = false;
+    if (tcp_data) {
+        uint32_t qseq = 0, qlen = 0;
+        if (awdl_tcp_seq_prefix(prefix, plen, total, &qseq, &qlen)) {
+            if (!g_tcp_tx_max_end ||
+                (int32_t)(qseq - g_tcp_tx_max_end) > 0x20000000 ||
+                (int32_t)(g_tcp_tx_max_end - qseq) > 0x40000000) {
+                g_tcp_tx_max_end = 0;
+            }
+            g_tx_tcp_data_frames++;
+            if (g_tcp_emit_valid) {
+                if (qseq == g_tcp_emit_next) {
+                    /* contiguous */
+                } else if ((int32_t)(qseq - g_tcp_emit_next) > 0) {
+                    g_tx_seq_gap_events++;
+                    g_tx_seq_gap_bytes += (uint32_t)(qseq - g_tcp_emit_next);
+                } else {
+                    g_tx_seq_dup_events++;
+                }
+            }
+            if (!g_tcp_emit_valid ||
+                (int32_t)(qseq + qlen - g_tcp_emit_next) > 0) {
+                g_tcp_emit_next = qseq + qlen;
+                g_tcp_emit_valid = 1;
+            }
+            if (g_tcp_tx_max_end &&
+                (int32_t)(qseq - g_tcp_tx_max_end) < 0) {
+                g_tx_tcp_rexmit_frames++;
+                tcp_rexmit = true;
+            }
+            if (!g_tcp_tx_max_end ||
+                (int32_t)(qseq + qlen - g_tcp_tx_max_end) > 0) {
+                g_tcp_tx_max_end = qseq + qlen;
+            }
+        }
+    }
+    return awdl_tx_submit(b, prefix, total, p, dmac, ethertype, pbuf_off,
+                          small_copy, have_tcp, &ti, tcp_ack, ack_hash,
+                          ack_num, tcp_data, tcp_rexmit);
+}
+
+static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
+{
+    struct awdl_bridge *b = (struct awdl_bridge *)netif->state;
+    if (!b || !p || p->tot_len < 14 || p->tot_len > AWDL_TXQ_FRAME)
+        return ERR_VAL;
+    uint8_t prefix[160];
+    uint32_t plen = p->tot_len < sizeof(prefix) ? p->tot_len
+                                                : (uint32_t)sizeof(prefix);
+    pbuf_copy_partial(p, prefix, (u16_t)plen, 0);
+    uint16_t ethertype = (uint16_t)((prefix[12] << 8) | prefix[13]);
+    return awdl_tx_frame(b, prefix, plen, p->tot_len, p, prefix, ethertype,
+                         14, p->tot_len <= sizeof(prefix));
+}
+
+static err_t awdl_linkoutput_ip6(struct netif *netif, struct pbuf *p,
+                                 const uint8_t dmac[6])
+{
+    struct awdl_bridge *b = (struct awdl_bridge *)netif->state;
+    uint16_t total = (uint16_t)(14 + p->tot_len);
+    if (!b || !p || total > AWDL_TXQ_FRAME)
+        return ERR_VAL;
+    uint8_t prefix[160];
+    memcpy(prefix, dmac, 6);
+    memcpy(prefix + 6, b->self_mac, 6);
+    prefix[12] = 0x86;
+    prefix[13] = 0xdd;
+    uint32_t plen = total < sizeof(prefix) ? total : (uint32_t)sizeof(prefix);
+    if (plen > 14)
+        pbuf_copy_partial(p, prefix + 14, (u16_t)(plen - 14), 0);
+    return awdl_tx_frame(b, prefix, plen, total, p, dmac, 0x86dd, 0,
+                         total <= sizeof(prefix));
+}
+
 static err_t awdl_output_ip6(struct netif *netif, struct pbuf *p,
                              const ip6_addr_t *ipaddr)
 {
-    struct awdl_bridge *b = (struct awdl_bridge *)netif->state;
     uint8_t ip6[16];
     uint8_t dmac[6];
     memcpy(ip6, ipaddr, 16);
@@ -649,22 +733,7 @@ static err_t awdl_output_ip6(struct netif *netif, struct pbuf *p,
         dmac[4] = ip6[14];
         dmac[5] = ip6[15];
     }
-    uint16_t total = (uint16_t)(14 + p->tot_len);
-    if (total > AWDL_TXQ_FRAME)
-        return ERR_VAL;
-    struct pbuf *q = pbuf_alloc(PBUF_RAW, total, PBUF_RAM);
-    if (!q)
-        return ERR_MEM;
-    uint8_t hdr[14];
-    memcpy(hdr, dmac, 6);
-    memcpy(hdr + 6, b->self_mac, 6);
-    hdr[12] = 0x86;
-    hdr[13] = 0xdd;
-    pbuf_take_at(q, hdr, 14, 0);
-    pbuf_copy_partial(p, (uint8_t *)q->payload + 14, p->tot_len, 0);
-    err_t err = awdl_linkoutput(netif, q);
-    pbuf_free(q);
-    return err;
+    return awdl_linkoutput_ip6(netif, p, dmac);
 }
 
 static err_t awdl_netif_init(struct netif *netif)
@@ -741,6 +810,13 @@ void awdl_bridge_close(struct awdl_bridge *b)
 {
     if (!b)
         return;
+    for (int i = 0; i < b->tx_count; i++) {
+        int idx = (b->tx_head + i) % AWDL_TXQ_SIZE;
+        if (b->txq[idx].pbuf) {
+            pbuf_free(b->txq[idx].pbuf);
+            b->txq[idx].pbuf = NULL;
+        }
+    }
     (void)netifapi_netif_set_down(&b->netif);
     (void)netifapi_netif_remove(&b->netif);
     if (b->lock)
@@ -1073,20 +1149,35 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         pace_tokens -= (int64_t)len;
         g_awdl_tx_rexmit_flag = b->txq[b->tx_head].tcp_rexmit ? 1 : 0;
         const int hidx = b->tx_head;
-        const uint8_t *src = b->txq[hidx].data;
-        if (len <= sizeof(eth))
-            memcpy(eth, src, len);
+        struct pbuf *pb = b->txq[hidx].pbuf;
+        uint8_t dmac[6];
+        uint16_t ethertype = b->txq[hidx].ethertype;
+        uint8_t pbuf_off = b->txq[hidx].pbuf_off;
+        if (pb)
+            memcpy(dmac, b->txq[hidx].dmac, 6);
+        else if (len <= sizeof(eth))
+            memcpy(eth, b->txq[hidx].data, len);
         b->tx_head = (b->tx_head + 1) % AWDL_TXQ_SIZE;
         b->tx_count--;
         if (b->lock)
             rt_mutex_release(b->lock);
-        const uint8_t *ethp = len <= sizeof(eth) ? eth : src;
-        if (len < 14 || ethp[12] != 0x86 || ethp[13] != 0xdd)
-            continue;
         uint16_t seq = (uint16_t)(b->awdl_seq++ & 0x0fff);
-        size_t flen = awdl_bridge_encode_data(ethp, len, b->self_mac,
-                                              b->bssid, seq, frame,
-                                              sizeof(frame));
+        size_t flen = 0;
+        if (pb) {
+            if (ethertype == 0x86dd)
+                flen = awdl_bridge_encode_pbuf(dmac, ethertype, pb, pbuf_off,
+                                               len, b->self_mac, b->bssid, seq,
+                                               frame, sizeof(frame));
+            pbuf_free(pb);
+            if (!flen)
+                continue;
+        } else {
+            if (len < 14 || eth[12] != 0x86 || eth[13] != 0xdd)
+                continue;
+            flen = awdl_bridge_encode_data(eth, len, b->self_mac,
+                                           b->bssid, seq, frame,
+                                           sizeof(frame));
+        }
         if (!flen || tx(frame, (uint32_t)flen, ctx) != 0)
             break;
         if (len <= 160)
@@ -1094,7 +1185,7 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         if (is_tcp_ack) {
             b->last_pure_ack_tx_us = now_us;
             if (len <= sizeof(b->last_ack_eth)) {
-                memcpy(b->last_ack_eth, ethp, len);
+                memcpy(b->last_ack_eth, eth, len);
                 b->last_ack_eth_len = len;
                 b->ack_replay_count = 0;
                 b->last_ack_eth_us = now_us;

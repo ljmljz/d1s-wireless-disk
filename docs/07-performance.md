@@ -515,3 +515,21 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - 相对 exp294：last progress **+15.0%**、upload end **+13.0%**；相对 exp286：**+20.0% / +20.5%**。`ce_ms+ghash_ms` 由 exp286 的 5.32 s 降至 3.45 s。
 
 **下一步**：`linkoutput` 仍先将 lwIP pbuf 拷入 txq；可进一步用 pbuf 引用/零拷贝队列、`awdl_output_ip6` 去中间 pbuf、以及 CE 直接写目标缓冲（需验证 DMA 缓存一致性）继续削减主机拷贝；RX 回归仍待复测。
+
+## 14. D1S → iPhone TX 零拷贝引用队列：实验 296（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV`，`/Upload header` → 最后 progress（87,031,808 B）/ upload end；iPhone 动态端口 `53900`。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| **296 run1** | **lwIP pbuf→txq 零拷贝引用队列 + `awdl_output_ip6` 去中间 pbuf**：① `tx_slot` 仅保留 ≤160 B 小帧拷贝（ACK/mDNS/ND），大帧在 `awdl_output_ip6`/`linkoutput` 中 `pbuf_ref()` 入队，只保存 dst MAC/ethertype/pbuf offset，主循环编码时再从 pbuf 拷入 AWDL 帧并 `pbuf_free()`；② `awdl_output_ip6` 不再为每个 IPv6 包 `pbuf_alloc` Ethernet pbuf 并整包拷贝，直接走 IPv6 pbuf + dst MAC；③ 保留 exp295 的 QoS 直写 `g_txb`、64 KiB/32 块 URB、TCP 软上限 30 帧与 CE/GHASH 流水 | **13.440 s / 6.476 MB/s**，upload end **14.779 s / 5.942 MB/s** | `200 OK`；上传期间基本 15 槽（后段短暂 9 槽）；**`ba_holes=0`**；`read_ms=1813、enc_ms=12079、tls_wait_ms=2092`；`ce_ms=1543、ghash_ms=1798`（合计 3.34 s） |
+| 296 run2 | 同上 | 14.493 s / 6.005 MB/s，end 15.387 s / 5.707 MB/s | `200 OK`；基本 15 槽；**`ba_holes=0`**；`read_ms=1516、enc_ms=13210、tls_wait_ms=3257`；`ce_ms=1581、ghash_ms=1758`（合计 3.34 s） |
+
+**保留改动（exp296）**：
+- `awdl_bridge.c`：`tx_slot` 改为 `struct pbuf *pbuf` 引用 + `dmac/ethertype/pbuf_off` 元数据，小帧仍保留 160 B 拷贝；新增 `awdl_bridge_encode_pbuf()`；`awdl_bridge_close()` 释放未发送的引用。
+- `awdl_bridge.c`：`awdl_output_ip6()` 去掉中间 Ethernet `pbuf_alloc`/两次拷贝，直接以 IPv6 pbuf + 目的 MAC 进入 `awdl_tx_frame()`。
+- 未做 CE 输出直接写目标缓冲（当时评估相邻 4 KiB 分块在 CPU GHASH 与 CE DMA 之间共享 cache line，先保留 bounce 回拷；下一实验单独处理）。
+- 相对 exp295 run2：last progress **+2.7%**、upload end **-0.9%**；相对 exp294：**+18.2% / +12.0%**；相对 exp286 中位：**+23.3% / +19.5%**。两次运行均 `ba_holes=0`。
+- 观察：零拷贝引用队列消除了 `linkoutput` 的 87 MB 级 pbuf→txq 拷贝，但 `poll_tap` 编码时仍需从 pbuf 拷入 AWDL 帧，因此 `ce_ms+ghash_ms` 仅小幅下降（3.45→3.34 s）；吞吐提升主要来自 CPU 总负载下降与无丢包。
+
+**下一步**：CE 输出直接写目标缓冲（对齐 `out_msg` 到 64 B cache line + 记录长度取 64 B 倍数，并在初始化自检 in-place DMA 安全性）；继续评估 `frame→g_txb→URB` 的剩余拷贝；RX 回归仍待复测。
