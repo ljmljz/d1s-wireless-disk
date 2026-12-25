@@ -86,6 +86,15 @@ public:
   bool GetCcaGates(bool &primary_disabled, bool &edcca_disabled) override;
   bool send_packet(const uint8_t *packet, size_t length) override;
   size_t send_packets(const TxPacketView *pkts, size_t count) override;
+  /* Fast USB TX batch: frames are raw 802.11 MPDUs with their per-frame
+   * TxMode already selected. Builds descriptors straight into one USB URB,
+   * skipping the radiotap round trip and per-frame temporary allocations. */
+  struct RawTxFrame {
+    const uint8_t *data;
+    uint32_t len;
+    const devourer::TxMode *mode;
+  };
+  size_t send_raw_frames(const RawTxFrame *frames, size_t count);
   devourer::TxStats GetTxStats() override { return _device.GetTxStats(); }
   SelectedChannel GetSelectedChannel() override { return _channel; }
 

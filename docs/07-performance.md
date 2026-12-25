@@ -455,3 +455,23 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 
 **保留改动（exp284）**：`drivers/rtl8852cu/rtl8852cu_devourer.cpp`（`m.density=7`、TX frames clamp 32）、`apps/airdropd/src/awdl_bridge.c`（`AWDL_TX_FEED_TARGET=18`、`AWDL_TX_FEED_HOLD_US=3000`、`AWDL_TX_FEED_DRAIN=32`）、`apps/airdropd/src/main.c`（`TX_BATCH_MAX=32`）；未改 BAR/BA/RX 聚合/TX_AMPDU_MAX=64，`g_rx_ba_enable=true` 保持；未引入邻居表/no-mdns/no-server 等 PC 测试位；未触碰未跟踪 `components/airdrop/include/airdrop_icon.h`。
 **下一步**：可继续单变量 A/B（`AMPDU_DENSITY`、feed 深度/URB 块数、`RetryFallback` 位）并复测 RX 回归；当前 80 MB 最佳为 **4.50 MB/s（最后 progress）/4.35 MB/s（upload end）**。
+
+## 11. D1S → iPhone 发送方向续：实验 285–286（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV`（87,820,487 B）的 `/Upload header` → 最后一条 `send progress`（87,031,808 B）；另列 upload end。iPhone 动态 mDNS 端口随每次新会话变化（本轮 53880→53881→53882→53884），发送时显式使用串口 mDNS 日志中的 `raw_port`。
+> 时隙核对：按 raw 行位置对照 `send upload end`，**5/3 槽的记录都发生在上传结束之后**；上传全程 iPhone 为 15→9 槽（≥9）。RX 调试时稳定到 9 槽的 exp200/commit `29084b9` MIF 字段对齐已在当前固件（顶层与 SDK `awdl_sched.c` MD5 一致 `fdf5c7fe…`），未发现缺失。
+> 注：个别运行因 iPhone 端 `EHostUnreachable`/peer 变化或 URB 窗口异常中止，均如实列出，不纳入成功中位数。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 285 试跑 | **TX 批处理快速路径**：`RtlKestrelDevice::send_raw_frames` / `append_*_txdesc` 直接按原始 MPDU 写描述符+URB，跳过 radiotap 构建/解析与每帧临时 vector；保留 exp284 的 density=7、feed 18/3 ms/32 | run1 传至 87,031,807 B 前 17.399 s（**5.002 MB/s**）时末尾 `tls write EHOSTUNREACH` 中止（未完成，不计数）；run2 20.297 s / 4.288、end 21.567 s / 4.072；run3 23.007 s / 3.783、end 23.680 s / 3.709；run5 **18.748 s / 4.642、end 19.625 s / 4.475** | CPU 子项下降：exp284 的 `tls_bio_ms` 7.1 s → run5 `tls_bio_ms=4.28 s`、`ce_ms=2.88 s`、`ghash_ms=1.93 s`；run2/3 主要受 15→9 槽后的 `tls_wait_ms`（6.15–7.32 s）限制；run5 `200 OK` 时间线为 15→9 槽 |
+| **286 run1** | 在 285 上加大 USB TX 聚合：`WIFI_TX_SLOT_BYTES 16→32 KiB`、`kMaxBlocks 9→20`、`kUrbMax 16→32 KiB`（TX ring 16×32 KiB；RX 不变） | 23 MB 后 `tls write EHOSTUNREACH` 中止；失败前 8.65 s 仅 2.666 MB/s | 同时出现邻近非 iPhone AWDL peer `82:ba:1f:72:a1:5d`，上传前 5 s `ba_holes` 增 ~3990/s 级别、slot 15→5；不计入成功结果 |
+| **286 run2** | 同上 | **16.570 s / 5.252 MB/s**，upload end 17.432 s / **5.038 MB/s** | `200 OK`；上传期间 slot 15（首尾 5/3 在 header 前与 end 后）；`ba_bits_avg_x10=84`、新增 `ba_holes` 约 886；`ce_ms=3.43、ghash_ms=2.15` |
+| 286 run3 | 同上 | 21.765 s / **3.999 MB/s**，upload end 22.639 s / **3.879 MB/s** | `200 OK`；9 槽阶段 `tls_wait_ms=7.24 s`；`ba_holes` 增约 2920 |
+| **286 run4** | 同上 | **16.567 s / 5.253 MB/s**，upload end 17.656 s / **4.974 MB/s** | `200 OK`；上传期间全程 15 槽（`ba_bits_avg_x10=83`、`ba_holes` 增约 689）；`read_ms=2635、enc_ms=14094、tls_wait_ms=1503、tls_bio_ms=5358、ce_ms=3491、ghash_ms=1831` |
+| **286 中位（3 次成功）** | 同上 | **16.570 s / 5.252 MB/s**，upload end **17.656 s / 4.974 MB/s** | 相对 exp284 中位 **+16.7% / +14.3%**；相对 exp283 记录 **+44.4% / +40.9%**；两次 15 槽成功运行几乎一致（16.570/16.567 s），证明 32 KiB/20 块 URB 的收益可复现；`ba_bits_avg` 仍约 8.3–9.4 MPDU/BA，说明增益主要来自 USB URB/中断次数减半与主机 TX 开销下降，而非更大 A-MPDU |
+
+**保留改动（exp285–286）**：`RtlKestrelDevice::send_raw_frames` + `append_mgnt_txdesc/append_data_txdesc`（直接构建描述符/URB、复用 URB）、`rtl8852cu_dev_tx_frames` raw 快速入口、`WIFI_TX_SLOT_BYTES=32768` 与 `kMaxBlocks=20/kUrbMax=32000`；未改 `awdl_sched.c` 调度/MIF 相位、BAR/BA/RX 聚合、`TX_AMPDU_MAX=64`、`g_rx_ba_enable=true`；未触碰未跟踪 `components/airdrop/include/airdrop_icon.h`。
+**下一步**：可在 15 槽阶段继续降低 `tls_bio_ms`（`lwIP tcp_write` 拷贝/`mbedtls` 记录）或根据 9 槽占比测试 64 KiB/更大 URB；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）待复测。
+
+> 备注：`docs/04-airdrop.md` 已同步更新 TX 实现说明与结果；未更新 SDK 补丁包（本轮修改的是顶层驱动/devourer 源码与 SDK 编译源已同步，待下次统一更新 patch 归档）。

@@ -313,6 +313,7 @@ public:
 struct rtl8852cu_dev {
     Logger_t logger;
     IRtlRadio *radio = nullptr;
+    RtlKestrelDevice *kestrel = nullptr;
     std::shared_ptr<devourer::MelisTransport> transport;
     devourer::TxMode tx_mode;
     devourer::TxMode data_tx_mode;
@@ -884,6 +885,7 @@ extern "C" struct rtl8852cu_dev *rtl8852cu_dev_open(
                                            kestrel::ChipVariant::C8852C, dcfg);
         printf("[wifi] radio created, txmode\n");
         dev->radio = radio;
+        dev->kestrel = radio;
         dev->radio->SetTxMode(dev->tx_mode);
         printf("[wifi] InitWrite ch=%u bw=%u\n", channel, width_mhz);
         dev->radio->InitWrite(SelectedChannel{
@@ -1152,6 +1154,26 @@ extern "C" int rtl8852cu_dev_tx_frames(struct rtl8852cu_dev *dev,
     if (count > 32)
         count = 32;
     try {
+        if (dev->kestrel) {
+            RtlKestrelDevice::RawTxFrame raw[32];
+            int n = 0;
+            for (int i = 0; i < count; i++) {
+                if (!frames[i] || !lens[i])
+                    break;
+                const devourer::TxMode &mode =
+                    (dev->data_tx_mode_enabled &&
+                     is_unicast_data_frame(frames[i], lens[i]))
+                        ? dev->data_tx_mode
+                        : dev->tx_mode;
+                raw[n].data = static_cast<const uint8_t *>(frames[i]);
+                raw[n].len = lens[i];
+                raw[n].mode = &mode;
+                n++;
+            }
+            if (n == 0)
+                return 0;
+            return static_cast<int>(dev->kestrel->send_raw_frames(raw, n));
+        }
         std::vector<std::vector<uint8_t>> packets;
         std::vector<TxPacketView> views;
         packets.reserve(static_cast<size_t>(count));

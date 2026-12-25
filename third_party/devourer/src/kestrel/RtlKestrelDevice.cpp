@@ -1161,6 +1161,45 @@ static void kestrel_validate_final_frame(const uint8_t *f, uint32_t len)
   }
 }
 
+static void kestrel_tx_rate_from_mode(const devourer::TxMode &m,
+                                      uint8_t &mgn, kestrel::TxRate &tr,
+                                      bool &he) {
+  if (m.mode == devourer::TxMode::Mode::HE) {
+    unsigned nss = m.he_nss < 1 ? 1 : (m.he_nss > 4 ? 4 : m.he_nss);
+    unsigned mcs = m.he_mcs <= 11 ? m.he_mcs : 0;
+    tr.bw = m.bw_mhz >= 160 ? 3 : m.bw_mhz >= 80 ? 2 : m.bw_mhz >= 40 ? 1 : 0;
+    tr.gi_ltf = m.he_gi_ltf & 0x7;
+    tr.ldpc = m.ldpc;
+    tr.stbc = m.stbc;
+    if (m.he_er) {
+      tr.er = true;
+      tr.er_106 = (m.he_er == 2);
+      tr.bw = 0;
+      nss = 1;
+      const unsigned mcs_max = tr.er_106 ? 0 : 2;
+      if (mcs > mcs_max)
+        mcs = mcs_max;
+    }
+    if (m.he_dcm && (mcs <= 1 || (!m.he_er && (mcs == 3 || mcs == 4)))) {
+      tr.dcm = true;
+      tr.stbc = false;
+    }
+    tr.rate = static_cast<uint16_t>(0x180 + (nss - 1) * 16 + mcs);
+    he = true;
+  } else {
+    const devourer::TxParams tp = devourer::tx_mode_to_params(m);
+    mgn = tp.fixed_rate;
+    tr.bw = tp.bwidth == CHANNEL_WIDTH_40 ? 1
+            : tp.bwidth == CHANNEL_WIDTH_80 ? 2
+                                            : 0;
+    tr.gi_ltf = tp.sgi ? 1 : 0;
+    tr.ldpc = tp.ldpc;
+    tr.stbc = tp.stbc;
+  }
+  if (!he)
+    tr.rate = kestrel::mgn_to_ax_rate(mgn);
+}
+
 bool RtlKestrelDevice::prepare_tx_frame(const uint8_t *packet, size_t length,
                                         std::vector<uint8_t> &out_buf,
                                         uint8_t &out_ep,
@@ -1313,47 +1352,8 @@ bool RtlKestrelDevice::prepare_tx_frame(const uint8_t *packet, size_t length,
    * so a rate-less frame (the demo beacon) airs at the requested rate/BW rather
    * than the 6M/20MHz fallback. Mirrors the Jaguar path. */
   if (!rate_from_radiotap && !he && _tx_mode_default.has_value()) {
-    const devourer::TxMode &m = *_tx_mode_default;
-    if (m.mode == devourer::TxMode::Mode::HE) {
-      /* HE expressed natively (tx_mode_to_params has no HE mapping — it would
-       * silently fall back to VHT and the frame would air as a VHT_SU PPDU,
-       * bench-caught via the RX ppdu_type nibble). ER/DCM limits were already
-       * clamped at parse time; a programmatic SetTxMode is clamped here the
-       * same way. */
-      unsigned nss = m.he_nss < 1 ? 1 : (m.he_nss > 4 ? 4 : m.he_nss);
-      unsigned mcs = m.he_mcs <= 11 ? m.he_mcs : 0;
-      tr.bw = m.bw_mhz >= 160 ? 3 : m.bw_mhz >= 80 ? 2 : m.bw_mhz >= 40 ? 1 : 0;
-      tr.gi_ltf = m.he_gi_ltf & 0x7;
-      tr.ldpc = m.ldpc;
-      tr.stbc = m.stbc;
-      if (m.he_er) {
-        tr.er = true;
-        tr.er_106 = (m.he_er == 2);
-        tr.bw = 0;
-        nss = 1;
-        const unsigned mcs_max = tr.er_106 ? 0 : 2;
-        if (mcs > mcs_max)
-          mcs = mcs_max;
-      }
-      if (m.he_dcm && (mcs <= 1 || (!m.he_er && (mcs == 3 || mcs == 4)))) {
-        tr.dcm = true;
-        tr.stbc = false; /* DCM excludes STBC */
-      }
-      tr.rate = static_cast<uint16_t>(0x180 + (nss - 1) * 16 + mcs);
-      he = true;
-    } else {
-      const devourer::TxParams tp = devourer::tx_mode_to_params(m);
-      mgn = tp.fixed_rate;
-      tr.bw = tp.bwidth == CHANNEL_WIDTH_40   ? 1
-              : tp.bwidth == CHANNEL_WIDTH_80 ? 2
-                                              : 0; /* narrowband -> DATA_BW 20 */
-      tr.gi_ltf = tp.sgi ? 1 : 0;
-      tr.ldpc = tp.ldpc;
-      tr.stbc = tp.stbc;
-    }
+    kestrel_tx_rate_from_mode(*_tx_mode_default, mgn, tr, he);
   }
-  if (!he)
-    tr.rate = kestrel::mgn_to_ax_rate(mgn);
   /* Per-packet TX power: the AX WD descriptor has no power field, but the
    * fixed-dBm BB target is a 2-RMW rewrite — reprogram it between frames when
    * the requested level changes (free while it stays constant), and restore
@@ -1480,6 +1480,157 @@ uint64_t g_kestrel_tx_agg_frames;
 uint64_t g_kestrel_tx_agg_urbs;
 uint64_t g_kestrel_tx_single;
 }
+
+size_t RtlKestrelDevice::send_raw_frames(const RawTxFrame *frames, size_t count) {
+  if (!frames || count == 0 || !_tx_up)
+    return 0;
+  if (!_device.is_usb()) {
+    size_t ok = 0;
+    for (size_t i = 0; i < count; i++) {
+      const RawTxFrame &rf = frames[i];
+      if (!rf.data || !rf.len || !rf.mode)
+        continue;
+      std::vector<uint8_t> pkt = build_stream_radiotap(*rf.mode, false);
+      pkt.insert(pkt.end(), rf.data, rf.data + rf.len);
+      if (send_packet(pkt.data(), pkt.size()))
+        ++ok;
+    }
+    return ok;
+  }
+
+  /* Same USB TX aggregation contract as send_packets(), but raw MPDUs and
+   * their resolved TxMode come straight from the driver batch: no radiotap
+   * build/parse and no per-frame temporary vectors. Blocks are appended
+   * directly into one reusable URB buffer. */
+  constexpr size_t kMaxBlocks = 20;
+  constexpr size_t kUrbMax = 32000; /* < WIFI_TX_SLOT_BYTES (32768) */
+  const uint32_t wd_len = (_variant == kestrel::ChipVariant::C8852C)
+                              ? kestrel::WD_BODY_LEN_V1
+                              : kestrel::WD_BODY_LEN;
+  const uint32_t txd_len = wd_len + kestrel::WD_INFO_LEN;
+  const int rl = _cfg.tx.retry_limit < 0    ? 0
+                 : _cfg.tx.retry_limit > 62 ? 62
+                                            : _cfg.tx.retry_limit;
+  size_t ok = 0, blocks = 0;
+  uint8_t burst_ep = 0;
+  bool have_urb = false;
+  std::vector<uint8_t> urb;
+  urb.reserve(kUrbMax + 64);
+  auto flush_urb = [&]() {
+    if (!have_urb || blocks == 0)
+      return;
+    if (blocks > 1) {
+      uint8_t *d1 = urb.data() + 4;
+      uint32_t v = static_cast<uint32_t>(d1[0]) |
+                   (static_cast<uint32_t>(d1[1]) << 8) |
+                   (static_cast<uint32_t>(d1[2]) << 16) |
+                   (static_cast<uint32_t>(d1[3]) << 24);
+      v = (v & ~(kestrel::txd::DMA_TXAGG_NUM_MSK
+                 << kestrel::txd::DMA_TXAGG_NUM_SH)) |
+          (static_cast<uint32_t>(blocks) << kestrel::txd::DMA_TXAGG_NUM_SH);
+      d1[0] = static_cast<uint8_t>(v);
+      d1[1] = static_cast<uint8_t>(v >> 8);
+      d1[2] = static_cast<uint8_t>(v >> 16);
+      d1[3] = static_cast<uint8_t>(v >> 24);
+    }
+    g_kestrel_tx_agg_calls++;
+    g_kestrel_tx_agg_frames += blocks;
+    g_kestrel_tx_agg_urbs++;
+    if (_device.bulk_send_data_async_ep(burst_ep, urb.data(), urb.size(),
+                                        1000)) {
+      ok += blocks;
+    } else {
+      _logger->error("Kestrel: send_raw_frames bulk-OUT ep 0x{:02x} burst "
+                     "{} blocks/{} bytes failed", burst_ep, blocks, urb.size());
+    }
+    blocks = 0;
+    have_urb = false;
+    urb.clear();
+  };
+
+  for (size_t i = 0; i < count; i++) {
+    const RawTxFrame &rf = frames[i];
+    if (!rf.data || !rf.len || !rf.mode)
+      continue;
+    const uint8_t *frame = rf.data;
+    const uint32_t flen = rf.len;
+    uint8_t mgn = MGN_6M;
+    bool he = false;
+    kestrel::TxRate tr{};
+    kestrel_tx_rate_from_mode(*rf.mode, mgn, tr, he);
+    {
+      const int16_t base = _hal.txpwr_base_qdb();
+      int eff = base + _sess_pwr_qdb + (he ? 0 : rate_diff_qdb_for(mgn));
+      if (eff < kKestrelTxMinQdb) eff = kKestrelTxMinQdb;
+      if (eff > kKestrelTxMaxQdb) eff = kKestrelTxMaxQdb;
+      const int16_t target = static_cast<int16_t>(eff - base);
+      if (target != _hal.txpwr_offset_qdb())
+        _hal.set_txpwr_offset_qdb(target);
+    }
+    const bool is_data = kestrel::frame_is_data(frame, flen);
+    const bool use_data_q = is_data && _tx_data_ok;
+    const bool stf = _device.is_usb();
+    const bool block_ack_request = flen >= 16 && frame[0] == 0x84;
+    const int txcnt = block_ack_request ? 1 : rl + 1;
+    constexpr uint32_t kQosDataHeaderLen = 26;
+    const bool aggregatable =
+        _ampdu_mode.enabled && use_data_q && flen > kQosDataHeaderLen &&
+        frame[0] == 0x88 && !(frame[4] & 0x01) &&
+        (frame[24] & 0x0f) == _ampdu_mode.tid;
+    const uint8_t ep = use_data_q ? _tx_data_q : _tx_mgmt_q;
+    if (!aggregatable) {
+      flush_urb();
+      urb.clear();
+      if (use_data_q)
+        append_data_txdesc(urb, frame, flen, tr, 0, _tx_seq++ & 0xfff,
+                           wd_len, txcnt, stf);
+      else
+        append_mgnt_txdesc(urb, frame, flen, tr, 0, _tx_seq++ & 0xfff,
+                           wd_len, txcnt, stf);
+      g_kestrel_tx_single++;
+      if (_device.bulk_send_data_async_ep(ep, urb.data(), urb.size(), 1000)) {
+        ++ok;
+      } else {
+        _logger->error("Kestrel: send_raw_frames bulk-OUT ep 0x{:02x} "
+                       "single/{} bytes failed", ep, urb.size());
+      }
+      urb.clear();
+      continue;
+    }
+    kestrel::TxAggregate aggregate;
+    aggregate.max_mpdus = _ampdu_mode.max_num;
+    aggregate.density = _ampdu_mode.density;
+    aggregate.header_len = static_cast<uint8_t>(kQosDataHeaderLen);
+    const uint16_t own_seq =
+        static_cast<uint16_t>((frame[22] | frame[23] << 8) >> 4);
+    const size_t blen = static_cast<size_t>(txd_len) + flen;
+    bool appended = false;
+    if (have_urb && ep == burst_ep && blocks < kMaxBlocks) {
+      const size_t off = (urb.size() + 7u) & ~static_cast<size_t>(7u);
+      if (off + blen <= kUrbMax && ((off + txd_len) % 512u) != 0u &&
+          ((off + blen) % 512u) != 0u) {
+        if (off > urb.size())
+          urb.resize(off, 0);
+        append_data_txdesc(urb, frame, flen, tr, 0, own_seq, wd_len, txcnt,
+                           stf, &aggregate);
+        blocks++;
+        appended = true;
+      }
+    }
+    if (!appended) {
+      flush_urb();
+      burst_ep = ep;
+      have_urb = true;
+      blocks = 0;
+      append_data_txdesc(urb, frame, flen, tr, 0, own_seq, wd_len, txcnt,
+                         stf, &aggregate);
+      blocks = 1;
+    }
+  }
+  flush_urb();
+  return ok;
+}
+
 size_t RtlKestrelDevice::send_packets(const TxPacketView *pkts, size_t count) {
   if (!_device.is_usb() || !pkts || count == 0)
     return IRadio::send_packets(pkts, count);
@@ -1489,8 +1640,8 @@ size_t RtlKestrelDevice::send_packets(const TxPacketView *pkts, size_t count) {
    * bulk-OUT URB. The first WD's body dword1[14:8] carries the block count
    * (AX_TXD_DMA_TXAGG_NUM_V1). The MAC then sees back-to-back MPDUs in one
    * transfer and forms real multi-MPDU A-MPDUs with its hardware BA engine. */
-  constexpr size_t kMaxBlocks = 9;
-  constexpr size_t kUrbMax = 16000; /* < WIFI_TX_SLOT_BYTES (16384) */
+  constexpr size_t kMaxBlocks = 20;
+  constexpr size_t kUrbMax = 32000; /* < WIFI_TX_SLOT_BYTES (32768) */
   const size_t txd_len = ((_variant == kestrel::ChipVariant::C8852C)
                               ? kestrel::WD_BODY_LEN_V1
                               : kestrel::WD_BODY_LEN) +
