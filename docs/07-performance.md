@@ -577,3 +577,24 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - 说明：本轮链路槽位由 iPhone 决定，exp302 为全程 15 槽；9 槽场景下 4 MiB 窗口的收益仍需后续复测。存储 `wait_ms=0` 后剩余主瓶颈为单核 CPU（高样本 busy 84–100%，server GHASH 约 2.0 s + CE 约 1.2 s）以及偶发低样本（CPU 空闲、iPhone 供数间隙）。`-O2` 对 TX 热路径也有覆盖，但未改 TX 逻辑，后续需做一次 TX 回归确认。
 
 **下一步**：9 槽场景复测 4 MiB 窗口；继续降低单核 CPU（RX ring 拷贝/锁、TCP join→pbuf 拷贝、CE finish 回拷/驱动开销）并观察 TX 回归。
+
+## 17. RX 方向继续优化：无锁 RX 环与 TCP join 直写 pbuf（实验 303–304，2026-12-25）
+
+> 口径同 §16：80 MB `IMG_4274.MOV`，`/Upload -> ... elapsed_ms` 为主文件耗时；`total_MBps/open_MBps` 为 perf 802.11 数据口径。
+
+| 实验 | 变更 | 结果（主文件） | 关键证据 |
+|---|---|---:|---|
+| 303 | **RX 驱动环改无锁 SPSC**（`melis_rx_ring.h` 原子 head/tail，`rtl8852cu_dev_poll` 去掉每帧两次 `rx_mu` 锁）；**`raw_get_tsf()` 改 seqlock 无锁读**；新增主循环子项 profiling（`[perf] main ...`） | 17.580 s / 5.00 MB/s（本轮 iPhone 16 s 处于 9 槽，`open_pct=59%`、`slots_avg=9.34`、重传 3.9%，总耗时不可直接比 15 槽） | `open_MBps=9.37`；`[perf] main tsf_ms=10 sched_ms=12 flush_ms=628 reorder_ms=38 mdns_ms=157 airdrop_ms=42 webui_ms=57`：发现 **flush_ms=628 ms**（TCP join 收尾的校验和重算 + 90 MB join 缓冲→pbuf 拷贝）成为主线程最大单项；无锁环/TSF 效果被链路槽位/重传掩盖，保留 |
+| **304** | **TCP join 直接写入 lwIP PBUF_POOL 链**：首段分配 32 KiB pbuf 链，后续段按偏移写入，收尾只更新 IPv6 长度并 `pbuf_realloc` 收缩，pbuf 直接交 `netif.input`；`CHECKSUM_CHECK_TCP=0` 下不再重算合并后 90 MB TCP 校验和（仅清该字段） | **9.670 s / 9.080 MB/s** | `200 OK`、`commit=1 rc=0`；`open_pct=93%`（全程 15 槽）、`total_MBps=10.01`、`open_MBps=10.71`；`tcpwnd avg=3.815 MB / min=2.879 MB`；`wait_ms=0`、`feed_ms=720`、`copy_ms=419`、`fwrite_us=6.18 s`、`drain_us=22 ms`；**`flush_ms` 628→271 ms**；任务 CPU：server 3.82 s、main 1.96 s（exp302 2.30）、RX 1.75 s（exp302 2.24）、SD 1.38 s、tcpip 0.26 s、idle 8%；`ghash_ms=2072、ce_ms=1263`；`rx_retry=1337`（4.3%）、`rxreorder missing=151` |
+
+**保留改动（exp303–304，RX 路径）**：
+- `drivers/rtl8852cu/port/melis_rx_ring.h`：128×16 KiB 固定槽环改为单生产者/单消费者无锁实现（`std::atomic` head/tail，release/acquire；满时丢最新帧而非移动 head，避免与并发 peek 冲突）。
+- `drivers/rtl8852cu/rtl8852cu_devourer.cpp`：`rtl8852cu_dev_poll` 去掉 `rx_mu` 锁；RX TSF 用 seqlock 发布/读取，`raw_get_tsf` 不再与 RX 线程争锁；poll 统计改原子更新。
+- `apps/airdropd/src/awdl_tcp_join.[ch]`：`awdl_tcp_join` 不再持有 32 KiB `buf`，改为持有 lwIP `PBUF_POOL` 链并原地填写；`awdl_tcp_join_finish()` 返回 pbuf 链并 `pbuf_realloc` 到实际长度；因 lwIP 入站 `CHECKSUM_CHECK_TCP=0`，不再重算合并 TCP 校验和。
+- `apps/airdropd/src/awdl_bridge.c`：新增 `bridge_deliver_pbuf()` / `bridge_emit_pbuf()`，join 完成后 pbuf 直接交 `netif.input`；仅非合并的少量直通帧仍走 `bridge_emit_eth()` 拷贝。
+- `apps/airdropd/src/main.c`：保留主循环子项 profiling（`tsf/sched/flush/reorder/mdns/airdrop/webui`，仅 upload 结束时打印一次）。
+- 未改 TX 逻辑、`awdl_sched.c` MIF/相位、TX A-MPDU/BA/BAR、RX 聚合/重排策略、`g_rx_ba_enable`；`CHECKSUM_CHECK_TCP=0` 原已存在于 lwIP 配置。
+- 相对 exp302（11.260 s / 7.800 MB/s）：耗时 **-14.1%**、吞吐 **+16.4%**；相对 exp297 RX 基线（18.100 s / 4.852 MB/s）：**-46.6% / +87.2%**；相对 exp206 历史最佳（17.020 s / 5.16 MB/s）：**+75.9%**；RX 9.08 MB/s 已高于 TX 最佳 exp297 的 6.93 MB/s（约 +31%）。
+- 说明：exp304 本轮链路全程 15 槽且重传 4.3%，仍达到 9.67 s；剩余 CPU 几乎饱和（idle 8%），最大单线程为 server GHASH（2.07 s）+ CE（1.26 s），其次 main（1.96 s，其中 bridge_us=719 ms、flush_ms=271 ms、tap_us=236 ms、mdns/airdrop/webui≈200 ms）与 RX 线程（1.75 s）。
+
+**下一步**：9 槽场景复测；继续降低 server GHASH/CE 与 main/RX 剩余 CPU（ACK 批量 60 KiB vector 预留、上传期 mDNS/WebUI/legacy poll 降频、join 头缓存/顺序写 pbuf、CE 任务复用/缓存操作）；并做 TX 回归确认。

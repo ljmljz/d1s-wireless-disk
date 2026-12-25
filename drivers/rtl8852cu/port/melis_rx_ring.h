@@ -1,21 +1,33 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
-/* Fixed-slot RX ring between the USB bulk-IN parser thread and the main AWDL
- * loop.  A slot is handed to the consumer by pointer and stays reserved until
- * consume() is called, avoiding a second full-frame copy on every frame. */
+/* Fixed-slot single-producer/single-consumer RX ring between the USB bulk-IN
+ * parser thread and the main AWDL loop.  A slot is handed to the consumer by
+ * pointer and stays reserved until consume() is called, avoiding a second
+ * full-frame copy on every frame.  head_/tail_ are monotonic counters: the
+ * producer publishes with release, the consumer observes with acquire; no
+ * mutex is needed because there is exactly one producer (RX thread) and one
+ * consumer (main loop).  If the ring is full the newest frame is dropped
+ * (return 1) instead of moving head_ under a concurrent peek(). */
 template<class Meta, size_t Count, size_t SlotBytes>
 class MelisRxRing {
     Meta slots_[Count];
     uint8_t bytes_[Count][SlotBytes];
-    size_t head_ = 0, count_ = 0;
+    std::atomic<size_t> head_{0};
+    std::atomic<size_t> tail_{0};
     bool reserved_ = false;
+    size_t reserved_head_ = 0;
 
 public:
-    size_t size() const { return count_; }
+    size_t size() const {
+        size_t t = tail_.load(std::memory_order_acquire);
+        size_t h = head_.load(std::memory_order_relaxed);
+        return t >= h ? t - h : 0;
+    }
     size_t capacity() const { return Count; }
     size_t slot_bytes() const { return SlotBytes; }
 
@@ -23,49 +35,55 @@ public:
         const size_t n = meta.len;
         if (!n || n > SlotBytes)
             return 1;
-        size_t drops = 0;
-        if (count_ == Count) {
-            if (reserved_)
-                return 1;
-            head_ = (head_ + 1) % Count;
-            --count_;
-            ++drops;
-        }
-        const size_t tail = (head_ + count_) % Count;
-        slots_[tail] = meta;
-        std::memcpy(bytes_[tail], data, n);
-        ++count_;
-        return drops;
+        const size_t tail = tail_.load(std::memory_order_relaxed);
+        const size_t head = head_.load(std::memory_order_acquire);
+        if (tail - head >= Count)
+            return 1;
+        const size_t idx = tail % Count;
+        slots_[idx] = meta;
+        std::memcpy(bytes_[idx], data, n);
+        tail_.store(tail + 1, std::memory_order_release);
+        return 0;
     }
 
     /* Consumer-only: reserve the oldest slot without copying its bytes. */
     bool peek(Meta &meta, const uint8_t **data) {
-        if (!count_ || reserved_)
+        if (reserved_)
             return false;
-        meta = slots_[head_];
-        *data = bytes_[head_];
+        const size_t head = head_.load(std::memory_order_relaxed);
+        const size_t tail = tail_.load(std::memory_order_acquire);
+        if (head == tail)
+            return false;
+        const size_t idx = head % Count;
+        meta = slots_[idx];
+        *data = bytes_[idx];
         reserved_ = true;
+        reserved_head_ = head;
         return true;
     }
 
     void consume() {
         if (!reserved_)
             return;
+        head_.store(reserved_head_ + 1, std::memory_order_release);
         reserved_ = false;
-        head_ = (head_ + 1) % Count;
-        --count_;
     }
 
     /* Compatibility copy-pop helper for host tests. */
     template<size_t Capacity>
     bool pop(Meta &meta, uint8_t (&out)[Capacity]) {
-        if (!count_ || slots_[head_].len > Capacity)
+        if (reserved_)
             return false;
-        meta = slots_[head_];
-        std::memcpy(out, bytes_[head_], meta.len);
-        reserved_ = false;
-        head_ = (head_ + 1) % Count;
-        --count_;
+        const size_t head = head_.load(std::memory_order_relaxed);
+        const size_t tail = tail_.load(std::memory_order_acquire);
+        if (head == tail)
+            return false;
+        const size_t idx = head % Count;
+        if (slots_[idx].len > Capacity)
+            return false;
+        meta = slots_[idx];
+        std::memcpy(out, bytes_[idx], meta.len);
+        head_.store(head + 1, std::memory_order_release);
         return true;
     }
 };

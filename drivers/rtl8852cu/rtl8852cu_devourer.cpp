@@ -328,6 +328,7 @@ struct rtl8852cu_dev {
     bool have_rx_tsf = false;
     uint32_t last_rx_tsfl = 0;
     uint64_t last_rx_host_us = 0;
+    uint32_t rx_tsf_seq = 0; /* seqlock: odd while updating RX TSF */
     /* Kestrel combo Wi-Fi/BT antenna grant: 0=untouched, 1=always shared,
      * 2=auto (shared while idle, Wi-Fi-only during RX bursts), 3=Wi-Fi only. */
     int bt_coex_mode = 2;
@@ -556,9 +557,12 @@ void enqueue_rx(rtl8852cu_dev *dev, const Packet &packet) {
         const uint64_t slot_enq = slot.enq_us;
         dev->rx_dropped += dev->rxq->push(slot, data);
         if (slot_tsfl) {
-            dev->last_rx_tsfl = slot_tsfl;
-            dev->last_rx_host_us = slot_enq;
-            dev->have_rx_tsf = true;
+            uint32_t seq = __atomic_load_n(&dev->rx_tsf_seq, __ATOMIC_RELAXED);
+            __atomic_store_n(&dev->rx_tsf_seq, seq + 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&dev->last_rx_tsfl, slot_tsfl, __ATOMIC_RELAXED);
+            __atomic_store_n(&dev->last_rx_host_us, slot_enq, __ATOMIC_RELAXED);
+            __atomic_store_n(&dev->have_rx_tsf, true, __ATOMIC_RELAXED);
+            __atomic_store_n(&dev->rx_tsf_seq, seq + 2u, __ATOMIC_RELEASE);
         }
     }
     if (dev->rxq->size() > dev->rxq_max_depth)
@@ -610,11 +614,26 @@ rtw_err_t raw_get_tsf(void *priv, uint64_t *tsf_us) {
      * (awdl_sched_learn) is stamped from RxAtrib.tsfl, so get_tsf must be in
      * that same domain. Extrapolate from the last received frame. */
     {
-        std::lock_guard<std::mutex> lk(dev->rx_mu);
-        if (dev->have_rx_tsf) {
-            uint64_t elapsed = now_host >= dev->last_rx_host_us
-                                   ? now_host - dev->last_rx_host_us : 0;
-            *tsf_us = static_cast<uint64_t>(dev->last_rx_tsfl) + elapsed;
+        /* Seqlock read: the RX thread publishes last_rx_tsfl/last_rx_host_us
+         * from enqueue_rx(); avoiding rx_mu here keeps the main loop's
+         * per-iteration get_tsf() lock-free. */
+        for (;;) {
+            uint32_t s1 = __atomic_load_n(&dev->rx_tsf_seq, __ATOMIC_ACQUIRE);
+            if (s1 & 1u)
+                continue;
+            if (!__atomic_load_n(&dev->have_rx_tsf, __ATOMIC_RELAXED))
+                break;
+            uint32_t tsfl = __atomic_load_n(&dev->last_rx_tsfl,
+                                            __ATOMIC_RELAXED);
+            uint64_t host = __atomic_load_n(&dev->last_rx_host_us,
+                                            __ATOMIC_RELAXED);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            uint32_t s2 = __atomic_load_n(&dev->rx_tsf_seq,
+                                          __ATOMIC_RELAXED);
+            if (s1 != s2)
+                continue;
+            uint64_t elapsed = now_host >= host ? now_host - host : 0;
+            *tsf_us = static_cast<uint64_t>(tsfl) + elapsed;
             return RTW_OK;
         }
     }
@@ -1053,30 +1072,27 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
     for (uint32_t i = 0; i < kMaxPollFrames; i++) {
         RxSlot slot;
         const uint8_t *frame = nullptr;
-        rtl8852cu_rx_cb cb = nullptr;
-        void *ctx = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(dev->rx_mu);
-            if (!dev->rxq->peek(slot, &frame))
-                break;
-            uint64_t now = host_monotonic_us();
-            uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
-            dev->poll_frames++;
-            dev->poll_delay_sum_us += delay;
-            if (delay > dev->poll_delay_max_us)
-                dev->poll_delay_max_us = delay;
-            cb = dev->rx_cb;
-            ctx = dev->rx_ctx;
+        if (!dev->rxq->peek(slot, &frame))
+            break;
+        uint64_t now = host_monotonic_us();
+        uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
+        __atomic_add_fetch(&dev->poll_frames, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&dev->poll_delay_sum_us, delay, __ATOMIC_RELAXED);
+        uint64_t prev = __atomic_load_n(&dev->poll_delay_max_us,
+                                        __ATOMIC_RELAXED);
+        while (delay > prev &&
+               !__atomic_compare_exchange_n(&dev->poll_delay_max_us, &prev,
+                                            delay, true, __ATOMIC_RELAXED,
+                                            __ATOMIC_RELAXED)) {
         }
+        rtl8852cu_rx_cb cb = dev->rx_cb;
+        void *ctx = dev->rx_ctx;
         if (cb) {
             cb(frame, slot.len, slot.rssi, slot.tsfl,
                slot.rate, slot.bw, slot.ampdu, ctx);
             delivered++;
         }
-        {
-            std::lock_guard<std::mutex> lk(dev->rx_mu);
-            dev->rxq->consume();
-        }
+        dev->rxq->consume();
     }
     return delivered;
 }
@@ -1280,9 +1296,11 @@ extern "C" int rtl8852cu_dev_rx_timing_stats(
     out->tsf_gap_total_us = dev->rx_tsf_gap_total_us;
     out->tsf_gap_max_us = dev->rx_tsf_gap_max_us;
     out->tsf_gap_count = dev->rx_tsf_gap_count;
-    out->poll_frames = dev->poll_frames;
-    out->poll_delay_sum_us = dev->poll_delay_sum_us;
-    out->poll_delay_max_us = dev->poll_delay_max_us;
+    out->poll_frames = __atomic_load_n(&dev->poll_frames, __ATOMIC_RELAXED);
+    out->poll_delay_sum_us = __atomic_load_n(&dev->poll_delay_sum_us,
+                                             __ATOMIC_RELAXED);
+    out->poll_delay_max_us = __atomic_load_n(&dev->poll_delay_max_us,
+                                             __ATOMIC_RELAXED);
     out->q_drops = dev->rx_dropped;
     out->q_max_depth = dev->rxq_max_depth;
     out->crc_errs = dev->rx_crc_errs;

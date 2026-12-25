@@ -14,6 +14,8 @@
 #define AWDL_TCP_JOIN_MAX_PACKET 32768u
 #define AWDL_TCP_JOIN_MAX_SEGMENTS 16u
 
+struct pbuf;
+
 enum awdl_tcp_join_result {
     AWDL_TCP_JOIN_DIRECT = 0, /* not mergeable: flush pending, emit as-is */
     AWDL_TCP_JOIN_QUEUED = 1, /* accepted into the pending packet */
@@ -32,7 +34,7 @@ struct awdl_tcp_join_stats {
 };
 
 struct awdl_tcp_join {
-    uint8_t buf[AWDL_TCP_JOIN_MAX_PACKET];
+    struct pbuf *pbuf; /* lwIP PBUF_POOL chain filled in place */
     uint16_t len;
     uint8_t segments;
     bool closed;
@@ -63,9 +65,13 @@ enum awdl_tcp_join_result awdl_tcp_join_offer_parts(
 bool awdl_tcp_join_ready(const struct awdl_tcp_join *j, uint64_t now_us,
                          uint64_t quiet_us, uint64_t max_hold_us);
 
-/* Finalize lengths and TCP checksum in place. Returns the Ethernet frame
- * length, or 0 when there is no pending packet. */
-int awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
-                         uint64_t quiet_us, uint64_t max_hold_us);
+/* Finalize the joined packet in place and hand over the pbuf chain to the
+ * caller (which must pass it to netif.input or pbuf_free it).  *len_out gets
+ * the Ethernet frame length; returns NULL when nothing is pending.  The TCP
+ * checksum is not rescanned: lwIP runs with CHECKSUM_CHECK_TCP=0 on this
+ * receive path (Wi-Fi FCS/BA + TLS GCM authenticate the payload). */
+struct pbuf *awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
+                                  uint64_t quiet_us, uint64_t max_hold_us,
+                                  int *len_out);
 
 #endif /* AWDL_TCP_JOIN_H */

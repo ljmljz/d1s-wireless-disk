@@ -1,5 +1,7 @@
 #include "awdl_tcp_join.h"
 
+#include "lwip/pbuf.h"
+
 #include <string.h>
 
 #define ETH_HLEN 14u
@@ -23,44 +25,50 @@ static void wr16be(uint8_t *p, uint16_t v)
     p[1] = (uint8_t)v;
 }
 
-static uint32_t checksum_add16(const uint8_t *p, size_t len, uint32_t sum)
+static void pbuf_write_at(struct pbuf *p, size_t off, const void *src, size_t len)
 {
-    while (len >= 8) {
-        sum += (((uint32_t)p[0] << 8) | p[1]) +
-               (((uint32_t)p[2] << 8) | p[3]) +
-               (((uint32_t)p[4] << 8) | p[5]) +
-               (((uint32_t)p[6] << 8) | p[7]);
-        p += 8;
-        len -= 8;
+    const uint8_t *s = (const uint8_t *)src;
+    struct pbuf *q = p;
+    while (q && len) {
+        if (off < q->len) {
+            size_t take = q->len - off;
+            if (take > len)
+                take = len;
+            memcpy((uint8_t *)q->payload + off, s, take);
+            s += take;
+            len -= take;
+            off = 0;
+        } else {
+            off -= q->len;
+        }
+        q = q->next;
     }
-    while (len >= 2) {
-        sum += ((uint32_t)p[0] << 8) | p[1];
-        p += 2;
-        len -= 2;
-    }
-    if (len)
-        sum += (uint32_t)p[0] << 8;
-    return sum;
 }
 
-/* Checksum of the TCP segment in an Ethernet-framed IPv6 packet. */
-static uint16_t tcp_checksum(const uint8_t *eth, size_t len)
+static void pbuf_read_at(const struct pbuf *p, size_t off, void *dst, size_t len)
 {
-    const uint8_t *ip6 = eth + ETH_HLEN;
-    const uint8_t *tcp = ip6 + IP6_HLEN;
-    size_t tcp_len = len - ETH_HLEN - IP6_HLEN;
-    uint32_t sum = checksum_add16(ip6 + 8, 32, 0);
-    sum += (uint32_t)tcp_len + 6u;
-    sum = checksum_add16(tcp, tcp_len, sum);
-    while (sum >> 16)
-        sum = (sum & 0xffffu) + (sum >> 16);
-    return (uint16_t)~sum;
+    uint8_t *d = (uint8_t *)dst;
+    const struct pbuf *q = p;
+    while (q && len) {
+        if (off < q->len) {
+            size_t take = q->len - off;
+            if (take > len)
+                take = len;
+            memcpy(d, (const uint8_t *)q->payload + off, take);
+            d += take;
+            len -= take;
+            off = 0;
+        } else {
+            off -= q->len;
+        }
+        q = q->next;
+    }
 }
 
 /* Parse a candidate segment header without requiring a contiguous Ethernet
  * frame prefix.  The body starts at the IPv6 header.  TCP checksum validation
- * is intentionally left to the link/TLS layers; the joined packet's checksum
- * is recomputed in awdl_tcp_join_finish(). */
+ * is intentionally left to the link/TLS layers; lwIP runs with
+ * CHECKSUM_CHECK_TCP=0 on this receive path. */
 static size_t mergeable_tcp_header(const uint8_t eth14[14],
                                    const uint8_t *body, size_t body_len)
 {
@@ -111,6 +119,10 @@ void awdl_tcp_join_reset(struct awdl_tcp_join *j)
 {
     if (!j)
         return;
+    if (j->pbuf) {
+        pbuf_free(j->pbuf);
+        j->pbuf = NULL;
+    }
     j->len = 0;
     j->segments = 0;
     j->closed = false;
@@ -133,8 +145,15 @@ static enum awdl_tcp_join_result join_offer_parts_impl(
     size_t len = ETH_HLEN + body_len;
     size_t data_len = (size_t)rd16be(ip6 + 4) - hlen;
     if (!j->len) {
-        memcpy(j->buf, eth14, ETH_HLEN);
-        memcpy(j->buf + ETH_HLEN, body, body_len);
+        struct pbuf *p = pbuf_alloc(PBUF_RAW, AWDL_TCP_JOIN_MAX_PACKET,
+                                    PBUF_POOL);
+        if (!p) {
+            j->stats.direct++;
+            return AWDL_TCP_JOIN_DIRECT;
+        }
+        pbuf_write_at(p, 0, eth14, ETH_HLEN);
+        pbuf_write_at(p, ETH_HLEN, body, body_len);
+        j->pbuf = p;
         j->len = (uint16_t)len;
         j->segments = 1;
         j->closed = (tcp[13] & 0x08u) != 0;
@@ -143,14 +162,24 @@ static enum awdl_tcp_join_result join_offer_parts_impl(
         j->stats.segments++;
         return AWDL_TCP_JOIN_QUEUED;
     }
-    const uint8_t *held = j->buf;
-    const uint8_t *held_ip6 = held + ETH_HLEN;
-    const uint8_t *held_tcp = held_ip6 + IP6_HLEN;
+    if (!j->pbuf)
+        return AWDL_TCP_JOIN_RETRY;
+    uint8_t held_eth[12];
+    uint8_t held_ip6[IP6_HLEN];
+    uint8_t held_tcp[60];
+    pbuf_read_at(j->pbuf, 0, held_eth, sizeof(held_eth));
+    pbuf_read_at(j->pbuf, ETH_HLEN, held_ip6, sizeof(held_ip6));
+    pbuf_read_at(j->pbuf, ETH_HLEN + IP6_HLEN, held_tcp, TCP_MIN_HLEN);
     size_t held_hlen = (size_t)(held_tcp[12] >> 4) * 4u;
-    size_t held_data_len = (size_t)rd16be(held_ip6 + 4) - held_hlen;
-    bool can_append = !j->closed && j->segments < AWDL_TCP_JOIN_MAX_SEGMENTS &&
-        held_hlen == hlen && j->len + data_len <= sizeof(j->buf) &&
-        memcmp(held, eth14, 12) == 0 &&
+    if (held_hlen < TCP_MIN_HLEN || held_hlen > sizeof(held_tcp))
+        return AWDL_TCP_JOIN_RETRY;
+    if (held_hlen > TCP_MIN_HLEN)
+        pbuf_read_at(j->pbuf, ETH_HLEN + IP6_HLEN, held_tcp, held_hlen);
+    size_t held_data_len = (size_t)j->len - ETH_HLEN - IP6_HLEN - held_hlen;
+    bool can_append = !j->closed &&
+        j->segments < AWDL_TCP_JOIN_MAX_SEGMENTS &&
+        held_hlen == hlen && j->len + data_len <= AWDL_TCP_JOIN_MAX_PACKET &&
+        memcmp(held_eth, eth14, 12) == 0 &&
         memcmp(held_ip6, ip6, 4) == 0 &&
         memcmp(held_ip6 + 6, ip6 + 6, IP6_HLEN - 6) == 0 &&
         memcmp(held_tcp, tcp, 4) == 0 &&
@@ -160,12 +189,10 @@ static enum awdl_tcp_join_result join_offer_parts_impl(
         return AWDL_TCP_JOIN_RETRY;
     uint8_t seq[4];
     memcpy(seq, held_tcp + 4, sizeof(seq));
-    memcpy(j->buf + ETH_HLEN + IP6_HLEN, tcp, hlen);
-    memcpy(j->buf + ETH_HLEN + IP6_HLEN + 4, seq, sizeof(seq));
-    memcpy(j->buf + j->len, tcp + hlen, data_len);
+    pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN, tcp, hlen);
+    pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN + 4, seq, sizeof(seq));
+    pbuf_write_at(j->pbuf, j->len, tcp + hlen, data_len);
     j->len = (uint16_t)(j->len + data_len);
-    wr16be(j->buf + ETH_HLEN + 4,
-           (uint16_t)(j->len - ETH_HLEN - IP6_HLEN));
     j->segments++;
     j->closed = (tcp[13] & 0x08u) != 0;
     j->last_us = now_us;
@@ -216,18 +243,25 @@ bool awdl_tcp_join_ready(const struct awdl_tcp_join *j, uint64_t now_us,
     return false;
 }
 
-int awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
-                         uint64_t quiet_us, uint64_t max_hold_us)
+struct pbuf *awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
+                                  uint64_t quiet_us, uint64_t max_hold_us,
+                                  int *len_out)
 {
+    if (len_out)
+        *len_out = 0;
+    if (!j || !j->len || !j->pbuf)
+        return NULL;
     if (!awdl_tcp_join_ready(j, now_us, quiet_us, max_hold_us))
-        return 0;
-    uint8_t *ip6 = j->buf + ETH_HLEN;
-    uint8_t *tcp = ip6 + IP6_HLEN;
-    size_t tcp_len = (size_t)j->len - ETH_HLEN - IP6_HLEN;
-    wr16be(ip6 + 4, (uint16_t)tcp_len);
-    tcp[16] = 0;
-    tcp[17] = 0;
-    wr16be(tcp + 16, tcp_checksum(j->buf, j->len));
+        return NULL;
+    uint8_t ip6len[2];
+    uint16_t tcp_len = (uint16_t)(j->len - ETH_HLEN - IP6_HLEN);
+    wr16be(ip6len, tcp_len);
+    pbuf_write_at(j->pbuf, ETH_HLEN + 4, ip6len, sizeof(ip6len));
+    /* lwIP receives with CHECKSUM_CHECK_TCP=0; clear the stale first-segment
+     * checksum field instead of rescanning 90 MB per upload. */
+    static const uint8_t zero_csum[2] = {0, 0};
+    pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN + 16, zero_csum,
+                  sizeof(zero_csum));
     if (j->closed)
         j->stats.flush_closed++;
     else if (j->segments >= AWDL_TCP_JOIN_MAX_SEGMENTS)
@@ -237,6 +271,11 @@ int awdl_tcp_join_finish(struct awdl_tcp_join *j, uint64_t now_us,
     j->stats.packets++;
     j->stats.joined_segments += j->segments > 0 ? j->segments - 1 : 0;
     int out = j->len;
+    struct pbuf *p = j->pbuf;
+    j->pbuf = NULL;
+    pbuf_realloc(p, (u16_t)out);
     awdl_tcp_join_reset(j);
-    return out;
+    if (len_out)
+        *len_out = out;
+    return p;
 }

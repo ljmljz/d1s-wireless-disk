@@ -219,6 +219,10 @@ static uint64_t g_busy_until_us;
 static uint64_t g_tx_us, g_tx_batches, g_txq_wait_max_us;
 static uint64_t g_bridge_calls, g_bridge_ok, g_bridge_fail, g_bridge_us;
 static uint64_t g_tap_poll_us, g_tap_tx_frames;
+/* Per-loop main-thread profiling accumulators (printed once at upload end). */
+static uint64_t g_prof_tsf_us, g_prof_sched_us, g_prof_flush_us;
+static uint64_t g_prof_reorder_us, g_prof_mdns_us, g_prof_airdrop_us;
+static uint64_t g_prof_webui_us;
 static uint64_t g_rx_foreign;
 static uint64_t host_mono_us(void);
 static void tx_ba_ensure_peer(const uint8_t peer[6]);
@@ -335,6 +339,7 @@ static struct {
     bool idle_tick_ok;
     struct perf_task tasks[PERF_TASKS];
     int task_n;
+    uint64_t prof_start[7];
 } g_perf;
 
 static void perf_snapshot_tasks(void)
@@ -499,6 +504,13 @@ static void perf_begin(unsigned long long now_ms, unsigned wakes)
     g_perf.next_sample_ms = now_ms + 500;
     perf_take(&g_perf.start, now_ms, wakes);
     g_perf.prev = g_perf.start;
+    g_perf.prof_start[0] = g_prof_tsf_us;
+    g_perf.prof_start[1] = g_prof_sched_us;
+    g_perf.prof_start[2] = g_prof_flush_us;
+    g_perf.prof_start[3] = g_prof_reorder_us;
+    g_perf.prof_start[4] = g_prof_mdns_us;
+    g_perf.prof_start[5] = g_prof_airdrop_us;
+    g_perf.prof_start[6] = g_prof_webui_us;
     g_rxdma0_ok = 0;
     if (g_radio) {
         uint32_t st = 0, pk = 0;
@@ -694,6 +706,16 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             (unsigned)lwip_tcp_rx_drop,
             (unsigned)lwip_tcp_ack_delay_set,
             (unsigned)lwip_tcp_ack_delay_flush);
+    fprintf(stderr,
+            "[perf] main tsf_ms=%llu sched_ms=%llu flush_ms=%llu "
+            "reorder_ms=%llu mdns_ms=%llu airdrop_ms=%llu webui_ms=%llu\n",
+            (unsigned long long)((g_prof_tsf_us - g_perf.prof_start[0]) / 1000),
+            (unsigned long long)((g_prof_sched_us - g_perf.prof_start[1]) / 1000),
+            (unsigned long long)((g_prof_flush_us - g_perf.prof_start[2]) / 1000),
+            (unsigned long long)((g_prof_reorder_us - g_perf.prof_start[3]) / 1000),
+            (unsigned long long)((g_prof_mdns_us - g_perf.prof_start[4]) / 1000),
+            (unsigned long long)((g_prof_airdrop_us - g_perf.prof_start[5]) / 1000),
+            (unsigned long long)((g_prof_webui_us - g_perf.prof_start[6]) / 1000));
     uint32_t rxdma_st1 = 0, rxpkt1 = 0;
     int rxdma1_ok = g_radio &&
         rtl8822cu_dev_read_reg32(g_radio, 0x0288, &rxdma_st1) == 0 &&
@@ -2448,8 +2470,11 @@ int main(int argc, char **argv)
                 g_poll_frames += (uint64_t)poll_frames;
             uint64_t poll_end_us = host_mono_us();
             g_poll_us += mono_elapsed_us(poll_t0, poll_end_us);
-            if (g_bridge)
+            if (g_bridge) {
+                uint64_t fl0 = host_mono_us();
                 awdl_bridge_rx_flush(g_bridge, poll_end_us);
+                g_prof_flush_us += mono_elapsed_us(fl0, host_mono_us());
+            }
             uint64_t tsf = 0;
             /* raw_get_tsf caches the hardware TSF read for 50 ms and
              * extrapolates with the host monotonic clock; resync often so the
@@ -2459,6 +2484,7 @@ int main(int argc, char **argv)
                 now_us = (uint32_t)tsf;
             else
                 now_us += (uint32_t)(tsf_poll - last_tsf_poll);
+            g_prof_tsf_us += mono_elapsed_us(tsf_poll, host_mono_us());
             last_tsf_poll = tsf_poll;
             /* NekoDrop channel policy: start on 6, read the peer's channel
              * sequence (TLV18) and follow its 5 GHz AWDL channel 44/149.
@@ -2490,7 +2516,9 @@ int main(int argc, char **argv)
                 }
             }
             uint8_t mif[512];
+            uint64_t sch0 = host_mono_us();
             size_t mlen = awdl_sched_step(now_us, mif, sizeof(mif));
+            g_prof_sched_us += mono_elapsed_us(sch0, host_mono_us());
             if (mlen && rtl8822cu_dev_tx_frame(radio, mif, (uint32_t)mlen) == 0)
                 mif_tx_count++;
             uint64_t mono_now = host_mono_us();
@@ -2588,8 +2616,11 @@ int main(int argc, char **argv)
                             now_us);
                 last_open = open;
             }
-            if (g_mdns && open)
+            if (g_mdns && open) {
+                uint64_t md0 = host_mono_us();
                 (void)mdns_responder_poll(g_mdns);
+                g_prof_mdns_us += mono_elapsed_us(md0, host_mono_us());
+            }
             /* Transmit TCP ACKs only inside the predicted on-channel window.
              * The RX-active extension can outlive the peer's slot; submitting
              * ACKs there exhausts the retry limit and triggers TCP RTOs. */
@@ -2605,12 +2636,25 @@ int main(int argc, char **argv)
             }
             was_tx_open = tx_open;
         } else if (g_mdns) {
+            uint64_t md0 = host_mono_us();
             (void)mdns_responder_poll(g_mdns);
+            g_prof_mdns_us += mono_elapsed_us(md0, host_mono_us());
         }
-        awdl_rx_reorder_flush(host_mono_us(), reorder_emit_cb, NULL);
-        (void)airdrop_poll();
-        if (web.fd >= 0)
+        {
+            uint64_t ro0 = host_mono_us();
+            awdl_rx_reorder_flush(ro0, reorder_emit_cb, NULL);
+            g_prof_reorder_us += mono_elapsed_us(ro0, host_mono_us());
+        }
+        {
+            uint64_t ap0 = host_mono_us();
+            (void)airdrop_poll();
+            g_prof_airdrop_us += mono_elapsed_us(ap0, host_mono_us());
+        }
+        if (web.fd >= 0) {
+            uint64_t wb0 = host_mono_us();
             (void)webui_server_poll(&web);
+            g_prof_webui_us += mono_elapsed_us(wb0, host_mono_us());
+        }
         unsigned long long now = platform_uptime_ms();
         int upload_active = opendrop_server_upload_active();
         static int was_upload_active;

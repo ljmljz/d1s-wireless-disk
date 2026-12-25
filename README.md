@@ -8,6 +8,13 @@
 - 设备反向把文件分享给附近 Apple 设备（可选，视 AWDL 双向能力而定）
 - BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
 
+> **最新状态（2026-12-25）**
+> - **RX（iPhone→D1s）exp304：80 MB `IMG_4274.MOV`（87,820,487 B）完整上传 `HTTP 200`、`commit=1 rc=0`，`/Upload -> elapsed_ms=9670`，主文件净吞吐 9.080 MB/s（perf `total_MBps=10.01`、`open_MBps=10.71`，全程 15 槽）**。
+> - **TX（D1s→iPhone）exp297：header→last progress 12.557 s / 6.931 MB/s，upload end 13.712 s / 6.405 MB/s（全程 15 槽、`ba_holes=0`）**。
+> - 本轮 RX 优化链（exp298→304）：16 MiB 异步 SD 环 + `drop_sd` 优先级 20（`wait_ms 1963→0`、`fwrite_us` 约 6.2 s / 14 MB/s）→ 热路径 `-O2` → TCP 接收窗口 2→4 MiB / `TCP_RCV_SCALE=6`（`tcpwnd avg≈3.8 MB`）→ RX 驱动环无锁 SPSC + TSF seqlock → **TCP join 直接写入 lwIP PBUF_POOL 链**、`CHECKSUM_CHECK_TCP=0` 下跳过合并校验和重算（`flush_ms 628→271 ms`、main 2.30→1.96 s、RX 2.24→1.75 s）。RX 从 exp297 的 18.100 s / 4.852 MB/s 提升到 9.670 s / 9.080 MB/s（**耗时 -46.6%、吞吐 +87.2%**），已高于 TX 最佳约 31%。
+> - 当前剩余瓶颈：单核 CPU 接近饱和（exp304 idle 8%，server GHASH≈2.07 s + CE≈1.26 s、main≈1.96 s、RX≈1.75 s、SD≈1.38 s）；9 槽场景与 TX 回归仍待复测；10 MB/s 总吞吐目标已接近（perf 口径已 10.01 MB/s）。
+> - 详见 [docs/07-performance.md](docs/07-performance.md) §16–§17、[docs/04-airdrop.md](docs/04-airdrop.md)、[TODO.md](TODO.md) 与 [DEBUG.md](DEBUG.md) §5.33。
+
 > 状态（2026-12-21）：RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动已上板。
 > 实验 171（20 ms 延迟 ACK 快定时、收到数据即钉 Wi-Fi-only 共存、BA 安全信道刷新）
 > 修复高重传慢态；实验 173 以 **CE 硬件 AES-128-CTR 卸载** + **异步 bulk-IN URB ring**

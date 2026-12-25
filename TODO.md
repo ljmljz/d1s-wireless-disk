@@ -1,4 +1,13 @@
-> 最后更新：2026-12-24 · 阶段：**D1S→iPhone 发送（80 MB `IMG_4274.MOV`）exp283 实测 header→last progress 23.924 s = 3.638 MB/s，upload end 24.874 s = 3.531 MB/s**（10 MiB 最佳仍为 exp264 2.995 s = 3.50 MB/s）；保留 TX A-MPDU/BA（`TX_AMPDU_MAX=64`）、BAR 100 ms、FCM363 wire-phase、lwIP RTO 500 ms（≤1 s 退避）与路由/源地址回退、预读上下文修复与 boot mbox；仍受 AWDL 时隙占空比与 TCP RTO/丢包限制，RX 回归待复测。见 [DEBUG.md](DEBUG.md) 5.32 与 [07-performance.md](docs/07-performance.md) §9。
+> 最后更新：2026-12-25 · 阶段：**RX（iPhone→D1s）exp304 80 MB `IMG_4274.MOV` 9.670 s = 9.080 MB/s（perf `total_MBps=10.01`、`open_MBps=10.71`，全程 15 槽）；TX（D1s→iPhone）exp297 header→last progress 12.557 s = 6.931 MB/s，upload end 13.712 s = 6.405 MB/s**；RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20、热路径 `-O2`、4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6`、无锁 SPSC RX 环 + TSF seqlock、TCP join 直写 lwIP PBUF_POOL 链并跳过合并校验和重算（`CHECKSUM_CHECK_TCP=0`）。剩余瓶颈为单核 CPU（server GHASH/CE、main、RX、SD）；9 槽场景与 TX 回归待复测。见 [DEBUG.md](DEBUG.md) 5.33、[07-performance.md](docs/07-performance.md) §16–§17 与 [04-airdrop.md](docs/04-airdrop.md)。
+
+## 最新进展（2026-12-25）
+- [x] **RX 存储/CPU/窗口优化 exp298–302**：`SD_BLOCKS 12→64`（16 MiB）、`drop_sd` 优先级 23→20（`wait_ms 1963→0`、`fwrite_us` 6.2–6.3 s）、热路径 `-O2`、`TCP_WND 2→4 MiB` + `TCP_RCV_SCALE 5→6`；RX 18.10→11.26 s（7.80 MB/s）。
+- [x] **RX 无锁环/TSF 与 TCP join 直写 pbuf exp303–304**：`MelisRxRing` SPSC 原子 head/tail、`rtl8852cu_dev_poll` 去 `rx_mu` 锁、`raw_get_tsf` seqlock；`awdl_tcp_join` 直接写 PBUF_POOL 链并 `pbuf_realloc` 交 `netif.input`，`CHECKSUM_CHECK_TCP=0` 下跳过合并校验和重算；exp304 **9.670 s / 9.080 MB/s**，`flush_ms 628→271 ms`、main 1.96 s、RX 1.75 s、idle 8%。
+- [x] **TX 优化 exp295–297**：64 KiB/32 块 URB、TCP 软背压 30 帧、pbuf 零拷贝引用队列、`awdl_output_ip6` 去中间 pbuf、mbedTLS `out_msg` 64 B 对齐 + CE 直接写目标缓冲、chunk 16320 B；TX 80 MB **12.557 s / 6.931 MB/s**，`ba_holes=0`。
+- [ ] 9 槽场景复测 4 MiB TCP 窗口与 exp304（上一轮 exp303 9 槽为主时 17.58 s / 5.00 MB/s）。
+- [ ] TX 回归复测（确认 `-O2`/RX 改动后 TX 仍保持 ≥ exp297 的 6.93 MB/s）。
+- [ ] 继续降低单核 CPU：server GHASH（≈2.07 s）/ CE finish 开销（≈1.26 s）、main bridge/flush/tap 与 RX ring/解析；评估 ACK 批量 URB vector 预留、上传期 mDNS/WebUI/legacy poll 降频、CE 任务复用/缓存操作。
+- [ ] 目标 10 MB/s 稳定达成（perf 口径 exp304 已达 10.01 MB/s，主文件 9.08 MB/s）；9/5 槽场景仍需优化。
 
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险

@@ -821,6 +821,7 @@ void awdl_bridge_close(struct awdl_bridge *b)
     (void)netifapi_netif_remove(&b->netif);
     if (b->lock)
         rt_mutex_delete(b->lock);
+    awdl_tcp_join_reset(&b->join);
     free(b);
 }
 
@@ -838,16 +839,9 @@ const uint8_t *awdl_bridge_ipv6(const struct awdl_bridge *b)
     return b ? b->ipv6 : NULL;
 }
 
-static int bridge_emit_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
+static int bridge_deliver_pbuf(struct awdl_bridge *b, struct pbuf *p,
+                               size_t n)
 {
-    if (!b || !eth || n < 14)
-        return 0;
-    if (eth[12] != 0x86 || eth[13] != 0xdd)
-        return 0;
-    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
-    if (!p)
-        return 0;
-    pbuf_take(p, eth, (u16_t)n);
     if (b->netif.input(p, &b->netif) != ERR_OK) {
         pbuf_free(p);
         return 0;
@@ -868,11 +862,42 @@ static int bridge_emit_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
     return 1;
 }
 
+static int bridge_emit_eth(struct awdl_bridge *b, const uint8_t *eth, size_t n)
+{
+    if (!b || !eth || n < 14)
+        return 0;
+    if (eth[12] != 0x86 || eth[13] != 0xdd)
+        return 0;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
+    if (!p)
+        return 0;
+    pbuf_take(p, eth, (u16_t)n);
+    return bridge_deliver_pbuf(b, p, n);
+}
+
+/* Hand over a pbuf chain already filled in place by awdl_tcp_join_finish(). */
+static int bridge_emit_pbuf(struct awdl_bridge *b, struct pbuf *p, size_t n)
+{
+    if (!b || !p || n < 14) {
+        if (p)
+            pbuf_free(p);
+        return 0;
+    }
+    uint8_t eth[14];
+    pbuf_copy_partial(p, eth, sizeof(eth), 0);
+    if (eth[12] != 0x86 || eth[13] != 0xdd) {
+        pbuf_free(p);
+        return 0;
+    }
+    return bridge_deliver_pbuf(b, p, n);
+}
+
 static void bridge_flush_join(struct awdl_bridge *b, uint64_t now_us)
 {
-    int n = awdl_tcp_join_finish(&b->join, now_us, 0, 0);
-    if (n > 0)
-        (void)bridge_emit_eth(b, b->join.buf, (size_t)n);
+    int n = 0;
+    struct pbuf *p = awdl_tcp_join_finish(&b->join, now_us, 0, 0, &n);
+    if (p)
+        (void)bridge_emit_pbuf(b, p, (size_t)n);
 }
 
 static int bridge_feed_parts(struct awdl_bridge *b, const uint8_t hdr[14],
