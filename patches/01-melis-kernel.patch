@@ -481,3 +481,15 @@ index 359735baaec91574092312cad2b968c571539d0a..b39fa1bf84f3d9cb56cbb7a6f8b7831f
  #
  # Enable gcov profiling flags for a file, directory or for all files depending
  # on variables GCOV_PROFILE_obj.o, GCOV_PROFILE and CONFIG_GCOV_PROFILE_ALL
+diff --git a/ekernel/core/rt-thread/include/rtconfig.h b/ekernel/core/rt-thread/include/rtconfig.h
+--- a/ekernel/core/rt-thread/include/rtconfig.h
++++ b/ekernel/core/rt-thread/include/rtconfig.h
+@@ -283,7 +283,7 @@
+ #define RT_LWIP_TCP_SEG_NUM 4096
+ #define RT_MEMP_NUM_NETCONN 32
+ #define RT_LWIP_TCP_SND_BUF (1460*1400)
+-#define RT_LWIP_TCP_WND (1460*1400)
++#define RT_LWIP_TCP_WND (1460*2800)
+ #define SO_REUSE 1
+ 
+ //#define RT_LWIP_DNS   //enable dns server

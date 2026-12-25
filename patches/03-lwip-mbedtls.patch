@@ -1536,3 +1536,15 @@ diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/l
      }
  
      if( ssl->in_buf != NULL )
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
+@@ -373,7 +373,7 @@
+ #define TCP_SLOW_INTERVAL           500
+ #endif
+ #define LWIP_WND_SCALE              1
+-#define TCP_RCV_SCALE               5
++#define TCP_RCV_SCALE               6
+ 
+ /* TCP Maximum segment size. */
+ #define TCP_MSS                     1460

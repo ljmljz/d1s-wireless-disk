@@ -698,3 +698,28 @@ index b666967fd5706208a1899334165b1f982cdcafbc..5eb7493ef52c8425d4cd79e0c7481a6a
 +obj-y += airdrop/zlib/trees.o
 +obj-y += airdrop/zlib/uncompr.o
 +obj-y += airdrop/zlib/zutil.o
+diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-disk/src/Makefile
+--- a/projects/d1s-wireless-disk/src/Makefile
++++ b/projects/d1s-wireless-disk/src/Makefile
+@@ -1,4 +1,21 @@
+ ccflags-y += -D_POSIX_TIMERS=1 -D_POSIX_MONOTONIC_CLOCK=1
++# RX/TX hot paths: compile at -O2 instead of the global -Os.  These files
++# dominate the single-core D1s budget (GHASH/mbedTLS stays -O2 in its own
++# Makefile; here main/RX/bridge/storage/CE/HTTP loops gain from unrolling and
++# better register allocation).  Keep the rest of the image -Os to bound size.
++CFLAGS_main.o += -O2
++CFLAGS_awdl_bridge.o += -O2
++CFLAGS_awdl_tcp_join.o += -O2
++CFLAGS_awdl_rx_reorder.o += -O2
++CFLAGS_awdl_sched.o += -O2
++CFLAGS_storage.o += -O2
++CFLAGS_opendrop_server.o += -O2
++CFLAGS_opendrop.o += -O2
++CFLAGS_opendrop_tls.o += -O2
++CFLAGS_airdrop_crypto_hw.o += -O2
++CFLAGS_rtl8852cu_devourer.o += -O2
++CFLAGS_rtl8852cu_usb_melis.o += -O2
++CFLAGS_RtlKestrelDevice.o += -O2
+ ccflags-y += -I$(srctree)/../../components/storage/include
+ ccflags-y += -DAIRDROP_STORAGE_TIMING -DAIRDROP_ASYNC_SD
+ ccflags-y += -I$(srctree)/ekernel/drivers/include

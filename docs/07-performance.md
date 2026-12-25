@@ -554,3 +554,26 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - 注：`out_msg` 对齐到 64 B 后，直接写路径仅用于加密方向且要求整 cache line；解密输出仍走原 bounce/4 B 对齐路径，保持 RX 方向不变。
 
 **下一步**：继续削减 `frame→g_txb→URB` 的剩余拷贝（让编码/QoS 直接写入批槽或 URB 描述符区）、评估 GHASH CPU 时间（约 1.76 s）与 RX 回归；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）仍待复测。
+
+## 16. RX 方向回归与优化（iPhone → D1s，实验 298–302，2026-12-25）
+
+> 口径：80 MB `/mnt/E/airdrop/IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 ... elapsed_ms` 为主文件耗时（`read=87,829,4xx`）；`total_MBps/open_MBps` 为 `[perf] summary` 的 802.11 数据字节口径。基准 exp297 RX：18.100 s / 4.852 MB/s；exp206 历史最佳：17.020 s / 5.16 MB/s。
+
+| 实验 | 变更 | 结果（主文件） | 关键证据 |
+|---|---|---:|---|
+| 297 RX 基线 | exp297 固件，RX 路径未改 | 18.100 s / 4.852 MB/s | `open_pct=72%`、`open_MBps=7.52`；`feed_ms=2740`、`fwrite_us=9.41 s`（9.3 MB/s）；`ce_ms=1015、ghash_ms=1607`；高/低 500 ms 样本交替，低样本 CPU 空闲 |
+| 298 | **异步 SD 环形缓冲 3→8 MiB**（`SD_BLOCKS 12→32`，`storage.c`，仅 RX 写路径） | **16.550 s / 5.306 MB/s**（+9.4%） | `feed_ms 2740→2160`；`open_pct=64%`（iPhone 9 槽较多）、`open_MBps 7.52→9.16`；`rxq_wait_avg 45→13.7 ms`；`ba/retry` 正常，`commit=1 rc=0` |
+| 299 | **环形缓冲 8→16 MiB**（`SD_BLOCKS 32→64`）+ `wait_ms/copy_ms` 诊断 | **13.370 s / 6.569 MB/s** | 本轮 iPhone 大部分 15 槽（`open_pct=89%`）；`wait_ms=1963`、`copy_ms=315`、`feed_ms=3150`，证明 TLS/HTTP 线程仍卡在等 SD 空块；`fwrite_us=11.94 s`（仅 7.35 MB/s，SD 线程被抢占） |
+| 300 | **`drop_sd` 线程优先级 23→20**（高于 RX/TLS 的 22，低于 main 15/tcpip 12；`storage.c`，仅 RX） | **12.660 s / 6.937 MB/s**（与 TX 最佳持平） | `wait_ms=0`、`feed_ms=660`、`copy_ms=398`、`drain_us=29 ms`；`fwrite_us=6.33 s`（**13.9 MB/s**）；`open_pct=94%`（全程 15 槽）、`open_MBps=8.23`、`total_MBps=7.74`；高样本 `busy=90–100%`，CPU 成为主限 |
+| 301 | **热路径 `-O2`**（`projects/.../src/Makefile` 为 main/awdl_bridge/awdl_tcp_join/awdl_rx_reorder/awdl_sched/storage/opendrop*/airdrop_crypto_hw/rtl8852cu_devourer/rtl8852cu_usb_melis/RtlKestrelDevice 加 `CFLAGS_*.o += -O2`；mbedTLS GCM 原已 `-O2`） | 17.140 s / 5.73 MB/s（本轮 iPhone 16 s 都在 9 槽，`open_pct=59%`，不能直接比总耗时） | `open_MBps=9.67`（exp300 为 8.23）；CPU 每 MB 略降（main 2.93→2.77 s、RX 2.32→2.58 s、server 3.37→3.50 s，均受链路波动影响）；保留，镜像 +16 KiB（1490944 B），刷机正常 |
+| **302** | **TCP 接收窗口 2 MiB→4 MiB**：`RT_LWIP_TCP_WND 1460*1400→1460*2800`（4,088,000 B）、`TCP_RCV_SCALE 5→6`（最大 4,194,240）；`TCP_SND_BUF` 不变 | **11.260 s / 7.800 MB/s** | `200 OK`、`commit=1 rc=0`；`open_pct=94%`（全程 15 槽）、`total_MBps=8.73`、`open_MBps=9.27`；`tcpwnd avg=3.81 MB / min=2.85 MB / max=4.088 MB`；`wait_ms=0`、`feed_ms=680`、`copy_ms=487`、`fwrite_us=6.22 s`、`drain_us=21 ms`；`rx_retry=435`（1.3%）、`rxreorder missing=132`；CPU：server 3.46 s、main 2.30 s、RX 2.24 s、SD 1.50 s、tcpip 0.36 s、idle 15% |
+
+**保留改动（exp298–302，RX 专用/不影响 TX 数据路径）**：
+- `components/storage/src/storage.c`：`SD_BLOCKS=64`（16 MiB，64×256 KiB，数据 64 B 对齐）、`drop_sd` 优先级 20；新增 `wait_ms/copy_ms` 诊断字段（`storage_close` 日志）。仅接收写卡路径使用；TX 读文件路径不经过该环形缓冲。
+- `sdk/.../lwipopts.h`：`TCP_RCV_SCALE 5→6`；`rtconfig.h`：`RT_LWIP_TCP_WND 1460*1400→1460*2800`（4,088,000 B）。只扩大 D1s 接收窗口；`RT_LWIP_TCP_SND_BUF` 保持 `1460*1400`，不改变 TX 发送缓冲。
+- `sdk/projects/d1s-wireless-disk/src/Makefile`：热路径 `-O2` 列表（见上）；全局其余仍 `-Os`，`gcm.c` 原已 `-O2`。
+- 未改 `g_rx_ba_enable`、TX A-MPDU/BA/BAR、RX 聚合/重排策略、`awdl_sched.c` MIF/相位、`TX_AMPDU_MAX`。
+- 相对 exp297 RX 基线：主文件耗时 **-37.8%**、吞吐 **+60.8%**；相对 exp206 历史最佳：**+51.2%**；RX（7.80 MB/s）已高于当前 TX 最佳 exp297（6.93 MB/s）。
+- 说明：本轮链路槽位由 iPhone 决定，exp302 为全程 15 槽；9 槽场景下 4 MiB 窗口的收益仍需后续复测。存储 `wait_ms=0` 后剩余主瓶颈为单核 CPU（高样本 busy 84–100%，server GHASH 约 2.0 s + CE 约 1.2 s）以及偶发低样本（CPU 空闲、iPhone 供数间隙）。`-O2` 对 TX 热路径也有覆盖，但未改 TX 逻辑，后续需做一次 TX 回归确认。
+
+**下一步**：9 槽场景复测 4 MiB 窗口；继续降低单核 CPU（RX ring 拷贝/锁、TCP join→pbuf 拷贝、CE finish 回拷/驱动开销）并观察 TX 回归。

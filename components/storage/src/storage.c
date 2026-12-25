@@ -23,11 +23,15 @@ extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
 #define STORAGE_BUFFER_SIZE (256u * 1024u)
 
 #ifdef AIRDROP_ASYNC_SD
-/* Keep a deeper ring (3 MiB) so AWDL open-window bursts can be handed off
+/* Keep a deeper ring (16 MiB) so AWDL open-window bursts can be handed off
  * without stalling the TLS/HTTP thread while the lower-priority SD worker
- * drains.  The previous 1 MiB pool filled repeatedly (feed_ms ~8 s).
- * 12 x 256 KiB keeps the same 3 MiB footprint with half the SD requests. */
-#define SD_BLOCKS 12
+ * drains.  The previous 3 MiB pool (12 x 256 KiB) still filled during the
+ * 15-slot RX bursts (feed_ms ~2.7 s, alternating high/low 500 ms samples);
+ * 64 x 256 KiB covers an entire ~5 s 15-slot burst (supply ~11.5 MB/s vs SD
+ * ~9.3 MB/s) so the sender is not flow-controlled while SD catches up in the
+ * later 9-slot phase.  wait_ms/copy_ms diagnostics split ring backpressure
+ * from host memcpy time. */
+#define SD_BLOCKS 64
 struct sd_block {
     /* Align payload to cache line so the SD IDMA path can read/write the
      * storage block directly instead of copying through host->align_dma_buf
@@ -57,6 +61,7 @@ struct storage_writer {
 #endif
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t bytes, write_us, max_write_us;
+    uint64_t wait_us, copy_us;
     unsigned calls;
     uint64_t fat_w0, fat_s0;
 #endif
@@ -131,8 +136,14 @@ int storage_init(const struct storage_config *cfg)
                                        ~(uintptr_t)63u);
         completed = rt_sem_create("sddone", 0, RT_IPC_FLAG_FIFO);
         pending = rt_mb_create("sdwrite", SD_BLOCKS, RT_IPC_FLAG_FIFO);
+        /* Priority 20 (above the RX/server pthreads at 22, below main 15 and
+         * tcpip 12): after each SD DMA completion the worker immediately
+         * submits the next 256 KiB block instead of being preempted by RX/TLS
+         * during open-window bursts.  With 24% idle CPU there is headroom, and
+         * exp299's wait_ms=1963/drain_us=680 showed the ring was still
+         * starved by slow block turnover. */
         rt_thread_t task = pool && completed && pending ?
-            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 23, 5) : NULL;
+            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 20, 5) : NULL;
         if (!task || rt_thread_startup(task) != RT_EOK) {
             if (task) rt_thread_delete(task);
             if (completed) rt_sem_delete(completed);
@@ -282,8 +293,15 @@ int storage_write(storage_writer *w, const void *data, size_t len)
     if (w->async) {
         const uint8_t *src = data;
         while (len) {
-            if (w->outstanding == SD_BLOCKS)
+            if (w->outstanding == SD_BLOCKS) {
+#ifdef AIRDROP_STORAGE_TIMING
+                uint64_t wait_t0 = ktime_get_ns();
+#endif
                 wait_block(w);
+#ifdef AIRDROP_STORAGE_TIMING
+                w->wait_us += (ktime_get_ns() - wait_t0) / 1000;
+#endif
+            }
             if (w->failed || __atomic_load_n(&w->io_failed, __ATOMIC_ACQUIRE)) {
                 w->failed = true;
                 return -1;
@@ -297,7 +315,13 @@ int storage_write(storage_writer *w, const void *data, size_t len)
             struct sd_block *block = w->partial;
             size_t n = sizeof(block->data) - block->len;
             if (n > len) n = len;
+#ifdef AIRDROP_STORAGE_TIMING
+            uint64_t copy_t0 = ktime_get_ns();
+#endif
             memcpy(block->data + block->len, src, n);
+#ifdef AIRDROP_STORAGE_TIMING
+            w->copy_us += (ktime_get_ns() - copy_t0) / 1000;
+#endif
             block->len += n;
             src += n;
             len -= n;
@@ -354,13 +378,16 @@ int storage_close(storage_writer *w, bool commit)
     }
 #ifdef AIRDROP_STORAGE_TIMING
     fprintf(stderr, "[storage] bytes=%llu calls=%u fwrite_us=%llu max_us=%llu "
-            "close_rename_us=%llu fat_writes=%llu fat_sectors=%llu commit=%d rc=%d\n",
+            "close_rename_us=%llu fat_writes=%llu fat_sectors=%llu commit=%d rc=%d "
+            "wait_ms=%llu copy_ms=%llu\n",
             (unsigned long long)w->bytes, w->calls, (unsigned long long)w->write_us,
             (unsigned long long)w->max_write_us,
             (unsigned long long)((ktime_get_ns() - start) / 1000),
             (unsigned long long)(fsys_pwrite_calls - w->fat_w0),
             (unsigned long long)(fsys_pwrite_sectors - w->fat_s0),
-            commit, rc);
+            commit, rc,
+            (unsigned long long)(w->wait_us / 1000),
+            (unsigned long long)(w->copy_us / 1000));
 #endif
     free(w);
     return rc;
