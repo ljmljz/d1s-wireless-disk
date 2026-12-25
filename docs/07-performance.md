@@ -439,3 +439,19 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 1. 共享 `awdl_sched.c` phase 与 lwIP RTO/route 改动后**复测 RX 回归**（iPhone→D1s，上一版最佳 exp206 5.16 MB/s / 17.02 s）。
 2. 80 MB 仍 47 次 RTO、109 次 fast retrans；下一步降低边界丢包、评估更大的 USB TX 块/聚合与 500 ms RTO/时隙唤醒协同；10 MB/s 尚未达到，当前 80 MB 为 3.64 MB/s（最后一 progress）/3.53 MB/s（upload end）。
 3. `docs/04-airdrop.md` TX 实现说明与 `DEBUG.md §5.32` 已更新；SDK 补丁 `patches/01-melis-kernel.patch`、`patches/03-lwip-mbedtls.patch` 和 `SHA256SUMS` 已更新至 exp283（`apply-sdk-patch.sh` 标记 `rtl8852cu-sdk-exp283.applied`）。
+
+## 10. D1S → iPhone 发送方向续：实验 284（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV`（87,820,487 B）的 `/Upload header` → 最后一条 `send progress`（87,031,808 B）；另列 upload end（含尾部与 200 响应）。同一 D1s 固件、同一 iPhone `46:3a:ce:aa:9e:70` 现场 A/B。
+> 测试注记：iPhone 的 AirDrop 监听端口由 mDNS SRV 动态给出（本次实例 UUID 变化时端口 53877→53879；实测初始化时串口 `[airdropd] mDNS peer ... port=53879 raw_port=53879`）。`components/airdrop/src/airdrop.c` 的 AWDL service 帧处理会把 peer 端口写回固定 8770，可能覆盖 mDNS 动态端口导致 `apeers`/省略端口的 `asend` 命中 8770 而失败，因此本轮发送显式使用 mDNS 得到的动态端口 53879（未为此改动固件），后续可直接修正该覆盖逻辑。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 283 基线复测 | 同 exp283（`m.density=4`、`TX_BATCH_MAX=16`、feed 9/1.5 ms/16） | 80 MB **22.221 s / 3.917 MB/s**（最后一 progress），upload end 23.516 s / **3.734 MB/s** | 同场基线；`ba_bits_avg_x10=72`、`ba_holes=7`、`flsh=…/16`；比手交接记录的 exp283（23.924 s / 3.638、24.874 s / 3.531）略快，作为更严格的现场对照 |
+| **284 run1** | **`m.density=7` + 加深 TX feed**：`TX_BATCH_MAX 16→32`、`rtl8852cu_dev_tx_frames` clamp 16→32、`awdl_bridge` target 18 / hold 3000 us / drain 32 | **19.335 s / 4.501 MB/s**（最后一 progress），upload end 20.173 s / **4.353 MB/s** | `ba_bits_avg_x10=76`、`ba_holes=0`、`flsh=3404/64919/32`（平均 ~18 帧/flush，基线 ~13）、`qbad=0` |
+| 284 run2 | 同上 | 20.274 s / **4.293 MB/s**，upload end 21.117 s / **4.159 MB/s** | `ba_bits_avg_x10=79`、`ba_holes=0`、`qbad=0` |
+| 284 run3 | 同上 | **18.228 s / 4.775 MB/s**，upload end 19.117 s / **4.594 MB/s** | `ba_bits_avg_x10=77–78`、`ba_holes=0`、`qbad=0` |
+| **284 中位** | 同上 | **19.335 s / 4.501 MB/s**，upload end **20.173 s / 4.353 MB/s** | 相对现场 exp283 基线 +14.9% / +16.6%；相对记录 exp283 +23.7% / +23.3%；3 次全部成功、无回退 |
+
+**保留改动（exp284）**：`drivers/rtl8852cu/rtl8852cu_devourer.cpp`（`m.density=7`、TX frames clamp 32）、`apps/airdropd/src/awdl_bridge.c`（`AWDL_TX_FEED_TARGET=18`、`AWDL_TX_FEED_HOLD_US=3000`、`AWDL_TX_FEED_DRAIN=32`）、`apps/airdropd/src/main.c`（`TX_BATCH_MAX=32`）；未改 BAR/BA/RX 聚合/TX_AMPDU_MAX=64，`g_rx_ba_enable=true` 保持；未引入邻居表/no-mdns/no-server 等 PC 测试位；未触碰未跟踪 `components/airdrop/include/airdrop_icon.h`。
+**下一步**：可继续单变量 A/B（`AMPDU_DENSITY`、feed 深度/URB 块数、`RetryFallback` 位）并复测 RX 回归；当前 80 MB 最佳为 **4.50 MB/s（最后 progress）/4.35 MB/s（upload end）**。

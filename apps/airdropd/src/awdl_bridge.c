@@ -27,6 +27,12 @@
 #define AWDL_BRIDGE_MAX_FRAME 12800
 #define AWDL_TXQ_SIZE 4096
 #define AWDL_TXQ_FRAME 1600
+/* Deep TX feed for Kestrel A-MPDU formation: hold/batch TCP data until
+ * this many frames are queued or the oldest frame ages out, then drain a
+ * whole batch into bridge_tx/send_packets. */
+#define AWDL_TX_FEED_TARGET 18
+#define AWDL_TX_FEED_HOLD_US 3000
+#define AWDL_TX_FEED_DRAIN 32
 
 struct tx_slot {
     uint64_t queued_us;
@@ -603,7 +609,7 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     /* Batch TCP data: hold the wakeup until ~9 MPDUs are queued so the main
      * loop feeds one 9-MPDU USB burst instead of waking after 1-2 frames.
      * Pure ACKs and non-TCP traffic (mDNS/ND) still wake immediately. */
-    if (b->tx_notify && (!tcp_data || b->tx_count >= 9))
+    if (b->tx_notify && (!tcp_data || b->tx_count >= AWDL_TX_FEED_TARGET))
         b->tx_notify();
     return ERR_OK;
 }
@@ -983,12 +989,12 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
      * of the current TLS record; avoids flushing 1-2 frame USB URBs. */
     if (b->lock)
         rt_mutex_take(b->lock, RT_WAITING_FOREVER);
-    if (b->tx_count > 0 && b->tx_count < 9 &&
+    if (b->tx_count > 0 && b->tx_count < AWDL_TX_FEED_TARGET &&
         b->txq[b->tx_head].tcp_data) {
         uint64_t tnow = (uint64_t)ktime_get() / 1000;
         uint64_t qu = b->txq[b->tx_head].queued_us;
         uint64_t age = tnow >= qu ? tnow - qu : 0;
-        if (age < 1500) {
+        if (age < AWDL_TX_FEED_HOLD_US) {
             if (b->lock)
                 rt_mutex_release(b->lock);
             return 0;
@@ -996,10 +1002,10 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
     }
     if (b->lock)
         rt_mutex_release(b->lock);
-    /* Feed up to one full TX batch (16 frames) so the async bulk-OUT ring
+    /* Feed up to one full TX batch (32 frames) so the async bulk-OUT ring
      * and Kestrel MAC receive enough back-to-back MPDUs to form A-MPDUs
      * instead of 1-MPDU aggregates. */
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < AWDL_TX_FEED_DRAIN; i++) {
         uint16_t len = 0;
         if (b->lock)
             rt_mutex_take(b->lock, RT_WAITING_FOREVER);
@@ -1081,7 +1087,7 @@ int awdl_bridge_poll_tap(struct awdl_bridge *b, awdl_bridge_tx_cb tx,
         b->tx_sent_cum++;
         sent++;
     }
-    if (sent == 16 && b->tx_notify) {
+    if (sent == AWDL_TX_FEED_DRAIN && b->tx_notify) {
         rt_mutex_take(b->lock, RT_WAITING_FOREVER);
         bool pending = b->tx_count != 0;
         rt_mutex_release(b->lock);

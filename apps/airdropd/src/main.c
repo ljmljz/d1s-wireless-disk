@@ -1240,7 +1240,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
 }
 
 #define TXQ_FRAME_MAX 1600
-#define TX_BATCH_MAX 16
+#define TX_BATCH_MAX 32
 struct txb_item {
     uint16_t len;
     uint8_t data[TXQ_FRAME_MAX];

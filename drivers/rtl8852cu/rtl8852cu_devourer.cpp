@@ -1149,8 +1149,8 @@ extern "C" int rtl8852cu_dev_tx_frames(struct rtl8852cu_dev *dev,
                                          const uint32_t *lens, int count) {
     if (!dev || !dev->radio || !frames || !lens || count <= 0)
         return -1;
-    if (count > 16)
-        count = 16;
+    if (count > 32)
+        count = 32;
     try {
         std::vector<std::vector<uint8_t>> packets;
         std::vector<TxPacketView> views;
@@ -1521,7 +1521,7 @@ extern "C" int rtl8852cu_dev_set_ampdu_mode(struct rtl8852cu_dev *dev,
     if (max_num == 0 || max_num > 64)
         max_num = 16;
     m.max_num = max_num;
-    m.density = 4;
+    m.density = 7;
     m.no_ack = no_ack;
     m.max_time = 0x20;
     m.clear_burst_mode = true;
