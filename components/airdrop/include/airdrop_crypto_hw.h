@@ -17,9 +17,17 @@ int airdrop_ce_aes_ctr128(const uint8_t key[16], const uint8_t ctr[16],
 
 /* Split start/finish variant: begin() starts CE AES-CTR and returns while the
  * engine runs; finish() waits for completion and copies the plaintext to the
- * original out buffer.  Must be paired, not nested, single flight only. */
+ * original out buffer.  Must be paired, not nested, single flight only.
+ * begin_direct() is the encrypt-path variant that lets CE DMA write straight
+ * into an aligned caller output buffer (64-byte aligned, length multiple of
+ * 64, in-place or disjoint) when the direct-out selftest passed; otherwise it
+ * transparently falls back to the bounce copy. */
 int airdrop_ce_aes_ctr128_begin(const uint8_t key[16], const uint8_t ctr[16],
                                 const uint8_t *in, uint8_t *out, size_t len);
+int airdrop_ce_aes_ctr128_begin_direct(const uint8_t key[16],
+                                       const uint8_t ctr[16],
+                                       const uint8_t *in, uint8_t *out,
+                                       size_t len);
 int airdrop_ce_aes_ctr128_finish(void);
 
 /* One-time availability probe (runs a fixed AES-CTR known-answer test). */

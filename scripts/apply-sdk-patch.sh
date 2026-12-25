@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the RTL8852CU AirDrop SDK changes (through experiment 295) to a clean
+# Apply the RTL8852CU AirDrop SDK changes (through experiment 297) to a clean
 # D1s Melis SDK fetched by scripts/fetch-sdk.sh.
 #
 # Kernel/lwIP changes are split by type under patches/:
@@ -25,7 +25,7 @@ PATCHES=(
 )
 PROJECT_PATCH="${PATCH_DIR}/04-board-project.patch"
 EXPECTED_BASE="b289fdae3e6245c3f185259903c91e7db204cfb5"
-MARKER_NAME="rtl8852cu-sdk-exp295.applied"
+MARKER_NAME="rtl8852cu-sdk-exp297.applied"
 PROJECT_DIR="projects/d1s-wireless-disk"
 BASE_PROJECT="projects/d1s-nezha"
 

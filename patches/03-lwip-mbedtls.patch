@@ -1458,3 +1458,81 @@ index 1c9644dc..bd876388 100644
      }
  
      if( ssl->in_buf != NULL )
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
+@@ -592,8 +592,9 @@
+                 memcpy( ctrblk, ctx->y, 12 );
+                 PUT_UINT32_BE( c0, ctrblk, 12 );
+                 t0 = ktime_get_ns();
+-                if( airdrop_ce_aes_ctr128_begin( ctx->fast_key, ctrblk, p, out_p,
+-                                                 chunk_len ) != 0 )
++                if( airdrop_ce_aes_ctr128_begin_direct( ctx->fast_key, ctrblk,
++                                                        p, out_p,
++                                                        chunk_len ) != 0 )
+                     return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
+                 t1 = ktime_get_ns();
+                 if( t1 >= t0 && t1 - t0 < 1000000000ull )
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
+@@ -5659,20 +5659,34 @@
+     /*
+      * Prepare base structures
+      */
+-    /* Shift both input and output buffers by 3 bytes so ssl->in_msg and
+-     * ssl->out_msg (buf + 13) are 4-byte aligned.  The D1s CE AES-CTR engine
+-     * requires aligned source and destination pointers; without this every TLS
+-     * record is copied into the CE bounce buffer before decryption/encryption. */
+-    if( ( ssl-> in_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL ||
+-        ( ssl->out_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
+-        mbedtls_free( ssl->in_buf );
+-        ssl->in_buf = NULL;
+-        return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
+-    }
+-    ssl->in_buf += 3;
+-    ssl->out_buf += 3;
++    /* Keep the input 4-byte aligned (in_msg = in_buf + 13) for the CE source
++     * pointer.  Align out_msg (out_buf + 13) to a 64-byte cache line so the
++     * CE AES-CTR engine can write GCM ciphertext directly into out_msg when
++     * the chunk length covers whole cache lines.  The original allocation
++     * pointer is stored 24 bytes before out_msg (out_buf - 11, outside the
++     * TLS record header area) and recovered in mbedtls_ssl_free(). */
++    {
++        unsigned char *in_raw = mbedtls_calloc( 1, len + 3 );
++        unsigned char *out_raw = mbedtls_calloc( 1, len + 64 + 24 );
++        if( in_raw == NULL || out_raw == NULL )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
++            if( in_raw != NULL )
++                mbedtls_free( in_raw );
++            if( out_raw != NULL )
++                mbedtls_free( out_raw );
++            ssl->in_buf = NULL;
++            ssl->out_buf = NULL;
++            return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
++        }
++        ssl->in_buf = in_raw + 3;
++        {
++            uintptr_t out_msg_addr =
++                ( (uintptr_t)out_raw + 24u + 63u ) & ~(uintptr_t)63u;
++            *(unsigned char **)(out_msg_addr - 24u) = out_raw;
++            ssl->out_buf = (unsigned char *)(out_msg_addr - 13u);
++        }
++    }
+ 
+ #if defined(MBEDTLS_SSL_PROTO_DTLS)
+     if( conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM )
+@@ -7471,8 +7485,9 @@
+ 
+     if( ssl->out_buf != NULL )
+     {
++        unsigned char *out_raw = *(unsigned char **)(ssl->out_buf - 11);
+         mbedtls_zeroize( ssl->out_buf, MBEDTLS_SSL_BUFFER_LEN );
+-        mbedtls_free( ssl->out_buf - 3 );
++        mbedtls_free( out_raw );
+     }
+ 
+     if( ssl->in_buf != NULL )

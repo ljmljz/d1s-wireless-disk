@@ -533,3 +533,24 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 - 观察：零拷贝引用队列消除了 `linkoutput` 的 87 MB 级 pbuf→txq 拷贝，但 `poll_tap` 编码时仍需从 pbuf 拷入 AWDL 帧，因此 `ce_ms+ghash_ms` 仅小幅下降（3.45→3.34 s）；吞吐提升主要来自 CPU 总负载下降与无丢包。
 
 **下一步**：CE 输出直接写目标缓冲（对齐 `out_msg` 到 64 B cache line + 记录长度取 64 B 倍数，并在初始化自检 in-place DMA 安全性）；继续评估 `frame→g_txb→URB` 的剩余拷贝；RX 回归仍待复测。
+
+## 15. D1S → iPhone CE 输出直接写目标缓冲：实验 297（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV`，`/Upload header` → 最后 progress（87,031,808 B）/ upload end；iPhone 动态端口 `53902`。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 297a（失败） | 初版 CE 直接写 + `out_buf` 64 B 对齐：把原始分配指针存在 `out_buf-3` | `/Discover` 响应后 `mbedtls_ssl_free` 崩溃（`EXC_LOAD_PAGE_FAULT`） | 原因：`out_buf-3` 与 TLS 记录头起始 5 字节重叠，指针被记录计数器/头部覆盖；改为存在 `out_buf-11`（`out_msg-24`，预留 24 B 前缀）后修复 |
+| 297 run1 | **CE 输出直接写目标缓冲**：① `ssl_tls.c` 将 `out_msg`（`out_buf+13`）对齐到 64 B cache line，原始指针存于 `out_msg-24`，`ssl_free` 正确释放；② `airdrop_crypto_hw.c` 仅在输出 64 B 对齐、长度为 64 B 倍数、源 4 B 对齐且 in-place/不重叠时启用 CE 直接写；初始化自检校验 in-place DMA，失败自动回退 bounce；③ `gcm.c` 加密流水改用 `begin_direct`，解密路径保持 `begin` 不变；④ `OPENDROP_UPLOAD_CHUNK=16312`，使 TLS 记录 payload 恰为 16320 B（64 B 倍数，4 个 GCM 分块全部整 cache line），消除末尾 bounce 与软件尾块 | 13.617 s / 6.391 MB/s，upload end 14.690 s / 5.978 MB/s | `200 OK`；上传全程 15 槽；**`ba_holes=0`**；`read_ms=2595、enc_ms=11314、tls_wait_ms=1478`；`ce_ms=1246、ghash_ms=1818、sw_ms=0、ce_kb=85820`（全部字节走 CE） |
+| **297 run2** | 同上 | **12.557 s / 6.931 MB/s**，upload end **13.712 s / 6.405 MB/s** | `200 OK`；上传全程 15 槽；**`ba_holes=0`**；`read_ms=2070、enc_ms=10526、tls_wait_ms=1321`；`ce_ms=1408、ghash_ms=1763、sw_ms=0、ce_kb=85820` |
+
+**保留改动（exp297）**：
+- `sdk/.../mbedtls/library/ssl_tls.c`（已并入 `patches/03-lwip-mbedtls.patch`）：`out_buf` 分配 `len+64+24`，`out_msg` 64 B 对齐，原始指针存于 `out_msg-24`（`out_buf-11`），`ssl_free` 先读出再 zeroize/free；`in_buf` 对齐/释放不变。
+- `components/airdrop/src/airdrop_crypto_hw.c`、`components/airdrop/include/airdrop_crypto_hw.h`：新增 `ce_direct_ok()` / `ce_run_direct_locked()` / `airdrop_ce_aes_ctr128_begin_direct()`；初始化自检增加 64 B 对齐 in-place 直写校验（日志 `[ce] direct-out selftest ok (in-place, 64B aligned)`、`AES-128-CTR ready (direct-out=1)`）；不满足对齐/长度/重叠条件或自检失败时回退 bounce。
+- `sdk/.../mbedtls/library/gcm.c`：仅加密 4 KiB 流水调用 `begin_direct`；解密路径仍调用 `begin`，不改变 RX 行为。
+- `components/airdrop/src/opendrop_client.c`：`OPENDROP_UPLOAD_CHUNK 16368→16312`，单记录 payload 16320 B（仍为单个 16 KiB 级 TLS 记录，HTTP chunk 格式不变）。
+- 未改 RX 解密路径、RX BA/聚合、调度/MIF、BAR、`TX_AMPDU_MAX=64`、`g_rx_ba_enable=true`。
+- 相对 exp296 run1：last progress **+7.0%**、upload end **+7.8%**；相对 exp295 run2：**+10.0% / +6.9%**；相对 exp294：**+26.5% / +20.8%**。`ce_ms+ghash_ms` 由 exp296 的 3.34 s 降至 3.06–3.17 s，`sw_ms` 由 ~50 ms 降至 0，`ce_kb` 覆盖全部 85,820 KB；两次运行均 `ba_holes=0`。
+- 注：`out_msg` 对齐到 64 B 后，直接写路径仅用于加密方向且要求整 cache line；解密输出仍走原 bounce/4 B 对齐路径，保持 RX 方向不变。
+
+**下一步**：继续削减 `frame→g_txb→URB` 的剩余拷贝（让编码/QoS 直接写入批槽或 URB 描述符区）、评估 GHASH CPU 时间（约 1.76 s）与 RX 回归；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）仍待复测。

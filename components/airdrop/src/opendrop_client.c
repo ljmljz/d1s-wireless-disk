@@ -588,12 +588,12 @@ int opendrop_client_discover(const uint8_t peer[6], uint16_t port,
     return (info.status >= 200 && info.status < 300) ? 0 : -1;
 }
 
-/* Keep chunk header + payload + CRLF inside one 16 KiB TLS record so each
- * upload chunk becomes one record instead of three (the old 16384 payload
- * forced a separate 8-byte record for the line and another 3-byte record for
- * the trailing CRLF, doubling the frame/ACK count on the AWDL link).
- * 0x3ff0 = 16368 -> "3ff0\r\n" + 16368 + "\r\n" = 16376 < 2^14. */
-#define OPENDROP_UPLOAD_CHUNK 16368u
+/* Keep chunk header + payload + CRLF inside one TLS record.  The chunk size
+ * is chosen so the record payload is 16320 bytes: a multiple of 64 bytes, so
+ * every 4 KiB CE AES-CTR chunk (including the final 4032-byte one) can write
+ * directly into the 64-byte aligned TLS out_msg buffer without a bounce copy
+ * or software tail.  "3fb8\r\n" + 16312 + "\r\n" = 16320. */
+#define OPENDROP_UPLOAD_CHUNK 16312u
 #define OPENDROP_CHUNK_PREFIX 8u
 
 struct chunk_sink {
