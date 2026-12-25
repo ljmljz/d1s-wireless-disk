@@ -1331,3 +1331,91 @@ index 718bec8267de65bbd8349a02a5ec91b23b8a4809..1befd1aeb96c698e99fdb6041b61b2ee
  #endif
  
  /* ---------- IP options ---------- */
+diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
+index 70c35217..a4bf7662 100644
+--- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
++++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
+@@ -565,6 +565,74 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+ 
+     if( ctx->fast_aes && ctx->hw_ctr > 0 && length >= 64 )
+     {
++        /* Encrypt: pipeline CE AES-CTR of chunk N+1 with CPU GHASH of chunk N.
++         * GHASH only reads the already-returned ciphertext of the previous
++         * chunk while the CE DMA writes the shared bounce buffer for the next
++         * chunk, so the two engines overlap without changing the record
++         * format or tag. Decrypt keeps its existing overlap below. */
++#define GCM_PIPE_BLOCKS 256u
++        if( ctx->mode != MBEDTLS_GCM_DECRYPT &&
++            length >= (size_t)(2 * GCM_PIPE_BLOCKS) * 16 )
++        {
++            size_t total_blocks = length / 16;
++            size_t done = 0;
++            const unsigned char *prev_out = NULL;
++            size_t prev_blocks = 0;
++            while( done < total_blocks )
++            {
++                size_t chunk_blocks = total_blocks - done;
++                size_t chunk_len;
++                unsigned char ctrblk[16] __attribute__((aligned(64)));
++                uint32_t c0;
++                uint64_t t0, t1, t2;
++                if( chunk_blocks > GCM_PIPE_BLOCKS )
++                    chunk_blocks = GCM_PIPE_BLOCKS;
++                chunk_len = chunk_blocks * 16;
++                c0 = ctr + 1;
++                memcpy( ctrblk, ctx->y, 12 );
++                PUT_UINT32_BE( c0, ctrblk, 12 );
++                t0 = ktime_get_ns();
++                if( airdrop_ce_aes_ctr128_begin( ctx->fast_key, ctrblk, p, out_p,
++                                                 chunk_len ) != 0 )
++                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++                t1 = ktime_get_ns();
++                if( t1 >= t0 && t1 - t0 < 1000000000ull )
++                    gcm_diag_ce_ns += t1 - t0;
++                if( prev_out )
++                {
++                    gcm_ghash_blocks( ctx, prev_out, prev_blocks );
++                    t2 = ktime_get_ns();
++                    if( t2 >= t1 && t2 - t1 < 1000000000ull )
++                        gcm_diag_ghash_ns += t2 - t1;
++                }
++                else
++                    t2 = t1;
++                if( airdrop_ce_aes_ctr128_finish() != 0 )
++                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++                t0 = ktime_get_ns();
++                if( t0 >= t2 && t0 - t2 < 1000000000ull )
++                    gcm_diag_ce_ns += t0 - t2;
++                gcm_diag_ce_bytes += chunk_len;
++                prev_out = out_p;
++                prev_blocks = chunk_blocks;
++                ctr += (uint32_t)chunk_blocks;
++                p += chunk_len;
++                out_p += chunk_len;
++                length -= chunk_len;
++                done += chunk_blocks;
++            }
++            if( prev_out )
++            {
++                uint64_t tg0 = ktime_get_ns();
++                gcm_ghash_blocks( ctx, prev_out, prev_blocks );
++                uint64_t tg1 = ktime_get_ns();
++                if( tg1 >= tg0 && tg1 - tg0 < 1000000000ull )
++                    gcm_diag_ghash_ns += tg1 - tg0;
++            }
++            PUT_UINT32_BE( ctr, ctx->y, 12 );
++        }
++        else
++        {
+         size_t total_blocks = length / 16;
+         size_t done = 0;
+         while( done < total_blocks )
+@@ -629,6 +697,8 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+             done += chunk_blocks;
+         }
+         PUT_UINT32_BE( ctr, ctx->y, 12 );
++        }
++#undef GCM_PIPE_BLOCKS
+     }
+ 
+     {

@@ -423,6 +423,10 @@ static uint32_t g_tcp_tx_max_end;
  * producer cannot queue more than the 15 ms window-end guard can drain. */
 #define AWDL_TX_PACE_BPS   (200u * 1000u * 1000u)
 #define AWDL_TX_PACE_BURST (1024u * 1024u)
+/* Bound the host bridge queue for TCP data. When full, return ERR_MEM so
+ * lwIP keeps the segment in its unsent queue and retries on the next ACK,
+ * preventing a fast TLS producer from overrunning Kestrel's USB/MAC queue. */
+#define AWDL_TX_DATA_SOFT_MAX 18
 static uint64_t g_tcp_tx_last_us;
 
 static uint32_t csum16_add(uint32_t sum, const uint8_t *p, uint32_t len)
@@ -483,6 +487,15 @@ static err_t awdl_linkoutput(struct netif *netif, struct pbuf *p)
     }
     bool tcp_data = !tcp_ack && awdl_is_tcp_data_prefix(prefix, plen,
                                                         p->tot_len);
+    if (tcp_data) {
+        if (b->lock)
+            rt_mutex_take(b->lock, RT_WAITING_FOREVER);
+        bool full = b->tx_count >= AWDL_TX_DATA_SOFT_MAX;
+        if (b->lock)
+            rt_mutex_release(b->lock);
+        if (full)
+            return ERR_MEM;
+    }
     bool tcp_rexmit = false;
     if (tcp_data) {
         uint32_t qseq = 0, qlen = 0;

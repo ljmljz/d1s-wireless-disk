@@ -475,3 +475,24 @@ nekodrop 为 GPL-2.0。可以学习算法与调参思路；直接复用代码需
 **下一步**：可在 15 槽阶段继续降低 `tls_bio_ms`（`lwIP tcp_write` 拷贝/`mbedtls` 记录）或根据 9 槽占比测试 64 KiB/更大 URB；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）待复测。
 
 > 备注：`docs/04-airdrop.md` 已同步更新 TX 实现说明与结果；未更新 SDK 补丁包（本轮修改的是顶层驱动/devourer 源码与 SDK 编译源已同步，待下次统一更新 patch 归档）。
+
+## 12. D1S → iPhone CPU 卸载与 USB/MAC 背压：实验 287–294（2026-12-25）
+
+> 口径同上：80 MB `/mnt/E/airdrop/IMG_4274.MOV` 的 `/Upload header` → 最后一条 `send progress`（87,031,808 B）；另列 upload end。iPhone 动态 mDNS 端口随会话变化（53885→53887→53889→53893→53895）。
+
+| 实验 | 变更 | 结果 | 关键证据 |
+|---|---|---:|---|
+| 287 | **CE/GHASH 加密流水**：`gcm.c` 加密路径按 4 KiB 块，CE AES-CTR 计算第 N+1 块时 CPU 对第 N 块密文做 GHASH（解密路径逻辑不变） | 完整成功 2 次但退化：run1 3.468 / 3.277、run2 3.623 / 3.527 MB/s | `ce_ms+ghash_ms` 5.32→约 3.9 s、`tls_bio_ms` 5.36→3.4–3.7 s；但发送线程变快后灌入 Kestrel USB/MAC 队列，BA holes 增至约 2 万，`tls_wait_ms` 升至约 14 s |
+| 288 | 固定 TX pacing 7 MB/s、64 KiB burst（无最小整批） | 3.625 / 3.433 MB/s | `ba_bits_avg_x10=51`，令牌把批拆成 ~5 帧小 A-MPDU；BA holes 降至 2784 |
+| 289 | 固定 7 MB/s + 最小整批 32 KiB | 4.195 / 4.024 MB/s | `ba_bits_avg_x10=82`，BA holes 1876；固定速率仍高于实际窗口容量，`tls_wait_ms=6.4 s` |
+| 290–291 | 自适应 pacing（按 ACK 速率/BA holes 反馈） | 290 速率一路降到 3 MB/s（1.38 MB/s，45 s 未传完）；291 run1 7 MB 中止、run2 35 MB 中止（`EHOSTUNREACH`，BA holes 涨到 4898） | 控制器收敛/阈值不可靠，且发送线程仍可把 lwIP 数据先灌进桥接队列；回退 pacing 自适应 |
+| 293 | 恢复固定 `AWDL_TX_PACE` 原值，改为 **lwIP 背压**：`awdl_linkoutput` 中 TCP 数据 txq≥48 返回 `ERR_MEM`，lwIP 保留 unsent 并在 ACK 重试 | 18.441 s / 4.719 MB/s，end 19.697 s / 4.459 MB/s | 上传中 BA holes 约 6603；CPU 子项保持下降（`ce_ms=2.50、ghash_ms=1.87`），但 48 帧仍让主循环成串提交 32 帧突发 |
+| **294** | **收紧 TCP 数据软上限到 18 帧**（`AWDL_TX_DATA_SOFT_MAX=18`，匹配 exp286 实测平均 ~19 帧/flush；每次 flush 约一个 18-block URB），保留 CE/GHASH 加密流水 | **15.885 s / 5.479 MB/s**（最后 progress），upload end **16.560 s / 5.303 MB/s** | `200 OK`；上传全程 15 槽、**`ba_holes=0`**；`read_ms=2592、enc_ms=13345、tls_wait_ms=1235`；`ce_ms=1937、ghash_ms=1996`（合计 3.93 s，exp286 run4 为 5.32 s）；`ba_bits_avg_x10=72` |
+
+**保留改动（exp294）**：
+- `sdk/.../mbedtls/library/gcm.c`（同步到 `patches/03-lwip-mbedtls.patch`）：加密路径 CE/GHASH 4 KiB 流水；解密路径保持不变。
+- `apps/airdropd/src/awdl_bridge.c`：`AWDL_TX_DATA_SOFT_MAX=18`，TCP 数据桥接队列满时向 lwIP 返回 `ERR_MEM` 做流控；未改 `awdl_sched.c` MIF/相位、BAR/BA/RX 聚合、`TX_AMPDU_MAX=64`、`g_rx_ba_enable=true`。
+- 相对 exp286 中位：last progress **+4.3%**、upload end **+6.6%**；相对记录 exp283：**+50.6% / +50.2%**。CPU 侧 CE+GHASH 降低约 1.4 s，上传结束时间缩短约 1.1 s；BA holes 从 exp286 的约 689 降到 0。
+- 经验：单纯加快加密线程会造成 Kestrel USB/MAC 过灌（BA holes/重传）；用 lwIP `ERR_MEM` 背压把桥接队列限制在 ~18 帧，既保住 CPU 收益又避免队列溢出。
+
+**下一步**：可继续减少 `linkoutput→txq→encode→g_txb→URB` 的主机拷贝、尝试 64 KiB/32 块 URB 与评估 CE 输出拷贝/DMA；RX 回归（iPhone→D1s，exp206 5.16 MB/s / 17.02 s）仍需复测。
