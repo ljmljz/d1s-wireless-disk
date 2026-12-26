@@ -108,8 +108,8 @@ iPhone AWDL 空口
 - **RX 环**：exp303 起单生产者/单消费者 `std::atomic` head/tail，满时丢最新帧避免与并发 peek 冲突；`rtl8852cu_dev_poll` 不再持 `rx_mu`；TSF 用 seqlock 发布/读取，`raw_get_tsf()` 无锁。入队拷贝使用 `airdrop_fast_copy()`（源/目的地址模 8 不一致时仍用对齐字拷贝，避免 newlib `memcpy` 退化为逐字节循环）。poll 统计每次 poll 批量原子更新；AirDrop 初始化通过 `SetRxQualityMonitoring(false)` 关闭未使用的 devourer 链路质量/天线路径统计。
 - **重排与 BA**：RTL8852CU 接受 RX ADDBA（`hw_ba=1`），处理 A-MSDU 子帧；`awdl_rx_reorder.c` 维护 64 帧窗口，5 ms 超时推进，统计 `timeouts/missing/late`，并缓存最近 session 避免热路径遍历。`awdl_sched_rx_window_slot()` 一次查询合并开窗/时隙统计；桥接重复序号诊断扫描仅对 retry 帧执行。
 - **TCP join**：`awdl_tcp_join.c` 不再维护 32 KiB 线性 `buf`，首段分配 lwIP `PBUF_POOL` 链并原地填写，后续段按偏移写入，`awdl_tcp_join_finish()` 返回 pbuf 链；因 lwIP 入站 `CHECKSUM_CHECK_TCP=0`，不再对 90 MB 合并数据重算 TCP 校验和。join 缓存首段 eth/ip6/tcp 头与 tail pbuf/offset，追加数据走 `airdrop_fast_copy()` 顺序写入。
-- **解密**：mbedTLS AES-128-GCM（RX）；D1s CE 负责 AES-CTR，CPU 做 GHASH（多块寄存器累加/展开），支持零拷贝读取；TLS 记录由 `mbedtls_ssl_read_ptr()` 直接交给 HTTP/归档层。
-- **存储**：`components/storage/src/storage.c` 使用 16 MiB 异步环形缓冲（64×256 KiB，64 B 对齐），`drop_sd` 优先级 20（高于 RX/TLS 22，低于 main 15/tcpip 12）；DVZip 8 KiB 输出块写入 SD 块使用 `airdrop_fast_copy()`（错位时仍走对齐字拷贝）；`storage_close` 汇报 `wait_ms/copy_ms/fwrite_us/drain_us/close_rename_us/commit/rc`。仅 RX 写路径使用该环。
+- **解密**：mbedTLS AES-128-GCM（RX）；D1s CE 负责 AES-CTR，CPU 做 GHASH（单块 8-bit Shoup 展开）。TLS 1.2 GCM 把 `in_msg`（`in_buf+13+显式 IV 8 B`）对齐到 64 B，并分配独立的 64 B 对齐解密缓冲 `in_dec`；仅 APPLICATION_DATA 记录把 GCM 解密输出指向 `in_dec`（`in_msg` 保留密文），CE `begin_direct` 直写明文的同时 CPU 对密文做整段 GHASH（`wait≈0`、无 87 MB 回拷），`ssl_tls.c` 通过 `in_plain/in_offt` 把明文交给 `mbedtls_ssl_read_ptr()`，再由 HTTP/归档层零拷贝消费。记录不足 64 B 的尾块与握手/告警记录仍走原有软件/bounce 回退路径。CE 驱动复用静态任务描述符，源缓冲 clean 保留（密文写回 DRAM 必需），目的缓冲开始前用 invalidate 代替 clean（CE 整段覆盖），key 未变化跳过 key clean。
+- **存储**：`components/storage/src/storage.c` 使用 16 MiB 异步环形缓冲（64×256 KiB，64 B 对齐），`drop_sd` 优先级 20（高于 RX/TLS 22，低于 main 15/tcpip 12；exp316 降为 23 实测块周转变慢、`wait_ms=964`，保持 20）；DVZip 8 KiB 输出块写入 SD 块使用 `airdrop_fast_copy()`（错位时仍走对齐字拷贝）；`storage_close` 汇报 `wait_ms/copy_ms/fwrite_us/drain_us/close_rename_us/commit/rc`。仅 RX 写路径使用该环。
 - **TCP 窗口**：`RT_LWIP_TCP_WND=1460*2800`（4,088,000 B），`TCP_RCV_SCALE=6`；发送缓冲 `RT_LWIP_TCP_SND_BUF=1460*1400` 保持不变。
 
 ## 5. 发送（TX）数据路径：D1s → iPhone
@@ -156,7 +156,7 @@ AirDrop 的“连接”发生在 BLE 唤醒后的 AWDL 链路 + mDNS/HTTPS。Web
 - RTL8852CU raw TX/RX、AWDL 发现、TSF、硬件 ACK/BA；iPhone 真机可发现 `RTL8852CU-Drop`
 - 入站 `/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO、AppleDouble 与 SD 卡落盘（80 MB 文件）
 - 出站发送、Web/API 触发、流式读/归档/TLS、chunked 上传
-- RX/TX 性能见 07-performance §0（RX exp311 8.57 s / 10.25 MB/s，80 MB 单次/15 槽；TX exp297 12.56 s / 6.93 MB/s）
+- RX/TX 性能见 07-performance §0（RX exp315 7.97 s / 11.02 MB/s，80 MB 单次/15 槽；TX exp297 12.56 s / 6.93 MB/s）
 
 **未完成/限制**
 - 仅“所有人”可发现；联系人模式 Apple 身份/证书未实现

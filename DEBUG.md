@@ -200,7 +200,7 @@ sudo ./scripts/recover-usb.sh
 - [x] FEL 全量写 SD 与串口 `sfw` 在线升级（三处写入/校验/软重启）
 - [x] 入站 `/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO、AppleDouble 与 SD 落盘（80 MB）
 - [x] 出站 TX 流式发送与 Web/API 触发
-- [x] RX exp311 8.570 s / 10.247 MB/s（80 MB 单次/15 槽，perf `total_MBps=11.37`）；TX exp297 12.557 s / 6.931 MB/s（单次 80 MB，详见 07）
+- [x] RX exp315 7.970 s / 11.020 MB/s（80 MB 单次/15 槽，perf `total_MBps=12.09`、`open_MBps=12.87`，server 2.83 s）；TX exp297 12.557 s / 6.931 MB/s（单次 80 MB，详见 07）
 
 **未决**
 - [ ] SPI NOR（U8）无响应，当前仅 SD 启动
@@ -222,4 +222,4 @@ DEBUG 只保留操作与结论摘要；完整实验数据、日志文件名、�
 | 异步 TX/重排/段合并 | 159–171 | 异步 bulk-OUT ring、TCP 段合并、延迟 ACK 20 ms + 共存修复，修复高重传慢态 | 07 §1.2 |
 | RX 爬坡 | 172–206 | CE/GHASH 重叠、多块 GHASH/展开、TLS 零拷贝、异步 SD 对齐/256 KiB、CHECKSUM 跳过、MIF 对齐、retry-storm 修复；5.16 MB/s | 07 §1.3 |
 | TX 方向 | 237–297 | `WD_PAGE`/SD POSIX 读/2 MB sndbuf/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退；raw 快速路径/64 KiB URB/CE/GHASH 流水/pbuf 零拷贝/CE 直接输出；6.93 MB/s | 07 §1.4 |
-| RX 与 TX 联合优化 | 298–311 | 16 MiB SD 环、`drop_sd` 优先级 20、热路径 `-O2`、4 MiB TCP 窗口、无锁 RX 环/TSF seqlock、TCP join 直写 pbuf、join 缓存、错位快速拷贝（含 storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁；10.247 MB/s（exp311，80 MB 单次/15 槽）；GHASH 4 路/2 路聚合退化已回退 | 07 §1.5 |
+| RX 与 TX 联合优化 | 298–316 | 16 MiB SD 环、`drop_sd` 优先级 20、热路径 `-O2`、4 MiB TCP 窗口、无锁 RX 环/TSF seqlock、TCP join 直写 pbuf、join 缓存、错位快速拷贝（含 storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁、TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简；**11.020 MB/s**（exp315，80 MB 单次/15 槽，server 2.83 s）；GHASH 4 路/2 路聚合、原地两半流水、`drop_sd` 降优先级 23 退化均已回退 | 07 §1.5 |

@@ -1,5 +1,5 @@
 diff --git a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
-index d807d478c98173261c3c9b0b9bb21e46cc9f51aa..b84663bdcf3271b10cb1911c425e883fbd2a0a3b 100755
+index d807d478..b84663bd 100755
 --- a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
 +++ b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
 @@ -209,7 +209,7 @@ static rt_size_t sunxi_sdmmc_read(rt_device_t dev, rt_off_t pos, void *buffer, r
@@ -39,10 +39,73 @@ index d807d478c98173261c3c9b0b9bb21e46cc9f51aa..b84663bdcf3271b10cb1911c425e883f
          /*step 06: only register the ROOTFS, because bootcard's UDISK partition is register in melis_part_init function*/
          if((i == pMBR->PartCount - 2) || (i == pMBR->PartCount - 1))
 diff --git a/ekernel/drivers/hal/source/ce/ce_common.c b/ekernel/drivers/hal/source/ce/ce_common.c
-index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc38671812888c67 100755
+index 3c3c7725..94d42919 100755
 --- a/ekernel/drivers/hal/source/ce/ce_common.c
 +++ b/ekernel/drivers/hal/source/ce/ce_common.c
-@@ -285,9 +285,9 @@ static uint32_t ce_aes_sw_padding(crypto_aes_req_ctx_t *ctx)
+@@ -37,6 +37,7 @@
+ #include <hal_osal.h>
+ #include <hal_sem.h>
+ #include <hal_timer.h>
++#include <ktimer.h>
+ #ifdef CONFIG_COMPONENTS_PM
+ #include <pm_devops.h>
+ #endif
+@@ -243,23 +244,48 @@ static void ce_task_desc_init(ce_task_desc_t *task, uint32_t flow)
+ 	hal_ce_task_enable(task);
+ }
+ 
++static ce_task_desc_t ce_aes_task_desc __attribute__((aligned(64)));
++static uint8_t ce_key_cache[32];
++static uint32_t ce_key_cache_len;
++static int ce_key_cache_ok;
++
++volatile uint64_t ce_diag_cfg_ns;
++volatile uint64_t ce_diag_iv_ns;
++volatile uint64_t ce_diag_csrc_ns;
++volatile uint64_t ce_diag_cdst_ns;
++volatile uint64_t ce_diag_ctask_ns;
++volatile uint64_t ce_diag_start_ns;
++volatile uint64_t ce_diag_wait_ns;
++volatile uint64_t ce_diag_inv_ns;
++volatile uint64_t ce_diag_tail_ns;
++volatile uint64_t ce_diag_calls;
++
++static inline void ce_diag_add(volatile uint64_t *dst, uint64_t t0)
++{
++	uint64_t t1 = ktime_get_ns();
++	if (t1 >= t0 && t1 - t0 < 1000000000ull)
++		*dst += t1 - t0;
++}
++
+ static ce_task_desc_t *ce_aes_config(uint32_t dir, uint32_t type, uint32_t mode,
+ 				uint8_t *key_buf, uint32_t key_length)
+ {
+ 	ce_task_desc_t *task = NULL;
+ 	uint32_t flow = 0;
+ 
+-	task = (ce_task_desc_t *)hal_malloc_align(sizeof(ce_task_desc_t), max(CE_ALIGN_SIZE, CACHELINE_LEN));
+-	if (task == NULL) {
+-		CE_ERR("hal_malloc fail\n");
+-		return NULL;
+-	}
++	task = &ce_aes_task_desc;
+ 
+ 	ce_task_desc_init(task, flow);
+ 	hal_ce_method_set(dir, type, task);
+ 	hal_ce_aes_mode_set(mode, task);
+ 	hal_ce_key_set(key_buf, key_length, task);
+-	hal_dcache_clean((unsigned long)key_buf, key_length);
++	if (!ce_key_cache_ok || ce_key_cache_len != key_length ||
++	    memcmp(ce_key_cache, key_buf, key_length) != 0) {
++		memcpy(ce_key_cache, key_buf, key_length);
++		ce_key_cache_len = key_length;
++		ce_key_cache_ok = 1;
++		hal_dcache_clean((unsigned long)key_buf, key_length);
++	}
+ 
+ 	return task;
+ }
+@@ -285,26 +311,29 @@ static uint32_t ce_aes_sw_padding(crypto_aes_req_ctx_t *ctx)
  	return blk_num * AES_BLOCK_SIZE;
  }
  
@@ -54,10 +117,73 @@ index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc386718
  	ce_task_desc_t *task;
  	uint32_t src_len = 0;
  	uint32_t src_word_len = 0;
-@@ -353,6 +353,16 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
++	uint64_t t0;
+ 
+ 	src_len = ce_aes_sw_padding(req_ctx);
+ 	src_word_len = src_len >> 2;
+ 
+ 	/*ce task config*/
+-
++	t0 = ktime_get_ns();
+ 	task = ce_aes_config(req_ctx->dir, CE_METHOD_AES, req_ctx->mode, req_ctx->key, req_ctx->key_length);
++	ce_diag_add(&ce_diag_cfg_ns, t0);
+ 	if (task == NULL) {
+-		CE_ERR("ce_aes_config fail\n");
++		CE_ERR("ce_aes_config fail");
+ 		return HAL_AES_INPUT_ERROR;
+ 	}
+ 
+ 	hal_ce_pending_clear(task->chan_id);
+ 
++	t0 = ktime_get_ns();
+ 	if (req_ctx->iv) {
+ 		hal_ce_iv_set(req_ctx->iv, AES_BLOCK_SIZE, task);
+ 		hal_dcache_clean((unsigned long)req_ctx->iv, AES_BLOCK_SIZE);
+@@ -317,6 +346,7 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ 	} else if (CE_AES_MODE_CFB == req_ctx->mode) {
+ 		hal_ce_cfb_bitwidth_set(req_ctx->bitwidth,task);
+ 	}
++	ce_diag_add(&ce_diag_iv_ns, t0);
+ 
+ 	if ((task->sym_ctl & 0xF00) == (CE_AES_MODE_CTS << CE_SYM_CTL_OP_MODE_SHIFT))
+ 		task->data_len = src_len + req_ctx->padding_len;
+@@ -340,28 +370,58 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ 	task->dst[0].len = (src_len + req_ctx->padding_len) >> 2;
+ 
+ 	task->next = 0;
++	t0 = ktime_get_ns();
+ 	hal_dcache_clean((unsigned long)task, sizeof(ce_task_desc_t));
++	if (req_ctx->padding_len) {
++		hal_dcache_clean((unsigned long)req_ctx->padding, req_ctx->padding_len);
++	}
++	ce_diag_add(&ce_diag_ctask_ns, t0);
++	t0 = ktime_get_ns();
+ 	if (src_len) {
+ 		hal_dcache_clean((unsigned long)req_ctx->src_buffer, src_len);
+ 	}
+-	if (req_ctx->padding_len) {
+-		hal_dcache_clean((unsigned long)req_ctx->padding, req_ctx->padding_len);
++	ce_diag_add(&ce_diag_csrc_ns, t0);
++	if (req_ctx->dst_buffer != req_ctx->src_buffer) {
++		t0 = ktime_get_ns();
++		if ((((uintptr_t)req_ctx->dst_buffer & 63u) == 0) &&
++		    (((src_len + req_ctx->padding_len) & 63u) == 0)) {
++			hal_dcache_invalidate((unsigned long)req_ctx->dst_buffer,
++					      src_len + req_ctx->padding_len);
++		} else {
++			hal_dcache_clean((unsigned long)req_ctx->dst_buffer,
++					 src_len + req_ctx->padding_len);
++		}
++		ce_diag_add(&ce_diag_cdst_ns, t0);
+ 	}
+-	hal_dcache_clean((unsigned long)req_ctx->dst_buffer, src_len + req_ctx->padding_len);
+ 	//ce_print_task_info(task);
++	t0 = ktime_get_ns();
+ 	hal_ce_set_task((unsigned long)task);
  	hal_ce_irq_enable(task->chan_id);
  	hal_ce_ctrl_start();
- 
++	ce_diag_add(&ce_diag_start_ns, t0);
++
 +	*out_task = task;
 +	return 0;
 +}
@@ -67,20 +193,46 @@ index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc386718
 +{
 +	int ret = 0;
 +	uint32_t total_len = CE_ROUND_UP(req_ctx->src_length, AES_BLOCK_SIZE);
-+
++	uint64_t t0;
+ 
++	ce_diag_calls++;
  #ifdef CE_NO_IRQ
++	t0 = ktime_get_ns();
  	hal_ce_wait_finish(task->chan_id);
  	hal_ce_pending_clear(task->chan_id);
-@@ -369,7 +379,7 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
++	ce_diag_add(&ce_diag_wait_ns, t0);
+ #else
+ #if 1
+ 	ret = hal_sem_timedwait(ce_sem, CE_WAIT_TIME);
+ 	if (ret != 0) {
+ 		CE_ERR("Timed out\n");
+-		hal_free_align(task);
+ 		return HAL_AES_TIME_OUT;
+ 	}
+ #else
+@@ -369,22 +429,36 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
  #endif
  #endif
  
 -	hal_dcache_invalidate((unsigned long)req_ctx->dst_buffer, src_len + req_ctx->padding_len);
++	t0 = ktime_get_ns();
 +	hal_dcache_invalidate((unsigned long)req_ctx->dst_buffer, total_len);
++	ce_diag_add(&ce_diag_inv_ns, t0);
  
++	t0 = ktime_get_ns();
  	hal_ce_irq_disable(task->chan_id);
  
-@@ -385,6 +395,17 @@ static int ce_aes_start(crypto_aes_req_ctx_t *req_ctx)
+ 	if (hal_ce_get_erro() > 0) {
+ 		CE_ERR("error\n");
+ 		hal_ce_reg_printf();
+-		hal_free_align(task);
++		ce_diag_add(&ce_diag_tail_ns, t0);
+ 		return HAL_AES_CRYPTO_ERROR;
+ 	}
+ 
+ 	CE_DBG("do_aes_crypto sucess\n");
+-	hal_free_align(task);
++	ce_diag_add(&ce_diag_tail_ns, t0);
  	return HAL_AES_STATUS_OK;
  }
  
@@ -98,7 +250,7 @@ index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc386718
  static int ce_aes_check_ctx_vaild(crypto_aes_req_ctx_t *req_ctx)
  {
  	if (req_ctx == NULL) {
-@@ -470,6 +491,37 @@ int do_aes_crypto(crypto_aes_req_ctx_t *req_ctx)
+@@ -470,6 +544,37 @@ int do_aes_crypto(crypto_aes_req_ctx_t *req_ctx)
  	return ret;
  }
  
@@ -137,7 +289,7 @@ index 3c3c7725c4123d2b983aa282341bf27f1d2bc51a..0112e37ec4337f32b6966894bc386718
  {
  	uint32_t d1, d2, d3, d4;
 diff --git a/ekernel/drivers/hal/source/sdmmc/core.c b/ekernel/drivers/hal/source/sdmmc/core.c
-index ac2796c3f725be42d4bf79ca43bd5d1bebef38c0..3991c1c00171ca7c2ae4ef7e53df5a6fdb4e753b 100755
+index ac2796c3..3991c1c0 100755
 --- a/ekernel/drivers/hal/source/sdmmc/core.c
 +++ b/ekernel/drivers/hal/source/sdmmc/core.c
 @@ -471,21 +471,28 @@ int32_t __sdmmc_block_rw(struct mmc_card *card, uint32_t blk_num, uint32_t blk_c
@@ -183,7 +335,7 @@ index ac2796c3f725be42d4bf79ca43bd5d1bebef38c0..3991c1c00171ca7c2ae4ef7e53df5a6f
  	return 0;
  }
 diff --git a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c b/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
-index 3b29e79ce44e76d190b6adfb36b924774fff4031..839cd110bb13d19a4058052470a2d8bbe6d68e5d 100644
+index 3b29e79c..839cd110 100644
 --- a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
 +++ b/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
 @@ -1017,11 +1017,6 @@ int hcd_ops_unlink_urb(struct urb *urb, int status)
@@ -208,7 +360,7 @@ index 3b29e79ce44e76d190b6adfb36b924774fff4031..839cd110bb13d19a4058052470a2d8bb
  	}
  
 diff --git a/ekernel/drivers/hal/source/usb/core/usb_msg_base.c b/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
-index 8009754906bc3fc109894f7c0fbd2dcb0e96e421..b0b172bdac235786be9100303c609b4c8572c44f 100644
+index 80097549..b0b172bd 100644
 --- a/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
 +++ b/ekernel/drivers/hal/source/usb/core/usb_msg_base.c
 @@ -62,23 +62,17 @@ static void _urb_timeout_process(void *data)
@@ -404,7 +556,7 @@ index 8009754906bc3fc109894f7c0fbd2dcb0e96e421..b0b172bdac235786be9100303c609b4c
  	return usb_start_wait_urb(urb, timeout, actual_length);
  }
 diff --git a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c b/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
-index 6b2f24b82a6ca77caa3a507bdf72baa2aa5c1e9e..269bf710c0b3ca5d7182b7ea3d745cab656781c1 100644
+index 6b2f24b8..269bf710 100644
 --- a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
 +++ b/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
 @@ -417,9 +417,7 @@ void ehci_stop(struct usb_hcd *hcd)
@@ -419,7 +571,7 @@ index 6b2f24b82a6ca77caa3a507bdf72baa2aa5c1e9e..269bf710c0b3ca5d7182b7ea3d745cab
  	ehci_mem_cleanup(ehci);
  
 diff --git a/ekernel/drivers/hal/source/usb/host/ehci-q.c b/ekernel/drivers/hal/source/usb/host/ehci-q.c
-index 6c1b5e3f7fed37eb5ed22a4cf76728ccdbe9ad8b..12ecbf6ac414b50d5b3598a1f2747968d92f8506 100755
+index 6c1b5e3f..12ecbf6a 100755
 --- a/ekernel/drivers/hal/source/usb/host/ehci-q.c
 +++ b/ekernel/drivers/hal/source/usb/host/ehci-q.c
 @@ -594,6 +594,21 @@ static void qtd_list_free(struct ehci_hcd *ehci,
@@ -456,7 +608,7 @@ index 6c1b5e3f7fed37eb5ed22a4cf76728ccdbe9ad8b..12ecbf6ac414b50d5b3598a1f2747968
  	return rc;
  }
 diff --git a/ekernel/drivers/hal/source/usb/host/ehci-sched.c b/ekernel/drivers/hal/source/usb/host/ehci-sched.c
-index e14327d11e892e82823bcee2335dae510e261a90..2e6dbf1ca4523af7cc2effb3789b366df9d11644 100644
+index e14327d1..2e6dbf1c 100644
 --- a/ekernel/drivers/hal/source/usb/host/ehci-sched.c
 +++ b/ekernel/drivers/hal/source/usb/host/ehci-sched.c
 @@ -959,9 +959,7 @@ done_not_linked:
@@ -471,7 +623,7 @@ index e14327d11e892e82823bcee2335dae510e261a90..2e6dbf1ca4523af7cc2effb3789b366d
  	return status;
  }
 diff --git a/ekernel/drivers/include/hal/sunxi_hal_ce.h b/ekernel/drivers/include/hal/sunxi_hal_ce.h
-index afb837e5ce9c2336246c3ccfaa7a0dbbc19b2dd8..94869c72bed6ba55ad43a7d938cb1c58ba29cd47 100755
+index afb837e5..94869c72 100755
 --- a/ekernel/drivers/include/hal/sunxi_hal_ce.h
 +++ b/ekernel/drivers/include/hal/sunxi_hal_ce.h
 @@ -93,6 +93,11 @@ typedef struct {

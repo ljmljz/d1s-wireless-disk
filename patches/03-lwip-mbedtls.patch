@@ -1,5 +1,5 @@
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
-index f72fd712688a3eb94e9190c1c14fd0803c91e94c..ab8ed62a8f5f9a0a1d11d2a88c5126628c69be60 100755
+index f72fd712..ab8ed62a 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/Makefile
 @@ -89,6 +89,7 @@ obj-$(CONFIG_LWIP) +=src/api/api_lib.o \
@@ -11,7 +11,7 @@ index f72fd712688a3eb94e9190c1c14fd0803c91e94c..ab8ed62a8f5f9a0a1d11d2a88c512662
      	src/netif/bridgeif_fdb.o \
      	src/netif/slipif.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
-index 8fbd82ad09c1b449c9f75bc61bd5e9569d6ba494..829cac21a39c94b88dc6b3dddb61ef37d2100aee 100755
+index 8fbd82ad..829cac21 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/Makefile
 @@ -41,6 +41,8 @@ subdir-ccflags-y += 	-I$(srctree)/ekernel/components/thirdparty/net/rt-thread/lw
@@ -32,7 +32,7 @@ index 8fbd82ad09c1b449c9f75bc61bd5e9569d6ba494..829cac21a39c94b88dc6b3dddb61ef37
  		      library/x509write_csr.o \
  		      library/hmac_drbg.o \
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
-index 7b7adc743d4e36381be42c1fbbe3cf96fa8bafb4..2f90612848f48d9fca003ff7cd17719d6dcfdde7 100644
+index 7b7adc74..2f906128 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/config.h
 @@ -2753,7 +2753,7 @@
@@ -45,7 +45,7 @@ index 7b7adc743d4e36381be42c1fbbe3cf96fa8bafb4..2f90612848f48d9fca003ff7cd17719d
  /* X509 options */
  //#define MBEDTLS_X509_MAX_INTERMEDIATE_CA   8   /**< Maximum number of intermediate CAs in a verification chain. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
-index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de651c0466d0 100644
+index 1e5a507a..d5cdcfbd 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/gcm.h
 @@ -53,8 +53,11 @@ extern "C" {
@@ -63,10 +63,19 @@ index 1e5a507a26517b3c232f83a7a4815d71f677b2fb..d5cdcfbd2406af84d02483628044de65
      uint64_t add_len;                     /*!< The total length of the additional data. */
      unsigned char base_ectr[16];          /*!< The first ECTR for tag. */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
-index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a31a4437f4 100644
+index 51e843ae..336d1984 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/include/mbedtls/ssl.h
-@@ -2486,6 +2486,12 @@ int mbedtls_ssl_renegotiate( mbedtls_ssl_context *ssl );
+@@ -829,6 +829,8 @@ struct mbedtls_ssl_context
+     unsigned char *in_iv;       /*!< ivlen-byte IV                    */
+     unsigned char *in_msg;      /*!< message contents (in_iv+ivlen)   */
+     unsigned char *in_offt;     /*!< read offset in application data  */
++    unsigned char *in_dec;      /*!< 64-byte aligned decrypted record buffer */
++    unsigned char *in_plain;    /*!< decrypted plaintext for current record */
+ 
+     int in_msgtype;             /*!< record header: message type      */
+     size_t in_msglen;           /*!< record header: message length    */
+@@ -2486,6 +2488,12 @@ int mbedtls_ssl_renegotiate( mbedtls_ssl_context *ssl );
   */
  int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len );
  
@@ -80,7 +89,7 @@ index 51e843ae24d9bd790db09cdbc2718aab986451f1..2bd13b90b5550e8e067dce4feeebe0a3
   * \brief          Try to write exactly 'len' application data bytes
   *
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bfc45409be 100644
+index 294a86d3..b538b902 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
 @@ -40,6 +40,12 @@
@@ -148,7 +157,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
      if( ( ret = gcm_gen_table( ctx ) ) != 0 )
          return( ret );
  
-@@ -206,6 +226,96 @@ static const uint64_t last4[16] =
+@@ -206,6 +226,106 @@ static const uint64_t last4[16] =
      0x9180, 0x8da0, 0xa9c0, 0xb5e0
  };
  
@@ -159,6 +168,11 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +
 +volatile uint64_t gcm_diag_ghash_ns;
 +volatile uint64_t gcm_diag_ce_ns;
++volatile uint64_t gcm_diag_ce_begin_ns;
++volatile uint64_t gcm_diag_ce_finish_ns;
++volatile uint64_t gcm_diag_ce_ip_bytes;
++volatile uint64_t gcm_diag_ip_checks;
++volatile uint64_t gcm_diag_ip_bad;
 +volatile uint64_t gcm_diag_sw_ns;
 +volatile uint64_t gcm_diag_ce_bytes;
 +volatile uint64_t gcm_diag_sw_bytes;
@@ -168,6 +182,11 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +{
 +    gcm_diag_ghash_ns = 0;
 +    gcm_diag_ce_ns = 0;
++    gcm_diag_ce_begin_ns = 0;
++    gcm_diag_ce_finish_ns = 0;
++    gcm_diag_ce_ip_bytes = 0;
++    gcm_diag_ip_checks = 0;
++    gcm_diag_ip_bad = 0;
 +    gcm_diag_sw_ns = 0;
 +    gcm_diag_ce_bytes = 0;
 +    gcm_diag_sw_bytes = 0;
@@ -245,7 +264,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
  /*
   * Sets output to x times H using the precomputed tables.
   * x and output are seen as elements of GF(2^128) as in [MGV].
-@@ -213,51 +323,36 @@ static const uint64_t last4[16] =
+@@ -213,51 +333,36 @@ static const uint64_t last4[16] =
  static void gcm_mult( mbedtls_gcm_context *ctx, const unsigned char x[16],
                        unsigned char output[16] )
  {
@@ -274,13 +293,13 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
  #endif /* MBEDTLS_AESNI_C && MBEDTLS_HAVE_X86_64 */
  
 -    lo = x[15] & 0xf;
--
--    zh = ctx->HH[lo];
--    zl = ctx->HL[lo];
 +    b = x[15];
 +    zh = ctx->HH[b];
 +    zl = ctx->HL[b];
  
+-    zh = ctx->HH[lo];
+-    zl = ctx->HL[lo];
+-
 -    for( i = 15; i >= 0; i-- )
 +    for( i = 14; i >= 0; i-- )
      {
@@ -313,7 +332,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
      }
  
      PUT_UINT32_BE( zh >> 32, output, 0 );
-@@ -349,6 +444,93 @@ int mbedtls_gcm_starts( mbedtls_gcm_context *ctx,
+@@ -349,6 +454,124 @@ int mbedtls_gcm_starts( mbedtls_gcm_context *ctx,
      return( 0 );
  }
  
@@ -404,10 +423,41 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +    }
 +}
 +
++/* Diagnostic sampling for in-place CE decryption: compute the expected
++ * plaintext of one ciphertext block before CE overwrites it, then compare
++ * the decrypted block afterwards. */
++static void gcm_ctr_check( mbedtls_gcm_context *ctx, uint32_t counter,
++                           const unsigned char *src, unsigned char ct[16],
++                           unsigned char expect[16] )
++{
++    unsigned char ctrblk[16] __attribute__((aligned(64)));
++    unsigned char ectr[16];
++    int i;
++    memcpy( ct, src, 16 );
++    memcpy( ctrblk, ctx->y, 12 );
++    PUT_UINT32_BE( counter, ctrblk, 12 );
++    if( gcm_ecb( ctx, ctrblk, ectr ) != 0 )
++        memset( ectr, 0, 16 );
++    for( i = 0; i < 16; i++ )
++        expect[i] = (unsigned char)( ct[i] ^ ectr[i] );
++}
++
++static void gcm_ctr_verify( const unsigned char *src,
++                            const unsigned char expect[16] )
++{
++    unsigned char diff = 0;
++    int i;
++    for( i = 0; i < 16; i++ )
++        diff |= (unsigned char)( src[i] ^ expect[i] );
++    gcm_diag_ip_checks++;
++    if( diff )
++        gcm_diag_ip_bad++;
++}
++
  int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
                  size_t length,
                  const unsigned char *input,
-@@ -357,9 +539,10 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -357,9 +580,10 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
      int ret;
      unsigned char ectr[16];
      size_t i;
@@ -420,7 +470,7 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
  
      if( output > input && (size_t) ( output - input ) < length )
          return( MBEDTLS_ERR_GCM_BAD_INPUT );
-@@ -374,17 +557,133 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -374,17 +598,259 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
  
      ctx->len += length;
  
@@ -433,7 +483,135 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +        ctx->hw_ctr = airdrop_ce_available() ? 1 : -1;
 +
 +    if( ctx->fast_aes && ctx->hw_ctr > 0 && length >= 64 )
-+    {
+     {
+-        use_len = ( length < 16 ) ? length : 16;
++        /* Encrypt: pipeline CE AES-CTR of chunk N+1 with CPU GHASH of chunk N.
++         * GHASH only reads the already-returned ciphertext of the previous
++         * chunk while the CE DMA writes the shared bounce buffer for the next
++         * chunk, so the two engines overlap without changing the record
++         * format or tag. Decrypt in-place (TLS receive) GHASHes each cache-line
++         * multiple part first, then lets the CE decrypt that part in place
++         * while GHASH runs on the next part; this avoids the bounce buffer
++         * copy entirely. */
++#define GCM_PIPE_BLOCKS 256u
++        if( ctx->mode != MBEDTLS_GCM_DECRYPT &&
++            length >= (size_t)(2 * GCM_PIPE_BLOCKS) * 16 )
++        {
++            size_t total_blocks = length / 16;
++            size_t done = 0;
++            const unsigned char *prev_out = NULL;
++            size_t prev_blocks = 0;
++            while( done < total_blocks )
++            {
++                size_t chunk_blocks = total_blocks - done;
++                size_t chunk_len;
++                unsigned char ctrblk[16] __attribute__((aligned(64)));
++                uint32_t c0;
++                uint64_t t0, t1, t2;
++                if( chunk_blocks > GCM_PIPE_BLOCKS )
++                    chunk_blocks = GCM_PIPE_BLOCKS;
++                chunk_len = chunk_blocks * 16;
++                c0 = ctr + 1;
++                memcpy( ctrblk, ctx->y, 12 );
++                PUT_UINT32_BE( c0, ctrblk, 12 );
++                t0 = ktime_get_ns();
++                if( airdrop_ce_aes_ctr128_begin_direct( ctx->fast_key, ctrblk,
++                                                        p, out_p,
++                                                        chunk_len ) != 0 )
++                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++                t1 = ktime_get_ns();
++                if( t1 >= t0 && t1 - t0 < 1000000000ull )
++                    gcm_diag_ce_ns += t1 - t0;
++                if( prev_out )
++                {
++                    gcm_ghash_blocks( ctx, prev_out, prev_blocks );
++                    t2 = ktime_get_ns();
++                    if( t2 >= t1 && t2 - t1 < 1000000000ull )
++                        gcm_diag_ghash_ns += t2 - t1;
++                }
++                else
++                    t2 = t1;
++                if( airdrop_ce_aes_ctr128_finish() != 0 )
++                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++                t0 = ktime_get_ns();
++                if( t0 >= t2 && t0 - t2 < 1000000000ull )
++                    gcm_diag_ce_ns += t0 - t2;
++                gcm_diag_ce_bytes += chunk_len;
++                prev_out = out_p;
++                prev_blocks = chunk_blocks;
++                ctr += (uint32_t)chunk_blocks;
++                p += chunk_len;
++                out_p += chunk_len;
++                length -= chunk_len;
++                done += chunk_blocks;
++            }
++            if( prev_out )
++            {
++                uint64_t tg0 = ktime_get_ns();
++                gcm_ghash_blocks( ctx, prev_out, prev_blocks );
++                uint64_t tg1 = ktime_get_ns();
++                if( tg1 >= tg0 && tg1 - tg0 < 1000000000ull )
++                    gcm_diag_ghash_ns += tg1 - tg0;
++            }
++            PUT_UINT32_BE( ctr, ctx->y, 12 );
++        }
++        else if( ctx->mode == MBEDTLS_GCM_DECRYPT && p != out_p &&
++                 ( ( (uintptr_t)out_p & 63u ) == 0 ) &&
++                 ( ( (uintptr_t)p + length <= (uintptr_t)out_p ) ||
++                   ( (uintptr_t)out_p + length <= (uintptr_t)p ) ) )
++        {
++            size_t ce_blocks = ( length / 64 ) * 4;
++            size_t ce_len = ce_blocks * 16;
++            unsigned char ctrblk[16] __attribute__((aligned(64)));
++            unsigned char c1[16], e1[16], c2[16], e2[16];
++            uint64_t t0, t1;
++
++            gcm_ctr_check( ctx, ctr + 1, p, c1, e1 );
++            gcm_ctr_check( ctx, ctr + (uint32_t)ce_blocks,
++                           p + ce_len - 16, c2, e2 );
++            memcpy( ctrblk, ctx->y, 12 );
++            PUT_UINT32_BE( ctr + 1, ctrblk, 12 );
++            t0 = ktime_get_ns();
++            if( airdrop_ce_aes_ctr128_begin_direct( ctx->fast_key, ctrblk,
++                                                    p, out_p, ce_len ) != 0 )
++                return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++            t1 = ktime_get_ns();
++            if( t1 >= t0 && t1 - t0 < 1000000000ull )
++            {
++                gcm_diag_ce_ns += t1 - t0;
++                gcm_diag_ce_begin_ns += t1 - t0;
++            }
+ 
+-        for( i = 16; i > 12; i-- )
+-            if( ++ctx->y[i - 1] != 0 )
+-                break;
++            t0 = ktime_get_ns();
++            gcm_ghash_blocks( ctx, p, ce_blocks );
++            t1 = ktime_get_ns();
++            if( t1 >= t0 && t1 - t0 < 1000000000ull )
++                gcm_diag_ghash_ns += t1 - t0;
++
++            t0 = ktime_get_ns();
++            if( airdrop_ce_aes_ctr128_finish() != 0 )
++                return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
++            t1 = ktime_get_ns();
++            if( t1 >= t0 && t1 - t0 < 1000000000ull )
++            {
++                gcm_diag_ce_ns += t1 - t0;
++                gcm_diag_ce_finish_ns += t1 - t0;
++            }
++            gcm_ctr_verify( out_p, e1 );
++            gcm_ctr_verify( out_p + ce_len - 16, e2 );
++            gcm_diag_ce_bytes += ce_len;
++            gcm_diag_ce_ip_bytes += ce_len;
++            ctr += (uint32_t)ce_blocks;
++            p += ce_len;
++            out_p += ce_len;
++            length -= ce_len;
++            PUT_UINT32_BE( ctr, ctx->y, 12 );
++        }
++        else
++        {
 +        size_t total_blocks = length / 16;
 +        size_t done = 0;
 +        while( done < total_blocks )
@@ -498,19 +676,19 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +            done += chunk_blocks;
 +        }
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
++        }
++#undef GCM_PIPE_BLOCKS
 +    }
-+
+ 
+-        if( ( ret = mbedtls_cipher_update( &ctx->cipher_ctx, ctx->y, 16, ectr,
+-                                   &olen ) ) != 0 )
 +    {
 +    uint64_t sw_t0 = ktime_get_ns();
 +    uint64_t sw_len = length;
 +    while( length >= 16 )
-     {
--        use_len = ( length < 16 ) ? length : 16;
++    {
 +        uint64_t p0, p1, e0, e1, b0, b1, o0, o1;
- 
--        for( i = 16; i > 12; i-- )
--            if( ++ctx->y[i - 1] != 0 )
--                break;
++
 +        ctr++;
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
 +
@@ -555,14 +733,12 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
 +        use_len = length;
 +        ctr++;
 +        PUT_UINT32_BE( ctr, ctx->y, 12 );
- 
--        if( ( ret = mbedtls_cipher_update( &ctx->cipher_ctx, ctx->y, 16, ectr,
--                                   &olen ) ) != 0 )
++
 +        if( ( ret = gcm_ecb( ctx, ctx->y, ectr ) ) != 0 )
          {
              return( ret );
          }
-@@ -399,10 +698,14 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
+@@ -399,10 +865,14 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
          }
  
          gcm_mult( ctx, ctx->buf, ctx->buf );
@@ -582,31 +758,101 @@ index 294a86d3d47d21d14053594ec36b8973d1034b5e..70c35217a254fe11f1605ee23a43f2bf
  
      return( 0 );
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758a1cf8e2f 100644
+index 08751693..e8548325 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-@@ -5659,7 +5659,11 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
+@@ -1669,6 +1669,12 @@ static int ssl_decrypt_buf( mbedtls_ssl_context *ssl )
+ 
+         dec_msg = ssl->in_msg;
+         dec_msg_result = ssl->in_msg;
++        if( ssl->in_msgtype == MBEDTLS_SSL_MSG_APPLICATION_DATA &&
++            ssl->in_dec != NULL && dec_msglen >= 64 &&
++            ( ( (uintptr_t)ssl->in_dec & 63u ) == 0 ) )
++        {
++            dec_msg_result = ssl->in_dec;
++        }
+         ssl->in_msglen = dec_msglen;
+ 
+         memcpy( add_data, ssl->in_ctr, 8 );
+@@ -1709,6 +1715,9 @@ static int ssl_decrypt_buf( mbedtls_ssl_context *ssl )
+         }
+         auth_done++;
+ 
++        if( dec_msg_result != dec_msg )
++            ssl->in_plain = dec_msg_result;
++
+         if( olen != dec_msglen )
+         {
+             MBEDTLS_SSL_DEBUG_MSG( 1, ( "should never happen" ) );
+@@ -3692,6 +3701,8 @@ static int ssl_prepare_record_content( mbedtls_ssl_context *ssl )
+ {
+     int ret, done = 0;
+ 
++    ssl->in_plain = NULL;
++
+     MBEDTLS_SSL_DEBUG_BUF( 4, "input record from network",
+                    ssl->in_hdr, mbedtls_ssl_hdr_len( ssl ) + ssl->in_msglen );
+ 
+@@ -5659,13 +5670,51 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
      /*
       * Prepare base structures
       */
 -    if( ( ssl-> in_buf = mbedtls_calloc( 1, len ) ) == NULL ||
-+    /* Shift the input buffer by 3 bytes so ssl->in_msg (in_buf + 13) is
-+     * 4-byte aligned.  The D1s CE AES-CTR engine requires aligned source and
-+     * destination pointers; without this every TLS record has to be copied
-+     * into the CE bounce buffer before decryption. */
-+    if( ( ssl-> in_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL ||
-         ( ssl->out_buf = mbedtls_calloc( 1, len ) ) == NULL )
-     {
-         MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
-@@ -5667,6 +5671,7 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
-         ssl->in_buf = NULL;
-         return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
+-        ( ssl->out_buf = mbedtls_calloc( 1, len ) ) == NULL )
+-    {
+-        MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
+-        mbedtls_free( ssl->in_buf );
+-        ssl->in_buf = NULL;
+-        return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
++    /* Align TLS 1.2 GCM receive payload (in_msg = in_buf + 13 + explicit IV
++     * 8) and out_msg (out_buf + 13) to a 64-byte cache line so the CE
++     * AES-CTR engine can decrypt received GCM records in place and write sent
++     * GCM ciphertext directly into out_msg when the chunk length covers whole
++     * cache lines.  Each original allocation pointer is stored 32 bytes before
++     * the aligned in_msg (i.e. in_buf - 11) / 24 bytes before out_msg (out_buf
++     * - 11), outside the TLS record header area, and recovered in
++     * mbedtls_ssl_free(). */
++    {
++        unsigned char *in_raw = mbedtls_calloc( 1, len + 64 + 32 );
++        unsigned char *out_raw = mbedtls_calloc( 1, len + 64 + 24 );
++        unsigned char *dec_raw = mbedtls_calloc( 1, len + 64 + 24 );
++        if( in_raw == NULL || out_raw == NULL || dec_raw == NULL )
++        {
++            MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
++            if( in_raw != NULL )
++                mbedtls_free( in_raw );
++            if( out_raw != NULL )
++                mbedtls_free( out_raw );
++            if( dec_raw != NULL )
++                mbedtls_free( dec_raw );
++            ssl->in_buf = NULL;
++            ssl->out_buf = NULL;
++            ssl->in_dec = NULL;
++            return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
++        }
++        {
++            uintptr_t in_msg_addr =
++                ( (uintptr_t)in_raw + 32u + 63u ) & ~(uintptr_t)63u;
++            *(unsigned char **)(in_msg_addr - 32u) = in_raw;
++            ssl->in_buf = (unsigned char *)(in_msg_addr - 21u);
++        }
++        {
++            uintptr_t out_msg_addr =
++                ( (uintptr_t)out_raw + 24u + 63u ) & ~(uintptr_t)63u;
++            *(unsigned char **)(out_msg_addr - 24u) = out_raw;
++            ssl->out_buf = (unsigned char *)(out_msg_addr - 13u);
++        }
++        {
++            uintptr_t dec_addr =
++                ( (uintptr_t)dec_raw + 24u + 63u ) & ~(uintptr_t)63u;
++            *(unsigned char **)(dec_addr - 24u) = dec_raw;
++            ssl->in_dec = (unsigned char *)dec_addr;
++            ssl->in_plain = NULL;
++        }
      }
-+    ssl->in_buf += 3;
  
  #if defined(MBEDTLS_SSL_PROTO_DTLS)
-     if( conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM )
-@@ -6826,7 +6831,7 @@ static int ssl_check_ctr_renegotiate( mbedtls_ssl_context *ssl )
+@@ -6826,7 +6875,7 @@ static int ssl_check_ctr_renegotiate( mbedtls_ssl_context *ssl )
  /*
   * Receive application data decrypted from the SSL layer
   */
@@ -615,7 +861,17 @@ index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758
  {
      int ret;
      size_t n;
-@@ -7119,7 +7124,14 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
+@@ -7091,7 +7140,8 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
+             return( MBEDTLS_ERR_SSL_UNEXPECTED_MESSAGE );
+         }
+ 
+-        ssl->in_offt = ssl->in_msg;
++        ssl->in_offt = ( ssl->in_plain != NULL ) ? ssl->in_plain
++                                                  : ssl->in_msg;
+ 
+         /* We're going to return something now, cancel timer,
+          * except if handshake (renegotiation) is in progress */
+@@ -7119,7 +7169,14 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
      n = ( len < ssl->in_msglen )
          ? len : ssl->in_msglen;
  
@@ -631,7 +887,7 @@ index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758
      ssl->in_msglen -= n;
  
      if( ssl->in_msglen == 0 )
-@@ -7139,6 +7151,23 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
+@@ -7139,6 +7196,23 @@ int mbedtls_ssl_read( mbedtls_ssl_context *ssl, unsigned char *buf, size_t len )
      return( (int) n );
  }
  
@@ -655,17 +911,34 @@ index 08751693256db2ea962b6f2a88a3b1faca4141e2..1c9644dc198b58ad3b2c26fbddc7a758
  /*
   * Send application data to be encrypted by the SSL layer,
   * taking care of max fragment length and buffer size
-@@ -7448,7 +7477,7 @@ void mbedtls_ssl_free( mbedtls_ssl_context *ssl )
+@@ -7441,14 +7515,23 @@ void mbedtls_ssl_free( mbedtls_ssl_context *ssl )
+ 
+     if( ssl->out_buf != NULL )
+     {
++        unsigned char *out_raw = *(unsigned char **)(ssl->out_buf - 11);
+         mbedtls_zeroize( ssl->out_buf, MBEDTLS_SSL_BUFFER_LEN );
+-        mbedtls_free( ssl->out_buf );
++        mbedtls_free( out_raw );
+     }
+ 
      if( ssl->in_buf != NULL )
      {
++        unsigned char *in_raw = *(unsigned char **)(ssl->in_buf - 11);
          mbedtls_zeroize( ssl->in_buf, MBEDTLS_SSL_BUFFER_LEN );
 -        mbedtls_free( ssl->in_buf );
-+        mbedtls_free( ssl->in_buf - 3 );
++        mbedtls_free( in_raw );
++    }
++
++    if( ssl->in_dec != NULL )
++    {
++        unsigned char *dec_raw = *(unsigned char **)(ssl->in_dec - 24);
++        mbedtls_zeroize( ssl->in_dec, MBEDTLS_SSL_BUFFER_LEN );
++        mbedtls_free( dec_raw );
      }
  
  #if defined(MBEDTLS_ZLIB_SUPPORT)
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
-index eda11dc88215fa8a0fa25de9479caa84850214cf..91c38233ff571e5ebcbc129b632472ecd391137f 100644
+index eda11dc8..91c38233 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/ipv6/ip6.c
 @@ -40,6 +40,7 @@
@@ -697,7 +970,7 @@ index eda11dc88215fa8a0fa25de9479caa84850214cf..91c38233ff571e5ebcbc129b632472ec
      }
    }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
-index 005007eb73d8fda393c63c5eea59e76e803f4d56..cd37366bd4d900ce5a503ec392699b12266a2aee 100755
+index 005007eb..cd37366b 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp.c
 @@ -235,12 +235,14 @@ tcp_free_listen(struct tcp_pcb *pcb)
@@ -764,7 +1037,7 @@ index 005007eb73d8fda393c63c5eea59e76e803f4d56..cd37366bd4d900ce5a503ec392699b12
      pcb->cwnd = 1;
      pcb->tmr = tcp_ticks;
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
-index 428a6f48da78aa4afcf54287ccf5c512e52cd779..4a559fb22d45e3547c94618d6cda9624ab1a34f7 100644
+index 428a6f48..4a559fb2 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_in.c
 @@ -80,6 +80,109 @@ static u16_t tcp_optidx;
@@ -1026,7 +1299,7 @@ index 428a6f48da78aa4afcf54287ccf5c512e52cd779..4a559fb22d45e3547c94618d6cda9624
            break;
  #endif /* LWIP_WND_SCALE */
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
-index 724df1097ca42f794253f49788188cd8b1871612..ff26ab35f414edf59c93c86e8a9c80851ea1bf93 100644
+index 724df109..ff26ab35 100644
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/core/tcp_out.c
 @@ -61,6 +61,7 @@
@@ -1237,7 +1510,7 @@ index 724df1097ca42f794253f49788188cd8b1871612..ff26ab35f414edf59c93c86e8a9c8085
      pcb->rcv_ann_right_edge = pcb->rcv_nxt + pcb->rcv_ann_wnd;
    }
 diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-index 718bec8267de65bbd8349a02a5ec91b23b8a4809..1befd1aeb96c698e99fdb6041b61b2ee75a79faa 100755
+index 718bec82..bfa457a7 100755
 --- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 +++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
 @@ -306,6 +306,12 @@
@@ -1276,7 +1549,7 @@ index 718bec8267de65bbd8349a02a5ec91b23b8a4809..1befd1aeb96c698e99fdb6041b61b2ee
 +#define TCP_SLOW_INTERVAL           500
 +#endif
 +#define LWIP_WND_SCALE              1
-+#define TCP_RCV_SCALE               5
++#define TCP_RCV_SCALE               6
  
  /* TCP Maximum segment size. */
  #define TCP_MSS                     1460
@@ -1331,220 +1604,3 @@ index 718bec8267de65bbd8349a02a5ec91b23b8a4809..1befd1aeb96c698e99fdb6041b61b2ee
  #endif
  
  /* ---------- IP options ---------- */
-diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-index 70c35217..a4bf7662 100644
---- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-+++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-@@ -565,6 +565,74 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
- 
-     if( ctx->fast_aes && ctx->hw_ctr > 0 && length >= 64 )
-     {
-+        /* Encrypt: pipeline CE AES-CTR of chunk N+1 with CPU GHASH of chunk N.
-+         * GHASH only reads the already-returned ciphertext of the previous
-+         * chunk while the CE DMA writes the shared bounce buffer for the next
-+         * chunk, so the two engines overlap without changing the record
-+         * format or tag. Decrypt keeps its existing overlap below. */
-+#define GCM_PIPE_BLOCKS 256u
-+        if( ctx->mode != MBEDTLS_GCM_DECRYPT &&
-+            length >= (size_t)(2 * GCM_PIPE_BLOCKS) * 16 )
-+        {
-+            size_t total_blocks = length / 16;
-+            size_t done = 0;
-+            const unsigned char *prev_out = NULL;
-+            size_t prev_blocks = 0;
-+            while( done < total_blocks )
-+            {
-+                size_t chunk_blocks = total_blocks - done;
-+                size_t chunk_len;
-+                unsigned char ctrblk[16] __attribute__((aligned(64)));
-+                uint32_t c0;
-+                uint64_t t0, t1, t2;
-+                if( chunk_blocks > GCM_PIPE_BLOCKS )
-+                    chunk_blocks = GCM_PIPE_BLOCKS;
-+                chunk_len = chunk_blocks * 16;
-+                c0 = ctr + 1;
-+                memcpy( ctrblk, ctx->y, 12 );
-+                PUT_UINT32_BE( c0, ctrblk, 12 );
-+                t0 = ktime_get_ns();
-+                if( airdrop_ce_aes_ctr128_begin( ctx->fast_key, ctrblk, p, out_p,
-+                                                 chunk_len ) != 0 )
-+                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
-+                t1 = ktime_get_ns();
-+                if( t1 >= t0 && t1 - t0 < 1000000000ull )
-+                    gcm_diag_ce_ns += t1 - t0;
-+                if( prev_out )
-+                {
-+                    gcm_ghash_blocks( ctx, prev_out, prev_blocks );
-+                    t2 = ktime_get_ns();
-+                    if( t2 >= t1 && t2 - t1 < 1000000000ull )
-+                        gcm_diag_ghash_ns += t2 - t1;
-+                }
-+                else
-+                    t2 = t1;
-+                if( airdrop_ce_aes_ctr128_finish() != 0 )
-+                    return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
-+                t0 = ktime_get_ns();
-+                if( t0 >= t2 && t0 - t2 < 1000000000ull )
-+                    gcm_diag_ce_ns += t0 - t2;
-+                gcm_diag_ce_bytes += chunk_len;
-+                prev_out = out_p;
-+                prev_blocks = chunk_blocks;
-+                ctr += (uint32_t)chunk_blocks;
-+                p += chunk_len;
-+                out_p += chunk_len;
-+                length -= chunk_len;
-+                done += chunk_blocks;
-+            }
-+            if( prev_out )
-+            {
-+                uint64_t tg0 = ktime_get_ns();
-+                gcm_ghash_blocks( ctx, prev_out, prev_blocks );
-+                uint64_t tg1 = ktime_get_ns();
-+                if( tg1 >= tg0 && tg1 - tg0 < 1000000000ull )
-+                    gcm_diag_ghash_ns += tg1 - tg0;
-+            }
-+            PUT_UINT32_BE( ctr, ctx->y, 12 );
-+        }
-+        else
-+        {
-         size_t total_blocks = length / 16;
-         size_t done = 0;
-         while( done < total_blocks )
-@@ -629,6 +697,8 @@ int mbedtls_gcm_update( mbedtls_gcm_context *ctx,
-             done += chunk_blocks;
-         }
-         PUT_UINT32_BE( ctr, ctx->y, 12 );
-+        }
-+#undef GCM_PIPE_BLOCKS
-     }
- 
-     {
-diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-index 1c9644dc..bd876388 100644
---- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-+++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-@@ -5659,12 +5659,12 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
-     /*
-      * Prepare base structures
-      */
--    /* Shift the input buffer by 3 bytes so ssl->in_msg (in_buf + 13) is
--     * 4-byte aligned.  The D1s CE AES-CTR engine requires aligned source and
--     * destination pointers; without this every TLS record has to be copied
--     * into the CE bounce buffer before decryption. */
-+    /* Shift both input and output buffers by 3 bytes so ssl->in_msg and
-+     * ssl->out_msg (buf + 13) are 4-byte aligned.  The D1s CE AES-CTR engine
-+     * requires aligned source and destination pointers; without this every TLS
-+     * record is copied into the CE bounce buffer before decryption/encryption. */
-     if( ( ssl-> in_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL ||
--        ( ssl->out_buf = mbedtls_calloc( 1, len ) ) == NULL )
-+        ( ssl->out_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL )
-     {
-         MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
-         mbedtls_free( ssl->in_buf );
-@@ -5672,6 +5672,7 @@ int mbedtls_ssl_setup( mbedtls_ssl_context *ssl,
-         return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
-     }
-     ssl->in_buf += 3;
-+    ssl->out_buf += 3;
- 
- #if defined(MBEDTLS_SSL_PROTO_DTLS)
-     if( conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM )
-@@ -7471,7 +7472,7 @@ void mbedtls_ssl_free( mbedtls_ssl_context *ssl )
-     if( ssl->out_buf != NULL )
-     {
-         mbedtls_zeroize( ssl->out_buf, MBEDTLS_SSL_BUFFER_LEN );
--        mbedtls_free( ssl->out_buf );
-+        mbedtls_free( ssl->out_buf - 3 );
-     }
- 
-     if( ssl->in_buf != NULL )
-diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
---- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-+++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/gcm.c
-@@ -592,8 +592,9 @@
-                 memcpy( ctrblk, ctx->y, 12 );
-                 PUT_UINT32_BE( c0, ctrblk, 12 );
-                 t0 = ktime_get_ns();
--                if( airdrop_ce_aes_ctr128_begin( ctx->fast_key, ctrblk, p, out_p,
--                                                 chunk_len ) != 0 )
-+                if( airdrop_ce_aes_ctr128_begin_direct( ctx->fast_key, ctrblk,
-+                                                        p, out_p,
-+                                                        chunk_len ) != 0 )
-                     return( MBEDTLS_ERR_GCM_HW_ACCEL_FAILED );
-                 t1 = ktime_get_ns();
-                 if( t1 >= t0 && t1 - t0 < 1000000000ull )
-diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
---- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-+++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/apps/mbedtls/library/ssl_tls.c
-@@ -5659,20 +5659,34 @@
-     /*
-      * Prepare base structures
-      */
--    /* Shift both input and output buffers by 3 bytes so ssl->in_msg and
--     * ssl->out_msg (buf + 13) are 4-byte aligned.  The D1s CE AES-CTR engine
--     * requires aligned source and destination pointers; without this every TLS
--     * record is copied into the CE bounce buffer before decryption/encryption. */
--    if( ( ssl-> in_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL ||
--        ( ssl->out_buf = mbedtls_calloc( 1, len + 3 ) ) == NULL )
--    {
--        MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
--        mbedtls_free( ssl->in_buf );
--        ssl->in_buf = NULL;
--        return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
--    }
--    ssl->in_buf += 3;
--    ssl->out_buf += 3;
-+    /* Keep the input 4-byte aligned (in_msg = in_buf + 13) for the CE source
-+     * pointer.  Align out_msg (out_buf + 13) to a 64-byte cache line so the
-+     * CE AES-CTR engine can write GCM ciphertext directly into out_msg when
-+     * the chunk length covers whole cache lines.  The original allocation
-+     * pointer is stored 24 bytes before out_msg (out_buf - 11, outside the
-+     * TLS record header area) and recovered in mbedtls_ssl_free(). */
-+    {
-+        unsigned char *in_raw = mbedtls_calloc( 1, len + 3 );
-+        unsigned char *out_raw = mbedtls_calloc( 1, len + 64 + 24 );
-+        if( in_raw == NULL || out_raw == NULL )
-+        {
-+            MBEDTLS_SSL_DEBUG_MSG( 1, ( "alloc(%d bytes) failed", len ) );
-+            if( in_raw != NULL )
-+                mbedtls_free( in_raw );
-+            if( out_raw != NULL )
-+                mbedtls_free( out_raw );
-+            ssl->in_buf = NULL;
-+            ssl->out_buf = NULL;
-+            return( MBEDTLS_ERR_SSL_ALLOC_FAILED );
-+        }
-+        ssl->in_buf = in_raw + 3;
-+        {
-+            uintptr_t out_msg_addr =
-+                ( (uintptr_t)out_raw + 24u + 63u ) & ~(uintptr_t)63u;
-+            *(unsigned char **)(out_msg_addr - 24u) = out_raw;
-+            ssl->out_buf = (unsigned char *)(out_msg_addr - 13u);
-+        }
-+    }
- 
- #if defined(MBEDTLS_SSL_PROTO_DTLS)
-     if( conf->transport == MBEDTLS_SSL_TRANSPORT_DATAGRAM )
-@@ -7471,8 +7485,9 @@
- 
-     if( ssl->out_buf != NULL )
-     {
-+        unsigned char *out_raw = *(unsigned char **)(ssl->out_buf - 11);
-         mbedtls_zeroize( ssl->out_buf, MBEDTLS_SSL_BUFFER_LEN );
--        mbedtls_free( ssl->out_buf - 3 );
-+        mbedtls_free( out_raw );
-     }
- 
-     if( ssl->in_buf != NULL )
-diff --git a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
---- a/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-+++ b/ekernel/components/thirdparty/net/rt-thread/lwip/src/lwipopts.h
-@@ -373,7 +373,7 @@
- #define TCP_SLOW_INTERVAL           500
- #endif
- #define LWIP_WND_SCALE              1
--#define TCP_RCV_SCALE               5
-+#define TCP_RCV_SCALE               6
- 
- /* TCP Maximum segment size. */
- #define TCP_MSS                     1460

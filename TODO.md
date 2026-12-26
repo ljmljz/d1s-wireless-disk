@@ -1,24 +1,24 @@
-> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp311 80 MB = 8.570 s / 10.247 MB/s（perf `total_MBps=11.37`、`open_MBps=12.01`，全程 15 槽、`open_pct=94%`；server 3.37 s、main 1.43 s、RX 1.73 s；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 首次在 80 MB 单次 15 槽样本突破 10 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
+> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
 ## 当前重点（按优先级）
 
 1. [ ] **复测稳定性与场景覆盖**
-   - 9 槽（及 5 槽）场景复测 RX exp311 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
-   - TX 回归：当前热路径 `-O2` 与 RX exp298–311 改动后，确认 TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。
-   - 多次采样取中位数，确认 RX 10.25 MB/s（exp311）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动；完成 100 MB×5 验收。
+   - 9 槽（及 5 槽）场景复测 RX exp315 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
+   - TX 回归：当前热路径 `-O2` 与 RX exp298–315 改动后，确认 TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。
+   - 多次采样取中位数，确认 RX 11.02 MB/s（exp315）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动；完成 100 MB×5 验收。
 2. [ ] **继续降低 RX 单核 CPU（当前主瓶颈）**
-   - server（exp311 3.37 s / 80 MB）：GHASH 约 2.06 s、CE 等待约 1.16 s、storage `copy_ms` 275 ms（已从 435 降下）、`feed_ms` 530 ms。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；可继续评估减少 CE 拷贝/等待、mbedTLS/HTTP 开销或明确单核上限。
-   - main（exp311 1.43 s）：`bridge_us≈477 ms`、`tap_us≈252 ms`、`flush_ms≈288 ms`、`reorder_ms≈24 ms`、mDNS/AirDrop/WebUI≈55 ms。剩余热点在 bridge 解析/拷贝、reorder 与 tap USB ACK 提交。
-   - RX 线程（1.73 s）：已关闭未使用的质量/路径统计、enqueue 去锁与错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析。
-   - 评估 CE 解密输出直接落目标缓冲（需避免与 GHASH 的输入竞态或拷贝）及 ACK 批量提交；TX 回归与 9 槽数据不可遗漏。
+   - server（exp315 2.83 s / 80 MB）：GHASH 约 2.04 s、CE `ce_ms=601 ms`（其中 `csrc=441 ms` 是密文 dcache 到 DRAM 的必需回写、`cfg=41 ms`、`wait=6 ms`、`inv=6 ms`）、HTTP/feed≈0.3 s。解密回拷与 CE 忙等已消除；GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；余下可评估 GHASH 访存/指令优化与密文写回重叠（跨记录流水），否则接近单核上限。
+   - main（exp315 1.50 s）：`bridge_us≈487 ms`、`tap_us≈214 ms`、`flush_ms≈268 ms`、`reorder_ms≈29 ms`、mDNS/AirDrop/WebUI≈54 ms。剩余热点在 bridge 解析/拷贝、reorder 与 tap USB ACK 提交。
+   - RX 线程（1.52 s）：已关闭未使用的质量/路径统计、enqueue 去锁与错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析。
+   - SD 线程（1.54 s）：每 256 KiB 写后忙等卡编程约占 1.5 s CPU；`drop_sd` 优先级 20 必须保留（exp316 降为 23 导致 `wait_ms=964`、`fwrite_us=10.4 s`，已回退）。TX 回归与 9 槽数据不可遗漏。
 3. [ ] **TX 继续优化（保持不回退）**
    - 90 MB 级发送仍受 AWDL 时隙/重传/TCP 节奏影响；在不破坏 15 槽最佳与 `ba_holes=0` 前提下，优化 `frame→g_txb→URB` 剩余拷贝与发送线程读/加密重叠。
    - 任何调度/MIF/BA/RX 聚合/RX 重排/`g_rx_ba_enable` 改动必须单独 A/B，并回归 TX。
 4. [ ] **10 MB/s 验收**
    - 100 MB 不可压缩单文件 × 5 次，双向中位数 ≥10 MB/s；SHA-256 与发送资源一致；无 `.part`、无崩溃、堆/CPU 水位可复现（见 [07-performance.md](docs/07-performance.md) §2.3）。
-   - RX 80 MB 单次 15 槽样本已达 10.25 MB/s（perf `total_MBps=11.37`，exp311）；稳定 10 MB/s 仍需 100 MB×5 与 9/5 槽场景验证。
+   - RX 80 MB 单次 15 槽样本已达 11.02 MB/s（perf `total_MBps=12.09`，exp315）；稳定 10 MB/s 仍需 100 MB×5 与 9/5 槽场景验证。
 5. [ ] **长时稳定性**
    - 连续多次传输、空闲后唤醒、MGMT/TX bulk-OUT `-116`、USB0 gadget 偶发断言、TLS 握手阶段 slab 堆异常回归。
    - 观察堆峰值/碎片与 `rxdrop`、`txfail`、`usb errs/timeouts`。
@@ -74,7 +74,7 @@
 | # | 风险 | 影响 | 缓解 / 现状 |
 |---|---|---|---|
 | R1 | iPhone AWDL 时隙占空比自行切换（15/9/5/3） | 整段吞吐波动大，低占空比下难达 10 MB/s | 只能提高窗内效率；按槽位分组报告，不依赖强制调度 |
-| R2 | D1s 单核 CPU 饱和 | RX 继续提速受限（exp311 server 3.37 s、main 1.43 s、RX 1.73 s） | 优先削减 GHASH/CE、main/RX 开销；每轮对比 CPU 子项 |
+| R2 | D1s 单核 CPU 饱和 | RX 继续提速受限（exp315 server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s、`idle=7%`） | 优先削减 GHASH/CE 回写、main/RX/SD 开销；每轮对比 CPU 子项 |
 | R3 | 大内存配置触发 slab 堆 page fault | `/Upload` TLS 握手崩溃 | 保守增配并真机复测；历史失败配置见 07 §0.2 |
 | R4 | USB bulk-OUT `-116`/gadget 断言 | 设备消失/上传失败 | 首帧/失败 `clear_halt`+重试、超时 250 ms；串口/FEL 恢复 |
 | R5 | 64 MB DDR 内存紧张 | 大缓冲/多连接易碎片或失败 | 流式处理、限额；监控堆峰值；避免盲目扩大 pbuf/SD 池 |
@@ -87,7 +87,7 @@
 ## 已完成里程碑（摘要）
 
 - **板卡与系统**：F133 独立工程、SD 启动、UART0/CH343、D2 LED、FEL 写 SD、串口 `sfw` 升级；SDC0 TF 卡与 USB1 Host（EHCI）稳定工作。
-- **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计/storage SD 块快速拷贝；80 MB 达 **8.570 s / 10.247 MB/s**（exp311，单次 15 槽，perf `total_MBps=11.37`）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
+- **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计/storage SD 块快速拷贝 → TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简；80 MB 达 **7.970 s / 11.020 MB/s**（exp315，单次 15 槽，perf `total_MBps=12.09`、`open_MBps=12.87`）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
 - **AirDrop TX（2026-12-23 → 2026-12-25）**：1.06 MB/s 基线 → Kestrel `WD_PAGE`/256 KiB 对齐 SD 读/2 MB sndbuf/TX guard/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退 → raw TX 快速路径、32→64 KiB URB、CE/GHASH 流水、lwIP 背压、pbuf 零拷贝队列、CE 直接写目标缓冲；80 MB 达 **12.557 s / 6.931 MB/s**（exp297）。详见 [docs/07-performance.md](docs/07-performance.md) §1.4。
 - **RTL8852CU 驱动与 BT/BLE**：从 RTL8822CU 迁移独立 Kestrel 驱动；定位并修复早期 bulk-IN drain/连续 sink 接管导致的 ACK/BA 回归（exp158）；完成 BT 固件/共存/LE 广播，iPhone 真机发现并收发。详见 [docs/07-performance.md](docs/07-performance.md) §1.2 与 [DEBUG.md](DEBUG.md)。
 - **测试与诊断**：`[perf] summary/main/gcrypto/tasks`、`[storage]` 细项、`tcptx/txstats/brx/rxreorder/rxagg` 计数器；宿主机单测与串口/日志复现流程。详见 [DEBUG.md](DEBUG.md) 与 [docs/07-performance.md](docs/07-performance.md) §2.4。

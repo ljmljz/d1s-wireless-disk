@@ -262,6 +262,21 @@ extern volatile uint32_t lwip_tcp_ack_delay_flush;
 extern volatile int lwip_tcp_ack_immediate;
 extern volatile uint64_t gcm_diag_ghash_ns;
 extern volatile uint64_t gcm_diag_ce_ns;
+extern volatile uint64_t gcm_diag_ce_begin_ns;
+extern volatile uint64_t gcm_diag_ce_finish_ns;
+extern volatile uint64_t gcm_diag_ce_ip_bytes;
+extern volatile uint64_t gcm_diag_ip_checks;
+extern volatile uint64_t gcm_diag_ip_bad;
+extern volatile uint64_t ce_diag_cfg_ns;
+extern volatile uint64_t ce_diag_iv_ns;
+extern volatile uint64_t ce_diag_csrc_ns;
+extern volatile uint64_t ce_diag_cdst_ns;
+extern volatile uint64_t ce_diag_ctask_ns;
+extern volatile uint64_t ce_diag_start_ns;
+extern volatile uint64_t ce_diag_wait_ns;
+extern volatile uint64_t ce_diag_inv_ns;
+extern volatile uint64_t ce_diag_tail_ns;
+extern volatile uint64_t ce_diag_calls;
 extern volatile uint64_t gcm_diag_sw_ns;
 extern volatile uint64_t gcm_diag_ce_bytes;
 extern volatile uint64_t gcm_diag_sw_bytes;
@@ -781,13 +796,32 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             (int)cur.snr_min, (int)cur.snr_max);
     fprintf(stderr,
             "[perf] gcrypto ghash_ms=%llu ce_ms=%llu sw_ms=%llu "
+            "ceb_ms=%llu cef_ms=%llu ce_ip=%llu ip_chk=%llu/%llu "
             "ce_bytes=%llu sw_bytes=%llu updates=%llu\n",
             (unsigned long long)(gcm_diag_ghash_ns / 1000000ull),
             (unsigned long long)(gcm_diag_ce_ns / 1000000ull),
             (unsigned long long)(gcm_diag_sw_ns / 1000000ull),
+            (unsigned long long)(gcm_diag_ce_begin_ns / 1000000ull),
+            (unsigned long long)(gcm_diag_ce_finish_ns / 1000000ull),
+            (unsigned long long)gcm_diag_ce_ip_bytes,
+            (unsigned long long)gcm_diag_ip_bad,
+            (unsigned long long)gcm_diag_ip_checks,
             (unsigned long long)gcm_diag_ce_bytes,
             (unsigned long long)gcm_diag_sw_bytes,
             (unsigned long long)gcm_diag_updates);
+    fprintf(stderr,
+            "[perf] ced cfg=%llu iv=%llu csrc=%llu cdst=%llu ctask=%llu "
+            "start=%llu wait=%llu inv=%llu tail=%llu calls=%llu\n",
+            (unsigned long long)(ce_diag_cfg_ns / 1000000ull),
+            (unsigned long long)(ce_diag_iv_ns / 1000000ull),
+            (unsigned long long)(ce_diag_csrc_ns / 1000000ull),
+            (unsigned long long)(ce_diag_cdst_ns / 1000000ull),
+            (unsigned long long)(ce_diag_ctask_ns / 1000000ull),
+            (unsigned long long)(ce_diag_start_ns / 1000000ull),
+            (unsigned long long)(ce_diag_wait_ns / 1000000ull),
+            (unsigned long long)(ce_diag_inv_ns / 1000000ull),
+            (unsigned long long)(ce_diag_tail_ns / 1000000ull),
+            (unsigned long long)ce_diag_calls);
     {
         unsigned rr1 = 0, rr2 = 0;
         for (unsigned r = 1; r < 512; r++) {
