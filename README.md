@@ -19,7 +19,9 @@
 > - **尚待完成**：9/5 槽场景复测、`-O2` 与 RX 改动后的 TX 回归、100 MB × 5 次稳定性/校验；11.02 MB/s 是 80 MB 单次 15 槽结果，尚不能当作稳定指标（需 100 MB×5 中位数与多场景验证）。
 > - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算 → join 头尾缓存、错位快速拷贝 `airdrop_fast_copy`（RX 环/TCP join/storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁与 reorder/sched 缓存 → **TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简（exp315）**。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
 >
-> 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
+> 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md) 是 PC 副屏（USB Display / 仪表盘 / AirDrop 文件同步）规划与设计；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
+>
+> **新分支规划（`pc-secondary-display-airdrop`，基于 `ec20a9d`）**：D1s 通过 USB0 OTG 连接 PC，实现 USB 副屏（7 寸 RGB 800×480 先行、9.2 寸 MIPI 预留）、PC 指标仪表盘（主题/静态与动态背景）以及 AirDrop 文件经 USB 同步到 PC 指定目录；详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。既有 AirDrop RX/TX 基线代码与性能约束保持不变。
 
 ## 硬件与接法
 
