@@ -11,7 +11,7 @@
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
-> | **RX（RTL8822CU `0bda:c82c`）** | **16.480 s / 5.329 MB/s**（exp320）；exp323 9–15 槽级 `open_MBps=7.76` | exp320 / exp323 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + 8×16 KiB 异步 bulk-IN URB 环：exp320 16.480 s / 5.329 MB/s（15/15 槽、`open_MBps=6.17`、`commit=1 rc=0`、`usb crc=0/timeouts=0`）；**exp323 19.670 s / 4.465 MB/s（9–15 槽、`open_pct=62%`、`slots_avg=9.76`）达当前最高 `open_MBps=7.76`、rate `0x3f/0x3e`（MCS9/8）**；exp321 硬件 BlockAck responder 校验回归 17.840 s / 4.923 MB/s（`hw_ba=1`）；exp322 RX 聚合 0x05/32 KB 反例已回退 |
+> | **RX（RTL8822CU `0bda:c82c`）** | **13.110 s / 6.699 MB/s**（perf `total=7.39`、`open=7.85`） | exp324 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + 8×16 KiB 异步 bulk-IN URB 环：exp324 15/15 槽、`open_pct=94%`，`commit=1 rc=0`、`usb crc=0/timeouts=0`、rate `0x3f/0x3e`（VHT2SS MCS9/8）；exp323 9–15 槽复测 19.670 s / 4.465 MB/s（`open_MBps=7.76`）；exp320 16.480 s / 5.329 MB/s（15/15 槽、`open_MBps=6.17`）；exp321 硬件 BlockAck 校验回归 17.840 s / 4.923 MB/s（`hw_ba=1`）；exp322 RX 聚合 0x05/32 KB 反例已回退 |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 >
 > - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
