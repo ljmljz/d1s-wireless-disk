@@ -191,52 +191,41 @@ public:
   }
   void rx_loop(int buf_size, int n_xfers, const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override {
-    unsigned workers = n_xfers > 0 ? (unsigned)n_xfers : 1U;
-    if (workers > 16U)
-      workers = 16U;
     if (buf_size < 512) buf_size = 512;
-    auto worker = [&]() {
-      std::vector<uint8_t> buf((size_t)buf_size);
-      while (!should_stop()) {
-        uint32_t act = 0;
-        /* Long timeout: Melis' synchronous usb_bulk_msg() timeout path calls
-         * hcd_ops_unlink_urb in EHCI and has hit a load page fault under
-         * concurrent USB traffic (historic exp106). Normal traffic returns
-         * immediately; only an idle window waits, so avoid 500 ms unlink
-         * churn. */
-        int rc = rtl8822cu_usb_wifi_bulk_in(info_.ep_in, buf.data(),
-                                            (uint32_t)buf_size, 5000, &act);
-        if (rc == 0 && act > 0) {
-          rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
-          rx_bytes_.fetch_add(act, std::memory_order_relaxed);
-          uint32_t prev = rx_max_len_.load(std::memory_order_relaxed);
-          while (act > prev &&
-                 !rx_max_len_.compare_exchange_weak(prev, act,
-                                                    std::memory_order_relaxed))
-            ;
-          {
-            std::lock_guard<std::mutex> lk(rx_parse_mu);
-            on_data(buf.data(), (int)act);
-          }
-          if (rx_notify_) rx_notify_();
-        } else if (rc == -110) {
-          rx_timeouts_.fetch_add(1, std::memory_order_relaxed);
-        } else if (rc != 0) {
-          rx_errs_.fetch_add(1, std::memory_order_relaxed);
-          usleep(2000);
-        }
-      }
+    struct RxLoopCtx {
+      MelisTransport *self;
+      const std::function<void(const uint8_t *, int)> *on_data;
+      const std::function<bool()> *should_stop;
     };
-    if (workers == 1U) {
-      worker();
-      return;
+    RxLoopCtx c{this, &on_data, &should_stop};
+    auto data_cb = +[](const uint8_t *data, uint32_t len, void *p) {
+      RxLoopCtx *cc = static_cast<RxLoopCtx *>(p);
+      MelisTransport *self = cc->self;
+      self->rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
+      self->rx_bytes_.fetch_add(len, std::memory_order_relaxed);
+      uint32_t prev = self->rx_max_len_.load(std::memory_order_relaxed);
+      while (len > prev &&
+             !self->rx_max_len_.compare_exchange_weak(
+                 prev, len, std::memory_order_relaxed))
+        ;
+      {
+        std::lock_guard<std::mutex> lk(self->rx_parse_mu);
+        if (cc->on_data && *cc->on_data)
+          (*cc->on_data)(data, (int)len);
+      }
+      if (self->rx_notify_)
+        self->rx_notify_();
+    };
+    auto stop_cb = +[](void *p) -> int {
+      RxLoopCtx *cc = static_cast<RxLoopCtx *>(p);
+      return (cc->should_stop && *cc->should_stop && (*cc->should_stop)()) ? 1 : 0;
+    };
+    int rc = rtl8822cu_usb_wifi_rx_loop((uint32_t)buf_size, n_xfers, data_cb,
+                                        &c, stop_cb, &c);
+    if (rc != 0) {
+      rx_errs_.fetch_add(1, std::memory_order_relaxed);
+      printf("[wifi] RX ring loop exit rc=%d\n", rc);
     }
-    std::vector<std::thread> threads;
-    threads.reserve(workers);
-    for (unsigned i = 0; i < workers; ++i)
-      threads.emplace_back(worker);
-    for (auto &t : threads)
-      t.join();
   }
   int rx_raw(uint8_t *buf, int len, int timeout_ms) override {
     uint32_t act = 0;
@@ -776,7 +765,12 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
     dcfg.tx.timeout_ms = 50;
     dcfg.tx.usb_agg_max = 4;
     dcfg.tx.report = tx_report;
-    int rx_urbs = (cfg->rx_urbs >= 1 && cfg->rx_urbs <= 64) ? cfg->rx_urbs : 16;
+    /* Async bulk-IN URB ring (like the 8852CU path): the daemon passes
+     * --rx-workers 1 for the old sync loop, so default the ring depth to 8
+     * (devourer's Jaguar3 default) and only honour an explicit >1 value. */
+    int rx_urbs = 8;
+    if (cfg->rx_urbs > 1 && cfg->rx_urbs <= 64)
+        rx_urbs = cfg->rx_urbs;
     const char *urbenv = getenv("AIRDROP_RX_URBS");
     if (urbenv && atoi(urbenv) >= 1 && atoi(urbenv) <= 64)
         rx_urbs = atoi(urbenv);
