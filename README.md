@@ -11,6 +11,7 @@
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
+> | **RX（RTL8822CU `0bda:c82c`）** | **18.870 s / 4.653 MB/s** | exp317 | `RTL_WIFI_DRIVER=8822cu` 统一栈复测：perf `total_MBps=5.08`、`open_MBps=6.44`（`open_pct=78%`、`slots_avg=12.56`），`commit=1 rc=0`；同步 bulk-OUT 为主要剩余开销（`tx_us=1025 ms`/`tap_us=1146 ms`） |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 >
 > - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
@@ -38,7 +39,7 @@
 
 | 层 | 当前方案 | 说明 |
 |----|------|------|
-| Wi-Fi 驱动 | **RTL8852CU Kestrel 独立驱动**（`drivers/rtl8852cu/`）；RTL8822CU 旧驱动保留可编译（`RTL_WIFI_DRIVER=8822cu`） | Kestrel C++ + Realtek halbb/halrf vendor C + Melis USB 适配；不使用 Linux `rtw88`/mac80211 |
+| Wi-Fi 驱动 | **RTL8852CU Kestrel 独立驱动**（`drivers/rtl8852cu/`，默认）；RTL8822CU devourer 驱动（`drivers/rtl8822cu/`，`RTL_WIFI_DRIVER=8822cu`，统一栈已实测 RX，见 07 §1.6） | Kestrel C++ + Realtek halbb/halrf vendor C + Melis USB 适配；不使用 Linux `rtw88`/mac80211 |
 | 注入/monitor | Kestrel raw mgmt/data TX + monitor RX；硬件 station identity/ACK/BlockAck/TSF | AWDL 所需 per-frame TX/ACK、信道切换与 TSF 同步 |
 | BLE | RTL8852CU BT USB-HCI + 内嵌 `0xfc20` 固件 + LE advertising/scanning | 8852C coex scoreboard/BT_PLT/BTG 配置；iPhone 可发现 `RTL8852CU-Drop` |
 | 无线链路 | AWDL（Apple Wireless Direct Link） | 5 GHz ch149 / 80 MHz，TLV4/TLV18/MIF、FCM363 wire-phase |
@@ -46,7 +47,7 @@
 | 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
 | 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> RTL8852CU 是当前默认与所有最新实测使用的硬件。`drivers/rtl8822cu/`、`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
+> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317，见 [docs/07-performance.md](docs/07-performance.md) §1.6），但默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
 ### 必须满足的硬件前提（已达成）
 
@@ -71,7 +72,7 @@ d1s-wireless-disk/
 ├── components/                 # airdrop / storage / bluetooth / webui / ui / wifi
 ├── drivers/
 │   ├── rtl8852cu/              # RTL8852CU Kestrel 独立驱动（默认）
-│   ├── rtl8822cu/              # RTL8822CU USB vendor 驱动（可选，legacy）
+│   ├── rtl8822cu/              # RTL8822CU USB devourer 驱动（可选，RTL_WIFI_DRIVER=8822cu）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── third_party/                # devourer / owl / opendrop / esp32drop / nekodrop（下载，不入库）
 ├── patches/                    # SDK 差异补丁（01–04）+ SHA256SUMS（配置至 exp302）

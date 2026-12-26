@@ -96,9 +96,18 @@ cd "$MELIS_DIR" && lunch d1s-wireless-disk && make -j$(nproc) && pack -a sdcard
 - 服务：`[ce] AES-128-CTR ready ...`、`[airdropd] radio: RTL8852CU ...`、`L3 bridge awdl0 ...`、`mDNS responder ... RTL8852CU-Drop`、`BLE ready: bd_addr=...`、`WebUI: http://0.0.0.0:8080/`、`AirDrop receiver on :8770 (TLS)` / `:8771 (TLS)`、`started: name="RTL8852CU-Drop" save=/mnt/E/airdrop`
 - 空口：`[airdropd] ADDBA ... -> accepted(0) ... hw_ba=1`（RX BA）；`[wifi] BT coex -> Wi-Fi-only`（收到数据帧后钉 Wi-Fi）；`txstats submitted=... failed=0`
 
-### 4.2 RTL8822CU（legacy，可选）
+### 4.2 RTL8822CU（可选，`RTL_WIFI_DRIVER=8822cu`）
 
-仅保留可编译与旧板参考（`RTL_WIFI_DRIVER=8822cu`）。旧日志特征：`0bda:c82c`、Wi-Fi iface2 `ep_in=0x84`、`ep_out=0x05/0x06`、`ep_intr=0x87`；`chip_id=0x13`；`register driver rc=0`、`InitWrite done`、`hardware ACK responder armed`、`CCA gates primary=on edcca=on`。当前性能与功能结论均以 RTL8852CU 为准。
+构建时必须显式指定驱动（默认仍为 8852cu）：
+
+```bash
+cd /mnt/workspace/d1s-wireless-disk/sdk/d1s-melis
+set +u; source ./melis-env.sh; lunch d1s-wireless-disk
+make -j8 RTL_WIFI_DRIVER=8822cu > /tmp/build8822.log 2>&1
+pack -a sdcard
+```
+
+启动日志特征：`[rtl_usb] BT iface=0 vid=0bda pid=c82c ... ep_in=0x82 ep_out=0x02 ep_intr=0x81`、`WiFi iface=2 ... ep_in=0x84 ep_out=0x05 ep_intr=0x87`、`chip_id=0x13`、`register driver rc=0 wifi=1 bt=1`、`[wifi] TX bulk-OUT eps=3: 0x05 0x06 0x08`、`InitWrite ch=149 bw=80`、`InitWrite done`、`hardware ACK responder armed`、`radio: RTL8822C (RTL8812CU/RTL8822CU) ch=149/80MHz rx=1`、`BLE ready: bd_addr=...`、`mDNS responder ... name="RTL8822CU-Drop"`、`started: name="RTL8822CU-Drop" save=/mnt/E/airdrop`。当前统一栈真机复测：80 MB RX `exp317` = 18.870 s / 4.653 MB/s（`[perf] total_MBps=5.08 open_MBps=6.44 open_pct=78 slots_avg=12.56`，`commit=1 rc=0`，`usb crc=0/timeouts=0`；详见 [docs/07-performance.md](docs/07-performance.md) §1.6）。发现时如首次打开分享面板只看到 AWDL 广播而无 mDNS 查询，重新打开 AirDrop 面板即可。当前性能与最佳结论仍以 RTL8852CU 为准。
 
 ### 4.3 启动成功判据
 

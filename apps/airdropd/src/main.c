@@ -286,17 +286,30 @@ extern void lwip_tcp_diag_reset(void);
 extern void lwip_tcp_tx_diag(uint32_t out[12]);
 extern void lwip_tcp_tx_counters(uint32_t out[8]);
 extern void lwip_tcp_tx_rtt(uint32_t out[6]);
+#if defined(RTL8852CU_DRIVER)
 extern uint64_t g_kestrel_tx_agg_calls, g_kestrel_tx_agg_frames,
                 g_kestrel_tx_agg_urbs, g_kestrel_tx_single;
+#else
+/* Jaguar3 has no Kestrel RX/TX descriptor diagnostic counters. */
+static const uint64_t g_kestrel_tx_agg_calls = 0, g_kestrel_tx_agg_frames = 0,
+                        g_kestrel_tx_agg_urbs = 0, g_kestrel_tx_single = 0;
+#endif
 extern uint64_t g_tx_tcp_data_frames, g_tx_tcp_rexmit_frames;
 extern uint64_t g_tx_tcp_ck_ok, g_tx_tcp_ck_bad;
 extern uint32_t g_tx_tcp_ck_lastbad_seq;
 extern uint64_t g_tx_seq_gap_events, g_tx_seq_gap_bytes,
                 g_tx_seq_dup_events;
+#if defined(RTL8852CU_DRIVER)
 extern uint64_t g_kestrel_tcpck_ok, g_kestrel_tcpck_bad;
 extern uint32_t g_kestrel_tcpck_lastseq;
 extern uint64_t g_kestrel_seq_gap_events, g_kestrel_seq_dup_events;
 extern uint32_t g_kestrel_seq_next, g_kestrel_seq_lastgap;
+#else
+static const uint64_t g_kestrel_tcpck_ok = 0, g_kestrel_tcpck_bad = 0;
+static const uint32_t g_kestrel_tcpck_lastseq = 0;
+static const uint64_t g_kestrel_seq_gap_events = 0,
+                        g_kestrel_seq_dup_events = 0;
+#endif
 extern volatile uint32_t lwip_tx_fr_seq, lwip_tx_fr_ack, lwip_tx_fr_len,
                         lwip_tx_fr_mismatch;
 extern volatile uint32_t lwip_tx_retx_out, lwip_tx_retx_busy;
@@ -2148,12 +2161,14 @@ int main(int argc, char **argv)
         printf("[airdropd] usb wifi present=%d bt present=%d\n",
                rtl8822cu_usb_melis_wifi_present(),
                rtl8822cu_usb_melis_bt_present());
+#if defined(RTL8852CU_DRIVER)
         /* RTL8852CU combo: the BT HCI function can sit unresponsive to HCI
          * until the composite USB device is port-reset (Linux rtw89/btusb
          * does the same before bring-up). */
         int rrc = rtl8822cu_usb_melis_reset();
         printf("[airdropd] USB composite reset rc=%d\n", rrc);
         rt_thread_mdelay(300);
+#endif
         /* Bring BT up before the Kestrel WiFi init: the combo BT ROM stops
          * answering HCI control requests once WiFi powers/resets the chip. */
         if (!no_bt) {

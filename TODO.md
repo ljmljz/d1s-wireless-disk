@@ -1,4 +1,4 @@
-> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
+> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。另：RTL8822CU（`RTL_WIFI_DRIVER=8822cu`）统一栈 exp317 80 MB RX = 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`、`open_pct=78%`、`commit=1 rc=0`），TX 与 9/5 槽待复测，见 07 §1.6。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -28,6 +28,8 @@
 ### 无线与协议
 
 - [x] RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动：raw mgmt/data TX、monitor RX、TSF、station identity/硬件 ACK/BlockAck、CE AES-CTR
+- [x] RTL8822CU（Jaguar3 C8822C，`0bda:c82c`）统一栈构建修复与真机 RX 复测：`RTL_WIFI_DRIVER=8822cu` 80 MB = 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`、`open_pct=78%`、`slots_avg=12.56`、`commit=1 rc=0`；exp317，见 07 §1.6）；同步 bulk-OUT 为主要剩余开销
+- [ ] RTL8822CU 9/5 槽与 TX 方向复测；评估移植 MelisTransport 异步 bulk-OUT URB 环（exp317 `tx_us=1025 ms`、`tap_us=1146 ms`）
 - [x] RTL8852CU BT/BLE：USB 复合设备、内嵌 `0xfc20` 固件、BD_ADDR、LE 广播/扫描、8852C coex（BT_PLT/scoreboard/BTG）
 - [x] AWDL：ch149/80 MHz、MIF/TLV4/TLV18、FCM363 wire-phase、调度与开窗保护
 - [x] BA/A-MPDU/A-MSDU：RX 硬件 BA + A-MSDU；TX BA + BAR 100 ms + `TX_AMPDU_MAX=64`
