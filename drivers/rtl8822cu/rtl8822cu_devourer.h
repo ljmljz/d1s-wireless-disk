@@ -153,6 +153,12 @@ int rtl8822cu_dev_set_cca(struct rtl8822cu_dev *dev, bool primary_disabled,
 int rtl8822cu_dev_set_tx_power_offset(struct rtl8822cu_dev *dev, int qdb);
 int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
                                     const uint8_t mac[6]);
+/* Jaguar3's hardware ACK responder is also its hardware BlockAck responder
+ * (MACID + net_type gate, no per-peer BA CAM entry). Verify that gate is
+ * armed for `own` before the host accepts a peer's ADDBA request. */
+int rtl8822cu_dev_accept_block_ack(struct rtl8822cu_dev *dev,
+                                   const uint8_t own[6], const uint8_t peer[6],
+                                   uint8_t tid, uint16_t ssn, uint16_t win);
 int rtl8822cu_dev_set_ampdu_mode(struct rtl8822cu_dev *dev, bool enabled,
                                  uint8_t max_num, bool no_ack);
 int rtl8822cu_dev_set_mac_loopback(struct rtl8822cu_dev *dev, bool enable);

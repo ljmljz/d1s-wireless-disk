@@ -1215,6 +1215,47 @@ extern "C" int rtl8822cu_dev_set_ack_responder(struct rtl8822cu_dev *dev,
     }
 }
 
+extern "C" int rtl8822cu_dev_accept_block_ack(
+    struct rtl8822cu_dev *dev, const uint8_t own[6], const uint8_t peer[6],
+    uint8_t tid, uint16_t ssn, uint16_t win) {
+    (void)peer;
+    if (!dev || !dev->radio || !own)
+        return -1;
+    try {
+        devourer::AdapterCaps caps = dev->radio->GetAdapterCaps();
+        if (!caps.ack_responder_ok || !caps.blockack_rx_ok) {
+            printf("[wifi] Jaguar3: hardware BlockAck responder unsupported\n");
+            return -1;
+        }
+        /* devourer ack::verify(): net_type AP (0x0102[1:0]==3) and
+         * MACID 0x0610/0x0614 == own. Read back directly so a failed
+         * SetAckResponder can never accept ADDBA with no hardware BA. */
+        uint32_t nt = dev->radio->ReadMacReg32(0x0102);
+        uint32_t lo = dev->radio->ReadMacReg32(0x0610);
+        uint32_t hi = dev->radio->ReadMacReg32(0x0614);
+        uint32_t want_lo = (uint32_t)own[0] | ((uint32_t)own[1] << 8) |
+                           ((uint32_t)own[2] << 16) |
+                           ((uint32_t)own[3] << 24);
+        uint32_t want_hi = (uint32_t)own[4] | ((uint32_t)own[5] << 8);
+        if ((nt & 3u) != 3u || lo != want_lo || (hi & 0xffffu) != want_hi) {
+            printf("[wifi] Jaguar3: hardware BlockAck responder not armed "
+                   "(net_type=0x%x macid=%02x:%02x:%02x:%02x:%02x:%02x)\n",
+                   (unsigned)nt, (unsigned)(lo & 0xff), (unsigned)((lo >> 8) & 0xff),
+                   (unsigned)((lo >> 16) & 0xff), (unsigned)((lo >> 24) & 0xff),
+                   (unsigned)(hi & 0xff), (unsigned)((hi >> 8) & 0xff));
+            return -1;
+        }
+        printf("[wifi] Jaguar3: hardware BlockAck responder verified "
+               "own=%02x:%02x:%02x:%02x:%02x:%02x tid=%u ssn=%u win=%u "
+               "(MACID+net_type; no BA CAM entry needed)\n",
+               own[0], own[1], own[2], own[3], own[4], own[5],
+               (unsigned)tid, (unsigned)ssn, (unsigned)win);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 extern "C" int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev,
                                         uint16_t reg, uint32_t *out) {
     if (!dev || !dev->radio || !out)

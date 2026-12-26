@@ -1056,8 +1056,10 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     } else {
         /* Declining ADDBA explicitly (status 37) keeps the iPhone on the
          * unaggregated single-frame path instead of retrying ADDBA forever.
-         * Kestrel can arm the hardware BlockAck CAM via AcceptBlockAck; older
-         * Jaguar3 parts accept ADDBA without a host BA CAM setup. */
+         * Kestrel arms a hardware BA CAM entry via AcceptBlockAck; Jaguar3's
+         * hardware ACK responder is already its hardware BlockAck responder
+         * (MACID + net_type gate, no per-peer BA CAM entry; devourer
+         * docs/aggregation.md), so verify that gate before accepting. */
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
             f[25] == 0) {
             struct awdl_ba_request req;
@@ -1065,14 +1067,14 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 bool accept = g_rx_ba_enable && req.immediate &&
                               req.tid < AWDL_RX_REORDER_TIDS;
                 uint16_t win = req.window ? req.window : AWDL_BA_WINDOW;
+                int hw_ba = -1;
+                bool repeat = false;
 #if defined(RTL8852CU_DRIVER)
                 /* The Kestrel RX BA CAM has a single macid-0 entry: taking a
                  * second TID would overwrite the TID0 agreement the iPhone's
                  * TCP ACK stream rides on. Leave other TIDs on single frames. */
                 if (req.tid != 0)
                     accept = false;
-                int hw_ba = -1;
-                bool repeat = false;
                 if (accept) {
                     struct rx_ba_req_state *st = &g_rx_ba_req[req.tid];
                     repeat = st->valid && st->token == req.token &&
@@ -1106,6 +1108,22 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                         }
                     }
                 }
+#else
+                /* Jaguar3: verify the existing hardware responder gate
+                 * (MACID=own, net_type=AP), then register the host reorder
+                 * window before sending the ADDBA response. */
+                if (accept && g_radio) {
+                    hw_ba = rtl8822cu_dev_accept_block_ack(
+                                 g_radio, k_awdl_self_mac, req.peer, req.tid,
+                                 req.ssn, win) == 0 ? 1 : 0;
+                    if (hw_ba != 1)
+                        accept = false;
+                }
+                if (accept) {
+                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
+                                              host_mono_us()) != 0)
+                        accept = false;
+                }
 #endif
                 uint16_t status = accept ? 0 : 37;
                 bool allow_amsdu = accept && g_rx_amsdu_enable;
@@ -1116,30 +1134,15 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 int trc = -1;
                 if (rn && g_radio)
                     trc = rtl8822cu_dev_tx_frame(g_radio, resp, (uint32_t)rn);
-#if !defined(RTL8852CU_DRIVER)
-                if (accept) {
-                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
-                                              host_mono_us()) != 0)
-                        accept = false;
-                }
-#endif
                 fprintf(stderr,
                         "[airdropd] ADDBA from %02x:%02x:%02x:%02x:%02x:%02x "
                         "tid=%u token=%u ssn=%u window=%u imm=%d amsdu=%d -> "
-                        "%s(%u) resp_amsdu=%d tx=%d"
-#if defined(RTL8852CU_DRIVER)
-                        " hw_ba=%d repeat=%d"
-#endif
-                        "\n",
+                        "%s(%u) resp_amsdu=%d tx=%d hw_ba=%d repeat=%d\n",
                         req.peer[0], req.peer[1], req.peer[2], req.peer[3],
                         req.peer[4], req.peer[5], req.tid, req.token, req.ssn,
                         req.window, req.immediate ? 1 : 0, req.amsdu ? 1 : 0,
                         accept ? "accepted" : "declined", status,
-                        allow_amsdu ? 1 : 0, trc
-#if defined(RTL8852CU_DRIVER)
-                        , hw_ba, repeat ? 1 : 0
-#endif
-                        );
+                        allow_amsdu ? 1 : 0, trc, hw_ba, repeat ? 1 : 0);
             }
         }
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
