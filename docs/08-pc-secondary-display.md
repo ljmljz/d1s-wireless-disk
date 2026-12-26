@@ -1,6 +1,6 @@
 # 08 · PC 副屏 + AirDrop（USB Display / 仪表盘 / 文件同步）规划与设计
 
-状态：**规划已定稿，进入分阶段实现（M0 完成）**
+状态：**M0 文档完成；M1–M3 固件与 PC 工具已实现，USB 枚举/PING/镜像帧 ACK 已验证（M2 屏显目视待接屏确认）**
 分支：`pc-secondary-display-airdrop`（基于 `ec20a9d` / `rtl8852cu` 基线）
 最后更新：2026-12-26
 
@@ -122,7 +122,7 @@ struct usbdisp_hdr {
 | `0x8001` PONG | D1s→PC | `{caps: u32, width:u16,height:u16, fw_ver, max_frame, mode_cur, mode_mask}` | 能力/屏幕信息 |
 | `0x0002` SET_MODE | PC→D1s | `{mode u8: 0=idle/仪表盘,1=video,2=airdrop; fps u8; flags u16; brightness u8}` | 切换显示模式；ACK |
 | `0x0003` VIDEO_FRAME | PC→D1s | 帧数据（首版 `arg0=0` RGB565 小端 800×480；`arg1=frame_seq`） | D1s 收完/丢帧后回 `0x8003` FRAME_ACK `{seq, shown, dropped_total, recv_ms}` |
-| `0x0004` METRICS | PC→D1s | 固定 48 B：`{cpu_pct_x10, mem_used_mb, mem_total_mb, gpu_pct_x10, cpu_temp_x10, gpu_temp_x10, disk_pct_x10, net_kbps, uptime_s, flags}`（`0xFFFF`/`0x7FFF` 表示 N/A） | 1 Hz 发送；D1s 更新仪表盘 |
+| `0x0004` METRICS | PC→D1s | 固定 32 B：`{cpu_pct_x10 u16, mem_used_mb u16, mem_total_mb u16, gpu_pct_x10 u16, cpu_temp_x10 i16, gpu_temp_x10 i16, disk_pct_x10 i16, pad i16, net_kbps u32, uptime_s u32, flags u32, reserved u32}`（`0xFFFF`/`0x7FFF` 表示 N/A） | 1 Hz 发送；D1s 更新仪表盘 |
 | `0x0005` SET_THEME | PC→D1s | `{theme_id u8, bg_type u8(0纯色/1渐变/2等离子/3星空/4波浪/5图片), anim_speed u8, text_scale u8, c_bg,c_fg,c_accent,c_bar, ...}` | 主题/背景配置；D1s 保存并 ACK |
 | `0x0006` BG_IMAGE_BEGIN / `0x0007` BG_IMAGE_DATA | PC→D1s | 静态背景图（首版直接屏幕分辨率 RGB565，后续支持 JPEG/缩放） | 上传后作 `bg_type=5` 背景 |
 | `0x0010` FILE_LIST_REQ | PC→D1s | 可选路径/过滤 | 返回 AirDrop 目录普通文件 |
@@ -233,3 +233,41 @@ struct usbdisp_hdr {
 2. 顶层 `components/usbdisp/`：`usbdisp_proto.h`、最小 `usbdisp_usb.c`（vendor 描述符 + EP1/EP2 + 线程收包 + PING/PONG/SET_MODE/SET_THEME 日志）。
 3. PC 侧：`host/pc/driver/usbdisp_winusb.inf`、`host/pc/usbdisp_tool.py`（WinUSB 枚举/读写/PING/PONG）。
 4. 上板验证 M1；随后 M2 用 disp2 点亮 7 寸 RGB 屏。
+
+---
+
+## 11. 实现进度与已验证结果（2026-12-26）
+
+### M1 USB Device / 协议（已通过真机验证）
+
+- SDK 补丁：
+  - `ekernel/drivers/hal/source/usb/Kconfig`：choice 新增 `DRIVERS_USB_GADGET_USBDISP`。
+  - `ekernel/drivers/hal/source/usb/gadget/gadget_hal.c`：`hal_gadget_init/exit` 调用 `usbdisp_gadget_main()/usbdisp_gadget_exit()`。
+  - `projects/d1s-wireless-disk/configs/defconfig`：关闭 ADB gadget，启用 `CONFIG_DRIVERS_USB_GADGET_USBDISP=y`。
+- 顶层新增 `components/usbdisp/src/`：`usbdisp_proto.h`、`usbdisp_usb.c`（vendor 描述符 VID `0x1209` PID `0xD15A`、EP1 IN `0x81` / EP2 OUT `0x02`、PING/PONG/SET_MODE/SET_THEME/METRICS、VIDEO_FRAME 重组、FRAME_ACK；函数可 disable/enable 以支持 VBUS 拔出后重新枚举）。
+- PC 端 `host/pc/usbdisp_tool.py`：WinUSB INF 绑定后成功枚举；注意 WinUSB 要求 `CreateFileW` 带 `FILE_FLAG_OVERLAPPED` 并用 `OVERLAPPED`+事件完成读写。
+- 实测：
+  - 首次绑定驱动时因旧固件 `usbdisp_gadget_exit()` 仅空操作，VBUS 抖动后无法重新枚举；改为完整停线程/disable/enable 生命周期后，重新上电枚举正常（`Status=OK`, `Service=WINUSB`, `oem125.inf`）。
+  - `python host\pc\usbdisp_tool.py ping` → `PONG: 800x480 fw=0x0100 mode=2 mode_mask=0x07 max_frame=768000 caps=0x7`。
+  - `set-mode 1 10 0 50` → `type=0x8002 status=0`；`metrics-demo` → `type=0x8004 status=0`。
+
+### M2 7 寸 RGB 图层与测试图（已构建/烧录，待接屏目视）
+
+- `components/usbdisp/src/usbdisp_disp.c`：disp2 screen 0 / channel 2 / layer 0、zorder 16、RGB565 双缓冲（`hal_malloc_align(768000, 64)` + `__va_to_pa` + `hal_dcache_clean` 后 `DISP_LAYER_SET_CONFIG` 翻页），不修改 Livedesk 桌面模块。
+- 启动日志：`disp screen=800x480 layer ch=2 id=0 z=16`，fb0/fb1 分配成功，测试图（8 彩条 + 底部灰阶）已 present。
+- 待办：接上 7 寸 RGB 屏目视确认时序/线序/背光。
+
+### M3 镜像帧通路（已通过 USB ACK 验证，无屏）
+
+- `usbdisp_handle_frame()`：首块 64 KiB 直接读入，随后把剩余 payload 直接 `usb_gadget_function_read` 到后台 framebuffer（避免额外整帧缓冲），翻页后回 `FRAME_ACK`（`shown/dropped/recv_ms`）。
+- `host/pc/usbdisp_mirror.py`：Pillow 抓屏/彩条测试→缩放 800×480→RGB565→整帧 bulk OUT；校验 ACK `shown=1`、drop=0。
+- 实测（无屏，靠设备 ACK）：
+  - `--source bars --fps 10 --seconds 3`：20 帧，6.5 fps，0 drop，USB 写入约 46–48 ms/帧（~16 MB/s），ACK ~2.5 ms。
+  - `--source screen --fps 10 --seconds 3`：13 帧，4.3 fps（Python Pillow 抓 2560×1440 缩放约 68 ms/帧为瓶颈；后续 C++/DXGI agent 解决）。
+  - 线程栈 8 KiB 曾导致首帧后设备无响应，已增至 16 KiB 并验证；`usbdisp_worker` 保持优先级 25（低于 AirDrop 关键线程）。
+
+### 待办
+
+- 接 7 寸屏确认 M2 显示。
+- M4 仪表盘/主题/动态背景；M5 AirDrop 文件同步；M6 C++ PC agent + 设置界面/托盘、回归与文档整理。
+- 新一轮 AirDrop RX/TX 回归需在功能稳定后按既有流程复测（当前 M1–M3 未改 Wi-Fi/AWDL/TLS/SD 热路径）。

@@ -334,6 +334,20 @@ index ac2796c3..3991c1c0 100755
  	}
  	return 0;
  }
+diff --git a/ekernel/drivers/hal/source/usb/Kconfig b/ekernel/drivers/hal/source/usb/Kconfig
+index 788c2b0e..b0a744be 100755
+--- a/ekernel/drivers/hal/source/usb/Kconfig
++++ b/ekernel/drivers/hal/source/usb/Kconfig
+@@ -119,6 +119,9 @@ choice
+ 	prompt "usb gadget driver"
+ 	default DRIVERS_USB_GADGET_ADB
+ 
++	config DRIVERS_USB_GADGET_USBDISP
++		bool "usbdisp gadget driver (D1s USB display/AirDrop)"
++
+ 	config DRIVERS_USB_GADGET_ADB
+ 		bool "adb gadget driver"
+ 		select COMPONENT_ADBD
 diff --git a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c b/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
 index 3b29e79c..839cd110 100644
 --- a/ekernel/drivers/hal/source/usb/core/usb_gen_hcd.c
@@ -555,6 +569,34 @@ index 80097549..b0b172bd 100644
  	//--<3>--发送urb并等待其完成或timeout
  	return usb_start_wait_urb(urb, timeout, actual_length);
  }
+diff --git a/ekernel/drivers/hal/source/usb/gadget/gadget_hal.c b/ekernel/drivers/hal/source/usb/gadget/gadget_hal.c
+index 0924fa60..bcca2cb1 100644
+--- a/ekernel/drivers/hal/source/usb/gadget/gadget_hal.c
++++ b/ekernel/drivers/hal/source/usb/gadget/gadget_hal.c
+@@ -32,7 +32,10 @@
+ 
+ int hal_gadget_init(void)
+ {
+-#if defined(CONFIG_DRIVERS_USB_GADGET_ADB)
++#if defined(CONFIG_DRIVERS_USB_GADGET_USBDISP)
++	extern int usbdisp_gadget_main(void);
++	usbdisp_gadget_main();
++#elif defined(CONFIG_DRIVERS_USB_GADGET_ADB)
+ 	extern int adbd_main(void);
+ 	adbd_main();
+ #elif defined(CONFIG_DRIVERS_USB_GADGET_MTP)
+@@ -50,7 +53,10 @@ int hal_gadget_init(void)
+ 
+ void hal_gadget_exit(void)
+ {
+-#if defined(CONFIG_DRIVERS_USB_GADGET_ADB)
++#if defined(CONFIG_DRIVERS_USB_GADGET_USBDISP)
++	extern void usbdisp_gadget_exit(void);
++	usbdisp_gadget_exit();
++#elif defined(CONFIG_DRIVERS_USB_GADGET_ADB)
+ 	extern int adbd_exit(void);
+ 	adbd_exit();
+ #elif defined(CONFIG_DRIVERS_USB_GADGET_MTP)
 diff --git a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c b/ekernel/drivers/hal/source/usb/host/ehci-hcd.c
 index 6b2f24b8..269bf710 100644
 --- a/ekernel/drivers/hal/source/usb/host/ehci-hcd.c

@@ -1,0 +1,40 @@
+; SPDX-License-Identifier: MIT
+; WinUSB binding for the D1s USB Display & AirDrop vendor interface (1209:D15A).
+; Local test package: self-signed catalog, installed with pnputil/devcon.
+; The function driver is the inbox WinUSB (winusb.sys); the INF only selects it
+; and exposes a fixed device interface GUID for host/pc/usbdisp_tool.py.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %Provider%
+CatalogFile = usbdisp_winusb.cat
+DriverVer   = 12/26/2026,0.1.1.0
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models, NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%DeviceDesc% = WinUSB_Install, USB\VID_1209&PID_D15A
+
+[WinUSB_Install.NT]
+Include = winusb.inf
+Needs   = winusb.NT
+
+[WinUSB_Install.NT.HW]
+Include = winusb.inf
+Needs   = winusb.NT.HW
+AddReg  = WinUSB_HwAddReg
+
+[WinUSB_HwAddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{D15A0001-1209-4D53-4431-53504C415945}"
+
+[WinUSB_Install.NT.Services]
+Include = winusb.inf
+Needs   = winusb.NT.Services
+
+[Strings]
+Provider   = "d1s usbdisp local project"
+DeviceDesc = "D1s USB Display & AirDrop (WinUSB)"

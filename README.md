@@ -21,7 +21,7 @@
 >
 > 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md) 是 PC 副屏（USB Display / 仪表盘 / AirDrop 文件同步）规划与设计；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
 >
-> **新分支规划（`pc-secondary-display-airdrop`，基于 `ec20a9d`）**：D1s 通过 USB0 OTG 连接 PC，实现 USB 副屏（7 寸 RGB 800×480 先行、9.2 寸 MIPI 预留）、PC 指标仪表盘（主题/静态与动态背景）以及 AirDrop 文件经 USB 同步到 PC 指定目录；详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。既有 AirDrop RX/TX 基线代码与性能约束保持不变。
+> **新分支规划（`pc-secondary-display-airdrop`，基于 `ec20a9d`）**：D1s 通过 USB0 OTG 连接 PC，实现 USB 副屏（7 寸 RGB 800×480 先行、9.2 寸 MIPI 预留）、PC 指标仪表盘（主题/静态与动态背景）以及 AirDrop 文件经 USB 同步到 PC 指定目录；详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。既有 AirDrop RX/TX 基线代码与性能约束保持不变。当前已实现并验证 M1/M3（USB Vendor 设备枚举、PING/PONG、RGB565 帧流与 FRAME_ACK；`host/pc/usbdisp_tool.py` / `usbdisp_mirror.py`），M2 disp2 800×480 双缓冲图层已烧录待接屏目视。
 
 ## 硬件与接法
 

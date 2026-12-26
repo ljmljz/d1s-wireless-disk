@@ -7,12 +7,12 @@
 详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。目标：D1s USB0 OTG 接 PC 做 USB Display（首版 7 寸 RGB 800×480 镜像；9.2 寸 MIPI 预留）；PC 经 USB 下发 CPU/内存/GPU 使用率与温度，副屏本地渲染仪表盘并支持主题/静态与动态背景；同一 USB 链路把 `/mnt/E/airdrop` 文件同步到 PC 指定目录。约束：不回退既有 AirDrop RX/TX 基线与性能（exp315 / exp297）。
 
 - [x] M0 文档与规划（本文件 + README/TODO 索引）
-- [ ] M1 D1s `usbdisp` vendor gadget（USB0 device，VID:PID `1209:D15A`，EP2 OUT/EP1 IN）+ 协议骨架（PING/PONG/SET_MODE/SET_THEME）+ PC WinUSB 工具/INF
-- [ ] M2 7 寸 RGB 800×480 点亮（disp2 RGB565 双缓冲、测试图/纯色）
-- [ ] M3 镜像模式（PC 抓屏 → 缩放 RGB565 → USB 批量帧 → 显示；目标 ≥10 fps）
+- [x] M1 D1s `usbdisp` vendor gadget（USB0 device，VID:PID `1209:D15A`，EP2 OUT/EP1 IN）+ 协议骨架（PING/PONG/SET_MODE/SET_THEME/METRICS）+ PC WinUSB 工具/INF（真机 ping/pong、set-mode、metrics 已验证；WinUSB 需 FILE_FLAG_OVERLAPPED；VBUS 掉电重枚举生命周期已修复）
+- [~] M2 7 寸 RGB 800×480 点亮（disp2 ch2/l0 z16 RGB565 双缓冲 + 测试图已烧录，启动日志确认 800×480 fb 分配成功；目视待接屏确认）
+- [x] M3 镜像帧通路（PC 抓屏/彩条 → RGB565 bulk 帧 → D1s 直写后台 fb→翻页→FRAME_ACK；`--source bars 10fps` 实测 6.5fps/0 drop、USB ~47ms/帧；`--source screen` Python 原型 4.3fps，C++/DXGI agent 待做）
 - [ ] M4 仪表盘模式（METRICS 1 Hz、主题/静态与动态背景、上传图片、持久化）
 - [ ] M5 AirDrop 文件同步（FILE_LIST/READ、.part 原子落盘、续传、SHA-256 校验）
-- [ ] M6 PC 设置界面/托盘、完整测试与文档；AirDrop 回归（空闲 USB 副屏不拖慢 exp315/exp297）
+- [ ] M6 PC C++ agent/设置界面/托盘、完整测试与文档；AirDrop 回归（空闲 USB 副屏不拖慢 exp315/exp297）
 
 ## 当前重点（按优先级）
 

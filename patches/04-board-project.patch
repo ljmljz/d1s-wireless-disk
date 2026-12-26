@@ -723,3 +723,49 @@ diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-dis
  ccflags-y += -I$(srctree)/../../components/storage/include
  ccflags-y += -DAIRDROP_STORAGE_TIMING -DAIRDROP_ASYNC_SD
  ccflags-y += -I$(srctree)/ekernel/drivers/include
+diff --git a/projects/d1s-wireless-disk/configs/defconfig b/projects/d1s-wireless-disk/configs/defconfig
+--- a/projects/d1s-wireless-disk/configs/defconfig
++++ b/projects/d1s-wireless-disk/configs/defconfig
+@@ -434,10 +434,11 @@
+ CONFIG_USB_DEVICE=y
+ CONFIG_HAL_TEST_UDC=y
+ CONFIG_USB_GADGET=y
+-CONFIG_COMPONENT_ADBD=y
+-CONFIG_COMPONENTS_USB_GADGET_ADBD=y
++CONFIG_DRIVERS_USB_GADGET_USBDISP=y
++# CONFIG_COMPONENT_ADBD is not set
++# CONFIG_COMPONENTS_USB_GADGET_ADBD is not set
+ # CONFIG_COMPONENT_MTP is not set
+-CONFIG_DRIVERS_USB_GADGET_ADB=y
++# CONFIG_DRIVERS_USB_GADGET_ADB is not set
+ # CONFIG_DRIVERS_USB_GADGET_MTP is not set
+ # CONFIG_DRIVERS_USB_GADGET_NCM is not set
+ # CONFIG_DRIVERS_USB_GADGET_MSC is not set
+diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-disk/src/Makefile
+--- a/projects/d1s-wireless-disk/src/Makefile
++++ b/projects/d1s-wireless-disk/src/Makefile
+@@ -1,4 +1,6 @@
+ ccflags-y += -D_POSIX_TIMERS=1 -D_POSIX_MONOTONIC_CLOCK=1
++CFLAGS_usbdisp_usb.o += -O2
++CFLAGS_usbdisp_disp.o += -O2
+ # RX/TX hot paths: compile at -O2 instead of the global -Os.  These files
+ # dominate the single-core D1s budget (GHASH/mbedTLS stays -O2 in its own
+ # Makefile; here main/RX/bridge/storage/CE/HTTP loops gain from unrolling and
+@@ -22,6 +24,8 @@
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/include
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/core
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/common
++ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/gadget
++ccflags-y += -I$(srctree)/ekernel/drivers/include/hal
+ ccflags-y += -I$(src)/cxx_compat
+ ccflags-y += -I$(srctree)/../../components/airdrop/include
+ ccflags-y += -I$(srctree)/../../components/wifi/include
+@@ -205,6 +209,8 @@
+ obj-y += airdrop/webui.o
+ obj-y += airdrop/webui_server.o
+ obj-y += airdrop/ui.o
++obj-y += airdrop/usbdisp_disp.o
++obj-y += airdrop/usbdisp_usb.o
+ obj-y += awdl_sched.o
+ obj-y += awdl_bridge.o
+ obj-y += awdl_tcp_join.o
