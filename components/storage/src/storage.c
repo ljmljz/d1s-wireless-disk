@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "airdrop_fast_copy.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -318,7 +319,7 @@ int storage_write(storage_writer *w, const void *data, size_t len)
 #ifdef AIRDROP_STORAGE_TIMING
             uint64_t copy_t0 = ktime_get_ns();
 #endif
-            memcpy(block->data + block->len, src, n);
+            airdrop_fast_copy(block->data + block->len, src, n);
 #ifdef AIRDROP_STORAGE_TIMING
             w->copy_us += (ktime_get_ns() - copy_t0) / 1000;
 #endif

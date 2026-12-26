@@ -1,24 +1,24 @@
-> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp308 80 MB = 9.250 s / 9.494 MB/s（perf `total_MBps=10.55`、`open_MBps=11.21`，全程 15 槽）；exp310 CPU 更低（main 1.40 s、RX 1.73 s、`idle=12%`）但本轮链路略慢 (9.550 s / 9.196 MB/s)；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。两者均为单次 80 MB 实测；9/5 槽场景与 TX 回归待复测。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
+> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp311 80 MB = 8.570 s / 10.247 MB/s（perf `total_MBps=11.37`、`open_MBps=12.01`，全程 15 槽、`open_pct=94%`；server 3.37 s、main 1.43 s、RX 1.73 s；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 首次在 80 MB 单次 15 槽样本突破 10 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
 ## 当前重点（按优先级）
 
 1. [ ] **复测稳定性与场景覆盖**
-   - 9 槽（及 5 槽）场景复测 RX exp308/310 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
-   - TX 回归：当前热路径 `-O2` 与 RX exp298–310 改动后，确认 TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。
-   - 多次采样取中位数，确认 RX 9.49 MB/s（exp308）/ 9.20 MB/s（exp310）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动。
+   - 9 槽（及 5 槽）场景复测 RX exp311 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
+   - TX 回归：当前热路径 `-O2` 与 RX exp298–311 改动后，确认 TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。
+   - 多次采样取中位数，确认 RX 10.25 MB/s（exp311）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动；完成 100 MB×5 验收。
 2. [ ] **继续降低 RX 单核 CPU（当前主瓶颈）**
-   - server（约 3.7 s / 80 MB）：GHASH 约 2.0–2.1 s、CE 等待约 1.1–1.2 s。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；需另寻优化（精简 GHASH 指令/访存、减少 CE 等待与 mbedTLS/HTTP 拷贝、CE 任务复用）或明确单核上限。
-   - main（exp310 1.40 s）：`bridge_us≈486 ms`、`tap_us≈240 ms`、`flush_ms≈282 ms`、`reorder_ms≈26 ms`、mDNS/AirDrop/WebUI≈70 ms。剩余热点在 bridge 解析/拷贝、reorder 与 tap USB ACK 提交。
-   - RX 线程（exp310 1.73 s）：已关闭未使用的质量/路径统计（exp309 测得约 176 ms）并加入错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析，需要进一步区分 CPU 与 wall 时间。
+   - server（exp311 3.37 s / 80 MB）：GHASH 约 2.06 s、CE 等待约 1.16 s、storage `copy_ms` 275 ms（已从 435 降下）、`feed_ms` 530 ms。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；可继续评估减少 CE 拷贝/等待、mbedTLS/HTTP 开销或明确单核上限。
+   - main（exp311 1.43 s）：`bridge_us≈477 ms`、`tap_us≈252 ms`、`flush_ms≈288 ms`、`reorder_ms≈24 ms`、mDNS/AirDrop/WebUI≈55 ms。剩余热点在 bridge 解析/拷贝、reorder 与 tap USB ACK 提交。
+   - RX 线程（1.73 s）：已关闭未使用的质量/路径统计、enqueue 去锁与错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析。
    - 评估 CE 解密输出直接落目标缓冲（需避免与 GHASH 的输入竞态或拷贝）及 ACK 批量提交；TX 回归与 9 槽数据不可遗漏。
 3. [ ] **TX 继续优化（保持不回退）**
    - 90 MB 级发送仍受 AWDL 时隙/重传/TCP 节奏影响；在不破坏 15 槽最佳与 `ba_holes=0` 前提下，优化 `frame→g_txb→URB` 剩余拷贝与发送线程读/加密重叠。
    - 任何调度/MIF/BA/RX 聚合/RX 重排/`g_rx_ba_enable` 改动必须单独 A/B，并回归 TX。
 4. [ ] **10 MB/s 验收**
    - 100 MB 不可压缩单文件 × 5 次，双向中位数 ≥10 MB/s；SHA-256 与发送资源一致；无 `.part`、无崩溃、堆/CPU 水位可复现（见 [07-performance.md](docs/07-performance.md) §2.3）。
-   - RX 已接近（80 MB 主文件 9.49 MB/s，perf `total_MBps=10.55`）；稳定 10 MB/s 仍需 CPU 优化与 15 槽条件说明。
+   - RX 80 MB 单次 15 槽样本已达 10.25 MB/s（perf `total_MBps=11.37`，exp311）；稳定 10 MB/s 仍需 100 MB×5 与 9/5 槽场景验证。
 5. [ ] **长时稳定性**
    - 连续多次传输、空闲后唤醒、MGMT/TX bulk-OUT `-116`、USB0 gadget 偶发断言、TLS 握手阶段 slab 堆异常回归。
    - 观察堆峰值/碎片与 `rxdrop`、`txfail`、`usb errs/timeouts`。
@@ -42,7 +42,7 @@
 - [x] RX：4 MiB TCP 接收窗口 + `TCP_RCV_SCALE=6`（`TCP_SND_BUF=1460*1400` 不变）
 - [x] RX：无锁 SPSC `MelisRxRing`（128×16 KiB）、`rtl8852cu_dev_poll` 去 `rx_mu`、TSF seqlock
 - [x] RX：TCP join 直写 lwIP `PBUF_POOL` 链，`CHECKSUM_CHECK_TCP=0` 下跳过合并校验和重算（`flush_ms 628→271 ms`）
-- [x] RX：join 头/尾缓存、错位快速拷贝 `airdrop_fast_copy`、poll 统计批量更新、上传期慢速轮询、关闭未使用的质量统计、reorder/sched 缓存（exp305–310；main CPU 1.96→1.40 s、RX 1.75→1.73 s）；GHASH 4 路/2 路聚合实测退化已回退
+- [x] RX：join 头/尾缓存、错位快速拷贝 `airdrop_fast_copy`、poll 统计批量更新、上传期慢速轮询、关闭未使用的质量统计、reorder/sched 缓存、storage SD 块快速拷贝与 enqueue 去锁（exp305–311；server CPU 3.72→3.37 s、main 1.96→1.43 s、RX 1.75→1.73 s）；GHASH 4 路/2 路聚合实测退化已回退
 - [x] TX：64 KiB/32 块异步 URB、pbuf 引用零拷贝队列、`awdl_output_ip6` 去中间 pbuf、lwIP TCP 软背压 30 帧
 - [x] TX：CE/GHASH 4 KiB 流水、`out_msg` 64 B 对齐、CE 直接写目标缓冲、chunk 16320 B（`sw_ms=0`）
 - [x] 热路径 `-O2`（覆盖 main/桥接/调度/存储/加密/驱动；镜像 1,490,944 B 刷机正常）
@@ -74,7 +74,7 @@
 | # | 风险 | 影响 | 缓解 / 现状 |
 |---|---|---|---|
 | R1 | iPhone AWDL 时隙占空比自行切换（15/9/5/3） | 整段吞吐波动大，低占空比下难达 10 MB/s | 只能提高窗内效率；按槽位分组报告，不依赖强制调度 |
-| R2 | D1s 单核 CPU 饱和 | RX 继续提速受限（exp308 idle 9%，exp310 idle 12%） | 优先削减 GHASH/CE、main/RX 开销；每轮对比 CPU 子项 |
+| R2 | D1s 单核 CPU 饱和 | RX 继续提速受限（exp311 server 3.37 s、main 1.43 s、RX 1.73 s） | 优先削减 GHASH/CE、main/RX 开销；每轮对比 CPU 子项 |
 | R3 | 大内存配置触发 slab 堆 page fault | `/Upload` TLS 握手崩溃 | 保守增配并真机复测；历史失败配置见 07 §0.2 |
 | R4 | USB bulk-OUT `-116`/gadget 断言 | 设备消失/上传失败 | 首帧/失败 `clear_halt`+重试、超时 250 ms；串口/FEL 恢复 |
 | R5 | 64 MB DDR 内存紧张 | 大缓冲/多连接易碎片或失败 | 流式处理、限额；监控堆峰值；避免盲目扩大 pbuf/SD 池 |
@@ -87,7 +87,7 @@
 ## 已完成里程碑（摘要）
 
 - **板卡与系统**：F133 独立工程、SD 启动、UART0/CH343、D2 LED、FEL 写 SD、串口 `sfw` 升级；SDC0 TF 卡与 USB1 Host（EHCI）稳定工作。
-- **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计；80 MB 达 **9.250 s / 9.494 MB/s**（exp308）；exp310 CPU 更低（main 1.40 s、RX 1.73 s）但链路略慢（9.550 s / 9.196 MB/s）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
+- **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计/storage SD 块快速拷贝；80 MB 达 **8.570 s / 10.247 MB/s**（exp311，单次 15 槽，perf `total_MBps=11.37`）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
 - **AirDrop TX（2026-12-23 → 2026-12-25）**：1.06 MB/s 基线 → Kestrel `WD_PAGE`/256 KiB 对齐 SD 读/2 MB sndbuf/TX guard/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退 → raw TX 快速路径、32→64 KiB URB、CE/GHASH 流水、lwIP 背压、pbuf 零拷贝队列、CE 直接写目标缓冲；80 MB 达 **12.557 s / 6.931 MB/s**（exp297）。详见 [docs/07-performance.md](docs/07-performance.md) §1.4。
 - **RTL8852CU 驱动与 BT/BLE**：从 RTL8822CU 迁移独立 Kestrel 驱动；定位并修复早期 bulk-IN drain/连续 sink 接管导致的 ACK/BA 回归（exp158）；完成 BT 固件/共存/LE 广播，iPhone 真机发现并收发。详见 [docs/07-performance.md](docs/07-performance.md) §1.2 与 [DEBUG.md](DEBUG.md)。
 - **测试与诊断**：`[perf] summary/main/gcrypto/tasks`、`[storage]` 细项、`tcptx/txstats/brx/rxreorder/rxagg` 计数器；宿主机单测与串口/日志复现流程。详见 [DEBUG.md](DEBUG.md) 与 [docs/07-performance.md](docs/07-performance.md) §2.4。

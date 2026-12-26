@@ -461,7 +461,9 @@ void enqueue_rx(rtl8852cu_dev *dev, const Packet &packet) {
         memcmp(data + 4, dev->rx_data_filter, 6) != 0)
         is_data = false;
 
-    std::lock_guard<std::mutex> lk(dev->rx_mu);
+    /* Single producer (RX thread): the ring itself is SPSC lock-free, and the
+     * remaining fields below are diagnostic counters.  Avoid taking rx_mu per
+     * frame; readers tolerate an in-flight counter snapshot. */
     dev->rx_frames_total++;
     if (packet.RxAtrib.paggr)
         dev->rx_paggr_total++;
@@ -520,7 +522,7 @@ void enqueue_rx(rtl8852cu_dev *dev, const Packet &packet) {
                     dev->rx_snr_max = s;
             }
         }
-        dev->rx_data_frames++;
+        __atomic_add_fetch(&dev->rx_data_frames, 1, __ATOMIC_RELAXED);
         dev->rx_data_bytes += len;
         if (dev->rx_last_data_us && slot.enq_us >= dev->rx_last_data_us) {
             uint64_t gap = slot.enq_us - dev->rx_last_data_us;
@@ -1043,11 +1045,8 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
         if (!dev->bt_coex_last_check_us ||
             now - dev->bt_coex_last_check_us >= 100000) {
             dev->bt_coex_last_check_us = now;
-            uint64_t frames = 0;
-            {
-                std::lock_guard<std::mutex> lk(dev->rx_mu);
-                frames = dev->rx_data_frames;
-            }
+            uint64_t frames = __atomic_load_n(&dev->rx_data_frames,
+                                              __ATOMIC_RELAXED);
             /* Any received station data frame pins the antenna grant to
              * Wi-Fi for 3 s.  The old threshold (>=5 frames per 100 ms, i.e.
              * >50 frames/s) left a slow/crawling link on the shared BT grant
@@ -1295,7 +1294,8 @@ extern "C" int rtl8852cu_dev_rx_timing_stats(
         return -1;
     std::lock_guard<std::mutex> lk(dev->rx_mu);
     std::memset(out, 0, sizeof(*out));
-    out->data_frames = dev->rx_data_frames;
+    out->data_frames = __atomic_load_n(&dev->rx_data_frames,
+                                       __ATOMIC_RELAXED);
     out->data_bytes = dev->rx_data_bytes;
     for (int i = 0; i < 8; i++)
         out->gap_hist[i] = dev->rx_gap_hist[i];

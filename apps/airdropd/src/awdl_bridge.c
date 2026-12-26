@@ -1,5 +1,6 @@
 #include "awdl_bridge.h"
 #include "awdl_tcp_join.h"
+#include "airdrop_fast_copy.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -935,7 +936,7 @@ static int bridge_feed_parts(struct awdl_bridge *b, const uint8_t hdr[14],
         if (n > sizeof(eth))
             return 0;
         memcpy(eth, hdr, 14);
-        memcpy(eth + 14, body, body_len);
+        airdrop_fast_copy(eth + 14, body, body_len);
         return bridge_emit_eth(b, eth, n);
     }
 }
