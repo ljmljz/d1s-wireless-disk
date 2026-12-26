@@ -883,8 +883,14 @@ static int bridge_emit_pbuf(struct awdl_bridge *b, struct pbuf *p, size_t n)
             pbuf_free(p);
         return 0;
     }
-    uint8_t eth[14];
-    pbuf_copy_partial(p, eth, sizeof(eth), 0);
+    const uint8_t *eth;
+    uint8_t eth_copy[14];
+    if (p->len >= 14 && p->payload) {
+        eth = (const uint8_t *)p->payload;
+    } else {
+        pbuf_copy_partial(p, eth_copy, sizeof(eth_copy), 0);
+        eth = eth_copy;
+    }
     if (eth[12] != 0x86 || eth[13] != 0xdd) {
         pbuf_free(p);
         return 0;
@@ -969,10 +975,14 @@ int awdl_bridge_rx_80211(struct awdl_bridge *b, const uint8_t *frame,
         uint8_t tid = qos ? (uint8_t)(frame[24] & 0x0fu) : 0;
         uint16_t key = (uint16_t)((seqno << 4) | tid);
         bool dup = false;
-        for (unsigned i = 0; i < 64; i++) {
-            if (b->seen_seq_valid[i] && b->seen_seq[i] == key) {
-                dup = true;
-                break;
+        /* Only retry frames can duplicate an earlier sequence number; skip
+         * the 64-entry diagnostic scan on ordinary frames. */
+        if (frame[1] & 0x08) {
+            for (unsigned i = 0; i < 64; i++) {
+                if (b->seen_seq_valid[i] && b->seen_seq[i] == key) {
+                    dup = true;
+                    break;
+                }
             }
         }
         if (dup)

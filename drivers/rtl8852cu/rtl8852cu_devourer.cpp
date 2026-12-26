@@ -904,6 +904,7 @@ extern "C" struct rtl8852cu_dev *rtl8852cu_dev_open(
                                            kestrel::ChipVariant::C8852C, dcfg);
         printf("[wifi] radio created, txmode\n");
         dev->radio = radio;
+        radio->SetRxQualityMonitoring(false);
         dev->kestrel = radio;
         dev->radio->SetTxMode(dev->tx_mode);
         printf("[wifi] InitWrite ch=%u bw=%u\n", channel, width_mhz);
@@ -1069,22 +1070,20 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
     if (!dev->rxq)
         return 0;
     int delivered = 0;
+    uint64_t frames_done = 0;
+    uint64_t delay_sum = 0;
+    uint64_t delay_max = 0;
+    const uint64_t poll_now = host_monotonic_us();
     for (uint32_t i = 0; i < kMaxPollFrames; i++) {
         RxSlot slot;
         const uint8_t *frame = nullptr;
         if (!dev->rxq->peek(slot, &frame))
             break;
-        uint64_t now = host_monotonic_us();
-        uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
-        __atomic_add_fetch(&dev->poll_frames, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&dev->poll_delay_sum_us, delay, __ATOMIC_RELAXED);
-        uint64_t prev = __atomic_load_n(&dev->poll_delay_max_us,
-                                        __ATOMIC_RELAXED);
-        while (delay > prev &&
-               !__atomic_compare_exchange_n(&dev->poll_delay_max_us, &prev,
-                                            delay, true, __ATOMIC_RELAXED,
-                                            __ATOMIC_RELAXED)) {
-        }
+        uint64_t delay = poll_now >= slot.enq_us ? poll_now - slot.enq_us : 0;
+        frames_done++;
+        delay_sum += delay;
+        if (delay > delay_max)
+            delay_max = delay;
         rtl8852cu_rx_cb cb = dev->rx_cb;
         void *ctx = dev->rx_ctx;
         if (cb) {
@@ -1093,6 +1092,18 @@ extern "C" int rtl8852cu_dev_poll(struct rtl8852cu_dev *dev) {
             delivered++;
         }
         dev->rxq->consume();
+    }
+    if (frames_done) {
+        __atomic_add_fetch(&dev->poll_frames, frames_done, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&dev->poll_delay_sum_us, delay_sum,
+                           __ATOMIC_RELAXED);
+        uint64_t prev = __atomic_load_n(&dev->poll_delay_max_us,
+                                        __ATOMIC_RELAXED);
+        while (delay_max > prev &&
+               !__atomic_compare_exchange_n(&dev->poll_delay_max_us, &prev,
+                                            delay_max, true, __ATOMIC_RELAXED,
+                                            __ATOMIC_RELAXED)) {
+        }
     }
     return delivered;
 }

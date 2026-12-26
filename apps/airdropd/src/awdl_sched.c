@@ -425,6 +425,24 @@ bool awdl_sched_window_open(uint32_t now_us)
     return peer_window(p, g.channel, now_us, 3000u, 4000u);
 }
 
+/* Combined RX-open + current-slot query for the per-frame RX statistics path:
+ * one best_peer() lookup instead of three. */
+bool awdl_sched_rx_window_slot(uint32_t now_us, int *slot_out)
+{
+    const struct awdl_sched_peer *p = best_peer(now_us);
+    if (slot_out)
+        *slot_out = -1;
+    if (!p)
+        return false;
+    if (slot_out && p->period) {
+        uint32_t duration = (uint32_t)p->period * 4096u;
+        uint32_t elapsed = now_us - p->seen +
+                           (4u * p->period - p->down) * 1024u;
+        *slot_out = (int)((p->aw / 4u + elapsed / duration) & 15u);
+    }
+    return peer_window(p, g.channel, now_us, 3000u, 4000u);
+}
+
 bool awdl_sched_tx_window_open(uint32_t now_us)
 {
     const struct awdl_sched_peer *p = best_peer(now_us);

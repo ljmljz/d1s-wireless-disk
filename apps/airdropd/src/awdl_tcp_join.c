@@ -1,4 +1,5 @@
 #include "awdl_tcp_join.h"
+#include "airdrop_fast_copy.h"
 
 #include "lwip/pbuf.h"
 
@@ -34,7 +35,7 @@ static void pbuf_write_at(struct pbuf *p, size_t off, const void *src, size_t le
             size_t take = q->len - off;
             if (take > len)
                 take = len;
-            memcpy((uint8_t *)q->payload + off, s, take);
+            airdrop_fast_copy((uint8_t *)q->payload + off, s, take);
             s += take;
             len -= take;
             off = 0;
@@ -45,24 +46,33 @@ static void pbuf_write_at(struct pbuf *p, size_t off, const void *src, size_t le
     }
 }
 
-static void pbuf_read_at(const struct pbuf *p, size_t off, void *dst, size_t len)
+/* Append data at the current tail of the pbuf chain. The join buffer is
+ * filled strictly sequentially, so keep the tail pbuf/offset cached instead
+ * of walking the chain from the head for every data segment. */
+static bool pbuf_append_cached(struct awdl_tcp_join *j, const void *src,
+                               size_t len)
 {
-    uint8_t *d = (uint8_t *)dst;
-    const struct pbuf *q = p;
+    const uint8_t *s = (const uint8_t *)src;
+    struct pbuf *q = j->tail;
+    size_t off = j->tail_off;
     while (q && len) {
         if (off < q->len) {
             size_t take = q->len - off;
             if (take > len)
                 take = len;
-            memcpy(d, (const uint8_t *)q->payload + off, take);
-            d += take;
+            airdrop_fast_copy((uint8_t *)q->payload + off, s, take);
+            s += take;
             len -= take;
-            off = 0;
-        } else {
-            off -= q->len;
+            off += take;
         }
-        q = q->next;
+        if (q && off >= q->len) {
+            q = q->next;
+            off = 0;
+        }
     }
+    j->tail = q;
+    j->tail_off = (uint16_t)off;
+    return len == 0;
 }
 
 /* Parse a candidate segment header without requiring a contiguous Ethernet
@@ -123,6 +133,9 @@ void awdl_tcp_join_reset(struct awdl_tcp_join *j)
         pbuf_free(j->pbuf);
         j->pbuf = NULL;
     }
+    j->tail = NULL;
+    j->tail_off = 0;
+    j->hlen = 0;
     j->len = 0;
     j->segments = 0;
     j->closed = false;
@@ -151,9 +164,21 @@ static enum awdl_tcp_join_result join_offer_parts_impl(
             j->stats.direct++;
             return AWDL_TCP_JOIN_DIRECT;
         }
-        pbuf_write_at(p, 0, eth14, ETH_HLEN);
-        pbuf_write_at(p, ETH_HLEN, body, body_len);
+        j->tail = p;
+        j->tail_off = 0;
+        if (!pbuf_append_cached(j, eth14, ETH_HLEN) ||
+            !pbuf_append_cached(j, body, body_len)) {
+            pbuf_free(p);
+            j->tail = NULL;
+            j->tail_off = 0;
+            j->stats.direct++;
+            return AWDL_TCP_JOIN_DIRECT;
+        }
         j->pbuf = p;
+        memcpy(j->eth14, eth14, ETH_HLEN);
+        memcpy(j->ip6, ip6, IP6_HLEN);
+        memcpy(j->tcp, tcp, hlen);
+        j->hlen = (uint8_t)hlen;
         j->len = (uint16_t)len;
         j->segments = 1;
         j->closed = (tcp[13] & 0x08u) != 0;
@@ -164,34 +189,25 @@ static enum awdl_tcp_join_result join_offer_parts_impl(
     }
     if (!j->pbuf)
         return AWDL_TCP_JOIN_RETRY;
-    uint8_t held_eth[12];
-    uint8_t held_ip6[IP6_HLEN];
-    uint8_t held_tcp[60];
-    pbuf_read_at(j->pbuf, 0, held_eth, sizeof(held_eth));
-    pbuf_read_at(j->pbuf, ETH_HLEN, held_ip6, sizeof(held_ip6));
-    pbuf_read_at(j->pbuf, ETH_HLEN + IP6_HLEN, held_tcp, TCP_MIN_HLEN);
-    size_t held_hlen = (size_t)(held_tcp[12] >> 4) * 4u;
-    if (held_hlen < TCP_MIN_HLEN || held_hlen > sizeof(held_tcp))
+    size_t held_hlen = j->hlen;
+    if (held_hlen < TCP_MIN_HLEN || held_hlen > sizeof(j->tcp))
         return AWDL_TCP_JOIN_RETRY;
-    if (held_hlen > TCP_MIN_HLEN)
-        pbuf_read_at(j->pbuf, ETH_HLEN + IP6_HLEN, held_tcp, held_hlen);
     size_t held_data_len = (size_t)j->len - ETH_HLEN - IP6_HLEN - held_hlen;
     bool can_append = !j->closed &&
         j->segments < AWDL_TCP_JOIN_MAX_SEGMENTS &&
         held_hlen == hlen && j->len + data_len <= AWDL_TCP_JOIN_MAX_PACKET &&
-        memcmp(held_eth, eth14, 12) == 0 &&
-        memcmp(held_ip6, ip6, 4) == 0 &&
-        memcmp(held_ip6 + 6, ip6 + 6, IP6_HLEN - 6) == 0 &&
-        memcmp(held_tcp, tcp, 4) == 0 &&
+        memcmp(j->eth14, eth14, ETH_HLEN) == 0 &&
+        memcmp(j->ip6, ip6, 4) == 0 &&
+        memcmp(j->ip6 + 6, ip6 + 6, IP6_HLEN - 6) == 0 &&
+        memcmp(j->tcp, tcp, 4) == 0 &&
         rd32be(tcp + 4) ==
-            rd32be(held_tcp + 4) + (uint32_t)held_data_len;
+            rd32be(j->tcp + 4) + (uint32_t)held_data_len;
     if (!can_append)
         return AWDL_TCP_JOIN_RETRY;
-    uint8_t seq[4];
-    memcpy(seq, held_tcp + 4, sizeof(seq));
     pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN, tcp, hlen);
-    pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN + 4, seq, sizeof(seq));
-    pbuf_write_at(j->pbuf, j->len, tcp + hlen, data_len);
+    pbuf_write_at(j->pbuf, ETH_HLEN + IP6_HLEN + 4, j->tcp + 4, 4);
+    if (!pbuf_append_cached(j, tcp + hlen, data_len))
+        return AWDL_TCP_JOIN_RETRY;
     j->len = (uint16_t)(j->len + data_len);
     j->segments++;
     j->closed = (tcp[13] & 0x08u) != 0;

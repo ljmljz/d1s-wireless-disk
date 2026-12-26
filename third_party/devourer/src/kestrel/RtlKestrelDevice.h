@@ -184,6 +184,10 @@ public:
   /* Windowed RX link-quality: the passive rssi-snr floor + LinkHealth verdict
    * (fed per frame via _rxq) fused with the active NHM floor from GetRxEnergy. */
   devourer::RxQuality GetRxQuality() override;
+  /* Optional per-frame link-quality/path-window accumulators. AirDrop does
+   * not consume them; disabling saves two mutex-protected updates per frame
+   * on the RX thread. */
+  void SetRxQualityMonitoring(bool on) { _rx_quality = on; }
   /* Live per-chain RX-path activity (fed via _rxpaths in the RX loop): per-
    * antenna RSSI/SNR/EVM window means from the physts per-path pages. */
   devourer::ActiveRxPaths GetActiveRxPaths() override {
@@ -345,6 +349,7 @@ private:
   kestrel::KestrelPhySts _last_physts{};
   /* Windowed RX link-quality accumulator (passive noise floor + LinkHealth),
    * fed per decoded frame from the RX loop; drained by GetRxQuality. */
+  bool _rx_quality = true;
   devourer::RxQualityAccumulator _rxq;
   /* Live per-chain RX-path activity (per-antenna RSSI/SNR/EVM window means),
    * fed per decoded frame; drained by GetActiveRxPaths. */

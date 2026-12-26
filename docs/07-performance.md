@@ -21,7 +21,7 @@
 
 | 方向 | 最佳实验 | 主指标 | 口径与关键证据 | 详情 |
 |---|---|---|---|---:|
-| **RX（iPhone → D1s）** | **exp304** | **9.670 s / 9.080 MB/s** | `/Upload -> HTTP/1.1 200 ... elapsed_ms=9670`、`read=87831085`、`commit=1 rc=0`；`[perf] summary`：`open_pct=93%`（全程 15 槽）、`total_MBps=10.01`、`open_MBps=10.71`；`tcpwnd avg=3.815 MB`；`wait_ms=0`、`feed_ms=720`、`fwrite_us=6.18 s`；`idle=8%` | §1.5.2 |
+| **RX（iPhone → D1s）** | **exp308** | **9.250 s / 9.494 MB/s** | `/Upload -> HTTP/1.1 200 ... elapsed_ms=9250`、`read=87830852`、`commit=1 rc=0`；`[perf] summary`：`open_pct=94%`（全程 15 槽）、`total_MBps=10.55`、`open_MBps=11.21`；`tcpwnd avg=3.83 MB`；`wait_ms=0`、`feed_ms=680`、`fwrite_us=6.02 s`；`bridge_us=516 ms`；main CPU 1.54 s、RX 1.80 s、`idle=9%`；exp310 在同代码继续降 CPU（main 1.40 s、RX 1.73 s、`idle=12%`），但本轮链路略慢（9.550 s / 9.196 MB/s） | §1.5.3 |
 | **TX（D1s → iPhone）** | **exp297** | **12.557 s / 6.931 MB/s**（upload end 13.712 s / 6.405 MB/s） | `/Upload header → 最后一条 send progress`；全程 15 槽、`ba_holes=0`；`ce_ms=1408`、`ghash_ms=1763`、`sw_ms=0` | §1.4.8 |
 | TX 10 MiB 对照 | exp264 | 2.995 s / 3.50 MB/s（upload end 3.67 s / 2.86 MB/s） | 10 MiB `send10m.bin`；`tls_wait_ms=0`、`dupacks=33`、`fr=11`、`rtos=1` | §1.4.1 |
 
@@ -36,7 +36,13 @@
 | exp301 | 热路径 `-O2` | 17.140 s | 5.73 MB/s | 本轮 9 槽为主（`open_pct=59%`）；`open_MBps=9.67`，保留 |
 | exp302 | 4 MiB TCP 接收窗口 + `TCP_RCV_SCALE=6` | 11.260 s | 7.800 MB/s | 全程 15 槽，`total_MBps=8.73` |
 | exp303 | 无锁 SPSC RX 环 + TSF seqlock + main 子项 profiling | 17.580 s | 5.00 MB/s | 本轮 9 槽为主；定位到 `flush_ms=628` |
-| **exp304** | **TCP join 直写 lwIP PBUF_POOL 链、跳过合并校验和重算** | **9.670 s** | **9.080 MB/s** | `total_MBps=10.01`，`flush_ms 628→271 ms` |
+| exp304 | TCP join 直写 lwIP PBUF_POOL 链、跳过合并校验和重算 | 9.670 s | 9.080 MB/s | `total_MBps=10.01`，`flush_ms 628→271 ms` |
+| exp305 | join 头/尾 pbuf 缓存 + 上传期慢速轮询 4 ms 节流 + ACK 小批不预留 60 KiB | 9.600 s | 9.148 MB/s | main 1.83 s；`mdns_ms 121→36 ms` |
+| exp306 | 4 路 GHASH（H²/H³/H⁴） | 14.500 s | 6.06 MB/s | `ghash_ms 2123→3851` 反例，回退 |
+| exp307 | `airdrop_fast_copy` 错位快速拷贝（RX 环 + join pbuf） | 9.330 s | 9.413 MB/s | `bridge_us 657→496 ms`；`poll_us 787 ms` |
+| **exp308** | **poll 统计批量更新 + radio 单次时间戳 + 细分 profiling** | **9.250 s** | **9.494 MB/s** | **当前最佳**；main 1.54 s、RX 1.80 s、`idle=9%` |
+| exp309 | 2 路 GHASH + RX 细分 profiling | 9.680 s | 9.072 MB/s | `ghash_ms 2100→2433` 反例，回退；定位 `rx_quality≈176 ms` |
+| exp310 | 关闭 AirDrop 未使用的 RX 质量统计 + reorder/sched 缓存 + retry-only dup 扫描 | 9.550 s | 9.196 MB/s | main 1.40 s、RX 1.73 s、`idle=12%`；CPU 更低，本轮链路略慢 |
 
 **TX 优化主线（80 MB，`header → last progress` 口径）**
 
@@ -51,16 +57,16 @@
 
 ### 0.2 当前瓶颈与未决
 
-- **RX：已从存储/窗口限制转为单核 CPU 限制。** exp304 中任务 CPU：server 3.82 s（`ghash_ms=2072` + `ce_ms=1263`）、main 1.96 s（`bridge_us=719`、`flush_ms=271`、`tap_us=236`）、RX 线程 1.75 s、SD 1.38 s、tcpip 0.26 s，整机 `idle=8%`。16 MiB 异步 SD 环使 `wait_ms=0`；4 MiB TCP 窗口使 `tcpwnd avg≈3.8 MB`。
-- **TX：仍主要受 AWDL 时隙占空比、重传与 TCP 节奏影响。** exp297 在全程 15 槽、`ba_holes=0` 下达到 6.93 MB/s；9/5 槽场景会显著回落。发送 CPU 已由 CE 直接输出和零拷贝队列压低。
-- **未决验证项**：9 槽/5 槽场景下复测 exp304 与 4 MiB 窗口；`-O2` 与 RX 改动后的 TX 回归；100 MB × 5 次稳定性/校验（见 §2.3）。
+- **RX：仍是单核 CPU 限制，但 CPU 已进一步下降。** exp308 中 server 3.72 s（`ghash_ms=2100` + `ce_ms=1150`）、main 1.54 s（`bridge_us=516`、`flush_ms=281`、`tap_us=256`）、RX 线程 1.80 s、SD 1.33 s、tcpip 0.29 s、`idle=9%`；exp310 中 main 降至 1.40 s、RX 降至 1.73 s、`idle=12%`。16 MiB 异步 SD 环使 `wait_ms=0`；4 MiB TCP 窗口使 `tcpwnd avg≈3.8 MB`。剩余大头是 server GHASH（约 1.9–2.1 s）、CE 等待（约 1.1–1.2 s）与 RX 线程 1.7 s；GHASH 4 路/2 路聚合已验证在 C906 上退化并回退。
+- **TX：仍主要受 AWDL 时隙占空比、重传与 TCP 节奏影响。** exp297 在全程 15 槽、`ba_holes=0` 下达到 6.93 MB/s；9/5 槽场景会显著回落。发送 CPU 已由 CE 直接输出和零拷贝队列压低；本轮未改 TX 逻辑，TX 回归仍待完成。
+- **未决验证项**：9 槽/5 槽场景下复测 RX exp308/310 与 4 MiB 窗口；`-O2` 与 RX 改动后的 TX 回归；100 MB × 5 次稳定性/校验（见 §2.3）。
 - **历史风险提示**：RTL8852CU 早期若干大内存配置（16 KiB pbuf 池 exp178、6 MiB SD 池 exp185、`TCP_WND_UPDATE_THRESHOLD` 调整 exp192 等）在 `/Upload` TLS 握手阶段触发 slab `z_freechunk` page fault，均已回退；后续增大内存池/阈值必须先在真机复测握手稳定性。详见 §1.2–§1.3 与 DEBUG 故障表。
 
 ### 0.3 测量口径与复现速查
 
 - **RX 主指标**：iPhone AirDrop 发送 80 MB 文件，串口日志中 `/Upload -> HTTP/1.1 200 ... elapsed_ms=<ms>`；主文件净吞吐 = 87,820,487 B / elapsed_ms。`[perf] summary` 的 `total_MBps/open_MBps` 是 802.11 数据字节口径，不能替代主文件净吞吐。
 - **TX 主指标**：`/Upload header`（收到 `/Ask` 200 并发出 Upload 头）→ 最后一条 `send progress 87031808/87820487`；`upload end` 为到 `send upload end` 的时间（含尾部与 200）。详见 §1.4 各表口径。
-- **日志与产物**：原始串口日志保存在 `out/perf/live*.log`、`upload*.log`；本轮关键日志为 `live297*`（TX）、`exp304_rx1.raw`（RX，需另存/归档）。
+- **日志与产物**：原始串口日志保存在 `out/perf/live*.log`、`upload*.log`；本轮关键日志为 `live297*`（TX）、`exp304_rx1.raw`、`exp305_rx2.raw`、`exp307_rx1.raw`、`exp308_rx1.raw`、`exp309_rx1.raw`、`exp310_rx1.raw`（RX，需另存/归档）。
 - **测试流程与验收标准**：§2.3；日志字段与诊断参数：§2.4 与 [DEBUG.md](../DEBUG.md)。
 - **注意**：同一次实验的耗时受 iPhone 时隙（15/9/5/3 槽）与重传率影响很大；比较改动时优先看 `open_MBps`、任务 CPU 子项与 `open_pct`，不要只比较总耗时。
 
@@ -456,6 +462,31 @@
 - 说明：exp304 本轮链路全程 15 槽且重传 4.3%，仍达到 9.67 s；剩余 CPU 几乎饱和（idle 8%），最大单线程为 server GHASH（2.07 s）+ CE（1.26 s），其次 main（1.96 s，其中 bridge_us=719 ms、flush_ms=271 ms、tap_us=236 ms、mdns/airdrop/webui≈200 ms）与 RX 线程（1.75 s）。
 
 **下一步**：9 槽场景复测；继续降低 server GHASH/CE 与 main/RX 剩余 CPU（ACK 批量 60 KiB vector 预留、上传期 mDNS/WebUI/legacy poll 降频、join 头缓存/顺序写 pbuf、CE 任务复用/缓存操作）；并做 TX 回归确认。
+
+#### 1.5.3 RX 优化续：拷贝、轮询与重排热点（实验 305–310，2026-12-26）
+
+> 口径同 §2.1：80 MB `IMG_4274.MOV`，`/Upload -> HTTP/1.1 200 ... elapsed_ms` 为主文件耗时。除特别说明外均为全程 15 槽、`commit=1 rc=0` 的成功样本。
+
+| 实验 | 变更 | 结果（主文件） | 关键证据 / 结论 |
+|---|---|---:|---|
+| 305 | **join 头尾缓存**：`awdl_tcp_join` 缓存首段 eth/ip6/tcp 头与 tail pbuf，追加段不再从 pbuf 链回读头、也不再从链头遍历写数据；**上传期慢速轮询**：`main` 在 `upload_active` 时每 4 次循环才跑 mDNS/airdrop_poll/WebUI（4 ms 节拍）；`send_raw_frames` 仅 `count>2` 才 `reserve(60 KiB)` | **9.600 s / 9.148 MB/s** | 首次发送遇 7 槽/高重传链路中断（HTTP 400，`read=22.4 MB`），重发成功；`mdns_ms 121→36`、main 1.96→1.83 s、bridge 719→681 ms；`total_MBps=10.03` |
+| 306 | **4 路 GHASH 聚合**：新增 H²/H³/H⁴ 三张 4 KiB 表并交织 4 条乘法链；CE 初始化/加锁去重 | 14.500 s（5–15 槽波动） | **反例**：`ghash_ms 2123→3851`，gcm 函数膨胀到 5.4 KiB，C906 上寄存器/I-cache 压力导致近 2× 退化；GHASH 回退，保留 CE 去重 |
+| 307 | **错位快速拷贝 `airdrop_fast_copy`**：Melis newlib `memcpy` 在源/目的地址模 8 不一致时退化为逐字节循环；改为目标对齐 8 字节、源对齐读+移位拼接，用于 RX 环 `push` 与 TCP join 写 pbuf | **9.330 s / 9.413 MB/s** | `bridge_us 657→496 ms`、`poll_us 972→787 ms`、`total_MBps=10.33`、`open_MBps=10.97`；RX 线程仍 1.85 s（环拷贝此前并非最大项） |
+| **308** | **poll 统计批量更新**（逐帧原子更新改为每次 poll 一次）+ radio 单帧单时间戳 + main/RX 细分计时 | **9.250 s / 9.494 MB/s** | **当前最佳**：`elapsed_ms=9250`、`read=87830852`、`total_MBps=10.55`、`open_MBps=11.21`；main CPU 1.54 s、RX 1.80 s、`idle_pct=9`；`bridge_us=516 ms`、`tap_us=256 ms`、`reorder_proc_ms=747`（含 bridge） |
+| 309 | **2 路 GHASH 聚合**（仅 H² 表）+ 修复 RX 计时过滤 + USB/RX 细分计时 | 9.680 s / 9.072 MB/s | **反例**：`ghash_ms 2100→2433`，2 路仍退化，GHASH 回退；细分定位到 `rx_quality_ms=176`、`rx_copy_ms=178`、`rx_enq_ms=305`、`rx_physts_ms=8`（RX 线程内），main `poll_drv_ms=155` |
+| **310** | **关闭 AirDrop 未使用的 RX 质量/天线路径统计**（`RtlKestrelDevice::SetRxQualityMonitoring(false)`，保存 2 次互斥更新/帧）+ `awdl_rx_reorder` session 缓存 + `awdl_sched_rx_window_slot` 合并查询 + 仅 retry 帧做桥接 dup 扫描 + 移除临时细分计时 | **9.550 s / 9.196 MB/s** | main CPU 1.54→1.40 s、RX 线程 1.80→1.73 s、`idle_pct 9→12%`、`total_MBps=10.10`；本轮 `open_pct=93%`、链路重传略高，吞吐仍≈9.2 MB/s，CPU 明确下降，保留 |
+
+**保留改动（exp305–310，RX 路径；不改 TX 逻辑）**：
+- `components/airdrop/include/airdrop_fast_copy.h`（新增）+ `drivers/rtl8852cu/port/melis_rx_ring.h` + `apps/airdropd/src/awdl_tcp_join.c`：错位字拷贝；同对齐时仍走 newlib `memcpy` 的 `lrd/srd` 快路径。
+- `apps/airdropd/src/awdl_bridge.c`：join pbuf 直接读首 pbuf payload 验证 ethertype；重传诊断扫描仅对 `retry` 帧执行。
+- `apps/airdropd/src/awdl_tcp_join.[ch]`：缓存首段头、tail pbuf/offset，顺序追加数据。
+- `apps/airdropd/src/main.c`：上传期 4 ms 慢速轮询；radio 单帧单时间戳；使用 `awdl_sched_rx_window_slot()`。
+- `apps/airdropd/src/awdl_sched.[ch]`：新增合并的 RX 开窗/时隙查询（一次 `best_peer()`）。
+- `components/airdrop/src/awdl_rx_reorder.c`：缓存最近 session，热路径避免每次遍历 session 表。
+- `components/airdrop/src/airdrop_crypto_hw.c`：CE 初始化/自检在 `ce_mu` 内一次完成，`ce_begin_locked` 不再重复获取 `ce_mu`。
+- `drivers/rtl8852cu/rtl8852cu_devourer.cpp`：`rtl8852cu_dev_poll` 每批一次原子统计更新；初始化时关闭 RX 质量监控。
+- `third_party/devourer/src/kestrel/RtlKestrelDevice.[ch]`：`SetRxQualityMonitoring()`；`send_raw_frames` 单/双帧不预留 60 KiB 缓冲（保留大批量路径不变）。
+- 回退记录：exp306 4 路 GHASH、exp309 2 路 GHASH 均因 C906 上实测 `ghash_ms` 退化而回退；当前仍使用单块 8-bit Shoup GHASH。未改 TX A-MPDU/BA/BAR、调度/MIF、RX 聚合/重排策略与 `g_rx_ba_enable`；TX 回归仍待完成。
 
 ## 2. 测量口径、约束与验收
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "airdrop_fast_copy.h"
 
 /* Fixed-slot single-producer/single-consumer RX ring between the USB bulk-IN
  * parser thread and the main AWDL loop.  A slot is handed to the consumer by
@@ -41,7 +42,7 @@ public:
             return 1;
         const size_t idx = tail % Count;
         slots_[idx] = meta;
-        std::memcpy(bytes_[idx], data, n);
+        airdrop_fast_copy(bytes_[idx], data, n);
         tail_.store(tail + 1, std::memory_order_release);
         return 0;
     }

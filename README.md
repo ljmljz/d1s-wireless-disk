@@ -10,13 +10,13 @@
 >
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
-> | **RX（iPhone → D1s）** | **9.670 s / 9.080 MB/s** | exp304 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=9670`，`commit=1 rc=0`；`total_MBps=10.01`、`open_MBps=10.71`（全程 15 槽）；单次样本 |
+> | **RX（iPhone → D1s）** | **9.250 s / 9.494 MB/s** | exp308 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=9250`，`commit=1 rc=0`；`total_MBps=10.55`、`open_MBps=11.21`（全程 15 槽）；单次样本；exp310 CPU 更低（main 1.40 s、RX 1.73 s）但本轮链路略慢（9.550 s / 9.196 MB/s） |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 >
 > - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
-> - **RX 当前瓶颈是单核 CPU**：exp304 中 `idle=8%`，server 3.82 s（GHASH 2.07 s + CE 1.26 s）、main 1.96 s、RX 1.75 s、SD 1.38 s；存储反压与 TCP 窗口瓶颈已在 exp298–302/304 解决。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
-> - **尚待完成**：9/5 槽场景复测、`-O2` 与 RX 改动后的 TX 回归、100 MB × 5 次稳定性/校验；10 MB/s 尚未作为稳定指标达成。
-> - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 SPSC RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算（`flush_ms 628→271 ms`）。
+> - **RX 当前瓶颈仍是单核 CPU，但 CPU 已进一步下降**：exp308 中 server 3.72 s（GHASH 2.10 s + CE 1.15 s）、main 1.54 s、RX 1.80 s、SD 1.33 s、`idle=9%`；exp310 main 1.40 s、RX 1.73 s、`idle=12%`。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退，当前仍是单块 8-bit Shoup。
+> - **尚待完成**：9/5 槽场景复测、`-O2` 与 RX 改动后的 TX 回归、100 MB × 5 次稳定性/校验；10 MB/s 尚未作为稳定指标达成（RX 最佳主文件 9.49 MB/s，perf 口径 `total_MBps=10.55`）。
+> - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 SPSC RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算 → join 头尾缓存、错位快速拷贝 `airdrop_fast_copy`、poll 统计批量更新、关闭未使用的 RX 质量统计与 reorder/sched 缓存。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
 >
 > 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
 
@@ -128,10 +128,10 @@ make -C tests && ./tests/test_airdrop
 - [x] 入站 AirDrop：`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO、AppleDouble；80 MB 文件完整落盘
 - [x] 出站 AirDrop：Web/API 发起的流式反向发送，mbedTLS + CE AES-CTR/GHASH、chunked `/Upload`
 - [x] 聚合与协议优化：RX 硬件 BA + A-MSDU、TX BA/BAR 100 ms + A-MPDU（`TX_AMPDU_MAX=64`）、FCM363 wire-phase
-- [x] 性能：RX exp304 **9.67 s / 9.08 MB/s**；TX exp297 **12.56 s / 6.93 MB/s**（80 MB，详见 [07-performance.md](docs/07-performance.md)）
+- [x] 性能：RX exp308 **9.25 s / 9.49 MB/s**（perf `total_MBps=10.55`）；exp310 进一步降 CPU（main 1.40 s、RX 1.73 s）；TX exp297 **12.56 s / 6.93 MB/s**（80 MB，详见 [07-performance.md](docs/07-performance.md)）
 
 **进行中 / 未决**
-- [ ] 9/5 槽场景复测 RX exp304 与 4 MiB TCP 窗口
+- [ ] 9/5 槽场景复测 RX exp308/310 与 4 MiB TCP 窗口
 - [ ] TX 回归确认（当前 `-O2` 与 RX 改动后保持 ≥ exp297）
 - [ ] 继续降低 RX 单核 CPU：server GHASH/CE、main bridge/flush/tap、RX 解析
 - [ ] 10 MB/s 稳定达成：100 MB × 5 次、SHA-256 校验、无 `.part`、无崩溃/堆增长

@@ -165,13 +165,9 @@ static int ce_selftest_locked(void)
     return 0;
 }
 
-int airdrop_ce_available(void)
+/* Caller must hold ce_mu.  Initialize/self-test the CE engine once. */
+static int ce_ensure_ready_locked(void)
 {
-    if (!ce_mu)
-        ce_mu = rt_mutex_create("cemu", RT_IPC_FLAG_FIFO);
-    if (!ce_mu)
-        return 0;
-    rt_mutex_take(ce_mu, RT_WAITING_FOREVER);
     if (ce_state == 0) {
         if (sunxi_ce_init() != 0) {
             printf("[ce] sunxi_ce_init failed\n");
@@ -184,7 +180,17 @@ int airdrop_ce_available(void)
                    ce_direct_out_state > 0 ? 1 : 0);
         }
     }
-    int ok = ce_state == 1;
+    return ce_state == 1;
+}
+
+int airdrop_ce_available(void)
+{
+    if (!ce_mu)
+        ce_mu = rt_mutex_create("cemu", RT_IPC_FLAG_FIFO);
+    if (!ce_mu)
+        return 0;
+    rt_mutex_take(ce_mu, RT_WAITING_FOREVER);
+    int ok = ce_ensure_ready_locked();
     rt_mutex_release(ce_mu);
     return ok;
 }
@@ -192,11 +198,14 @@ int airdrop_ce_available(void)
 int airdrop_ce_aes_ctr128(const uint8_t key[16], const uint8_t ctr[16],
                           const uint8_t *in, uint8_t *out, size_t len)
 {
-    if (!airdrop_ce_available())
+    if (!ce_mu)
+        ce_mu = rt_mutex_create("cemu", RT_IPC_FLAG_FIFO);
+    if (!ce_mu)
         return -1;
     rt_mutex_take(ce_mu, RT_WAITING_FOREVER);
-    int rc = ce_state == 1 ? ce_run_locked(key, ctr, in, out, len) : -1;
-    if (rc != 0) {
+    int rc = ce_ensure_ready_locked()
+                 ? ce_run_locked(key, ctr, in, out, len) : -1;
+    if (rc != 0 && ce_state == 1) {
         printf("[ce] AES-CTR operation failed, disabling offload\n");
         ce_state = -1;
     }
@@ -219,10 +228,12 @@ static int ce_begin_locked(const uint8_t key[16], const uint8_t ctr[16],
 {
     if (!out || !in || len == 0 || (len & 15u) || len > CE_AES_BUF_SIZE)
         return -1;
-    if (!airdrop_ce_available())
+    if (!ce_mu)
+        ce_mu = rt_mutex_create("cemu", RT_IPC_FLAG_FIFO);
+    if (!ce_mu)
         return -1;
     rt_mutex_take(ce_mu, RT_WAITING_FOREVER);
-    if (ce_state != 1 || ce_pending_active) {
+    if (!ce_ensure_ready_locked() || ce_pending_active) {
         rt_mutex_release(ce_mu);
         return -1;
     }

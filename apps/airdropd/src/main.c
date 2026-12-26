@@ -879,6 +879,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
 {
     (void)ctx;
     const uint8_t *f = (const uint8_t *)frame;
+    const uint64_t now_rx = host_mono_us();
     g_rx_any_frames++;
     if (len >= 2) {
         unsigned ftype = f[0] & 0x0cu;
@@ -936,13 +937,13 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     if (len >= 24 && memcmp(f + 4, k_awdl_self_mac, 6) == 0 &&
         !(f[10] & 1) && memcmp(f + 10, k_awdl_self_mac, 6) != 0)
     {
-        g_peer_rx_until_us = host_mono_us() + 12000;
+        g_peer_rx_until_us = now_rx + 12000;
         g_peer_rx_events++;
     }
     if (len >= 24 && memcmp(f + 10, k_awdl_self_mac, 6) != 0) {
         const uint8_t *pm = awdl_sched_peer_mac(tsfl);
         if (pm && memcmp(pm, f + 10, 6) == 0)
-            g_rx_active_until_us = host_mono_us() + 12000;
+            g_rx_active_until_us = now_rx + 12000;
     }
     if (len >= 24 && (f[0] & 0x0c) == 0x08 &&
         memcmp(f + 4, k_awdl_self_mac, 6) == 0) {
@@ -950,7 +951,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         g_rx_last_bw = bw;
         g_rx_data_frames++;
         g_rx_data_bytes += len;
-        g_busy_until_us = host_mono_us() + 250000;
+        g_busy_until_us = now_rx + 250000;
         if (len >= 26 && (f[0] & 0x8cu) == 0x88u && (f[24] & 0x80u))
             g_rx_amsdu_frames++;
         if (ampdu)
@@ -964,11 +965,11 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             if (bw < 4)
                 g_rx_bw_retry_hist[bw]++;
         }
-        if (awdl_sched_window_open(tsfl))
+        int slot = -1;
+        if (awdl_sched_rx_window_slot(tsfl, &slot))
             g_rx_open_frames++;
         else
             g_rx_closed_frames++;
-        int slot = awdl_sched_rx_slot(tsfl);
         if (slot >= 0 && slot < 16)
             g_rx_slot_hist[slot]++;
     }
@@ -1000,7 +1001,7 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 .ampdu = ampdu,
             };
             if (!g_rx_reorder_enable ||
-                !awdl_rx_reorder_process(f, len, &meta, host_mono_us(),
+                !awdl_rx_reorder_process(f, len, &meta, now_rx,
                                          reorder_emit_cb, NULL))
                 deliver_80211_frame(f, len);
             return;
@@ -2462,6 +2463,12 @@ int main(int argc, char **argv)
     uint64_t live_prev_tx = 0;
     uint64_t watch_prev_retry = 0, watch_prev_calls = 0;
     while (!g_stop) {
+        int upload_active = opendrop_server_upload_active();
+        static unsigned hk_phase;
+        /* During an RX upload the loop runs ~1 kHz; polling mDNS/WebUI/legacy
+         * AWDL on every pass cost ~200 ms CPU.  A 4 ms cadence is ample for
+         * discovery/UI and leaves the single core to RX/TLS. */
+        bool hk_slow = upload_active && ((hk_phase++ & 3u) != 0);
         if (radio) {
             uint64_t poll_t0 = host_mono_us();
             int poll_frames = rtl8822cu_dev_poll(radio);
@@ -2616,7 +2623,7 @@ int main(int argc, char **argv)
                             now_us);
                 last_open = open;
             }
-            if (g_mdns && open) {
+            if (g_mdns && open && !hk_slow) {
                 uint64_t md0 = host_mono_us();
                 (void)mdns_responder_poll(g_mdns);
                 g_prof_mdns_us += mono_elapsed_us(md0, host_mono_us());
@@ -2635,7 +2642,7 @@ int main(int argc, char **argv)
                     g_tap_tx_frames += (uint64_t)tap_sent;
             }
             was_tx_open = tx_open;
-        } else if (g_mdns) {
+        } else if (g_mdns && !hk_slow) {
             uint64_t md0 = host_mono_us();
             (void)mdns_responder_poll(g_mdns);
             g_prof_mdns_us += mono_elapsed_us(md0, host_mono_us());
@@ -2645,18 +2652,17 @@ int main(int argc, char **argv)
             awdl_rx_reorder_flush(ro0, reorder_emit_cb, NULL);
             g_prof_reorder_us += mono_elapsed_us(ro0, host_mono_us());
         }
-        {
+        if (!hk_slow) {
             uint64_t ap0 = host_mono_us();
             (void)airdrop_poll();
             g_prof_airdrop_us += mono_elapsed_us(ap0, host_mono_us());
         }
-        if (web.fd >= 0) {
+        if (web.fd >= 0 && !hk_slow) {
             uint64_t wb0 = host_mono_us();
             (void)webui_server_poll(&web);
             g_prof_webui_us += mono_elapsed_us(wb0, host_mono_us());
         }
         unsigned long long now = platform_uptime_ms();
-        int upload_active = opendrop_server_upload_active();
         static int was_upload_active;
         if (upload_active && !was_upload_active) {
             perf_begin(now, wakes);

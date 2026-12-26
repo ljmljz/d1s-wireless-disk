@@ -35,11 +35,17 @@ struct awdl_tcp_join_stats {
 
 struct awdl_tcp_join {
     struct pbuf *pbuf; /* lwIP PBUF_POOL chain filled in place */
+    struct pbuf *tail; /* cached tail pbuf for sequential appends */
     uint16_t len;
+    uint16_t tail_off; /* next write offset inside tail */
+    uint8_t hlen;      /* cached TCP header length of first segment */
     uint8_t segments;
     bool closed;
     uint64_t first_us;
     uint64_t last_us;
+    uint8_t eth14[14]; /* cached first-segment headers: avoids pbuf reads */
+    uint8_t ip6[40];
+    uint8_t tcp[60];
     struct awdl_tcp_join_stats stats;
 };
 

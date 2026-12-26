@@ -444,7 +444,7 @@ void RtlKestrelDevice::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
              * A frame with no IE_01 SNR (snr_avg=0) still counts toward RSSI.
              * _rxpaths: per-antenna window means (GetActiveRxPaths). Both
              * dies are 2 RX chains; C/D read 0 and are excluded by n_chains. */
-            if (!f.crc_err) {
+            if (_rx_quality && !f.crc_err) {
               if (_last_physts.rssi[0] > 0)
                 _rxq.add(_last_physts.rssi[0], _last_physts.snr_avg, 0);
               _rxpaths.add(p.RxAtrib.rssi, p.RxAtrib.snr, p.RxAtrib.evm, 2);
@@ -1515,7 +1515,11 @@ size_t RtlKestrelDevice::send_raw_frames(const RawTxFrame *frames, size_t count)
   uint8_t burst_ep = 0;
   bool have_urb = false;
   std::vector<uint8_t> urb;
-  urb.reserve(kUrbMax + 64);
+  /* Single/two-frame ACK batches are tiny (~100-200 B): reserving 60 KiB
+   * here churned the heap on every RX TCP ACK.  Keep the full reserve for
+   * real TX batches (count > 2), where it avoids reallocations. */
+  if (count > 2)
+    urb.reserve(kUrbMax + 64);
   auto flush_urb = [&]() {
     if (!have_urb || blocks == 0)
       return;
