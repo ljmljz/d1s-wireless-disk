@@ -1002,8 +1002,13 @@ extern "C" int rtl8822cu_dev_tx_frames(struct rtl8822cu_dev *dev,
                                          const uint32_t *lens, int count) {
     if (!dev || !dev->radio || !frames || !lens || count <= 0)
         return -1;
-    if (count > 16)
-        count = 16;
+    /* Keep in step with apps/airdropd main.c TX_BATCH_MAX (32).  The old
+     * 16-frame clamp silently dropped the tail of every larger TX batch:
+     * bridge_tx_flush() passed up to 32 frames, got sent<=16 back and counted
+     * the remainder as g_tx_fail, causing massive TCP retransmits and a failed
+     * D1s -> iPhone AirDrop upload. */
+    if (count > 32)
+        count = 32;
     try {
         std::vector<std::vector<uint8_t>> packets;
         std::vector<TxPacketView> views;

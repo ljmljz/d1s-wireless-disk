@@ -1,4 +1,4 @@
-> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。另：RTL8822CU（`RTL_WIFI_DRIVER=8822cu`）统一栈 exp317–323 80 MB RX：exp321 完成 Jaguar3 硬件 BlockAck responder 校验（devourer `docs/aggregation.md`：MACID+net_type responder 同时回压缩 BlockAck，无需 BA CAM 表项；ADDBA 日志 `hw_ba=1`），17.840 s / 4.923 MB/s 无回归；exp323 移植 8×16 KiB 异步 bulk-IN URB 环后在 iPhone 9–15 槽（`open_pct=62%`、`slots_avg=9.76`）取得 `open_MBps=7.76`（19.670 s / 4.465 MB/s，rate `0x3f/0x3e`，无崩溃），exp324 15/15 槽复测 13.110 s / 6.699 MB/s（perf `total=7.39`、`open=7.85`、`open_pct=94%`、RX 2.05 s、main 2.26 s、SD 1.71 s、server 2.85 s、`idle=33%`）确认收益；exp322 RX 聚合 0x05/32 KB 反例已回退；同步 TX 基线 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`）；自回收异步 bulk-OUT 环版 exp318/320 = 18.020 s / 4.873 MB/s 与 16.480 s / 5.329 MB/s（perf `total_MBps=5.32/5.82`、`open_MBps=5.64/6.17`，均 15 槽、`commit=1 rc=0`），main CPU 2.79→2.51–2.58 s、`tx_us` 1025→385–395 ms，并消除同步 bulk-OUT 启动 unlink 崩溃；exp319 一次偶发链路 HTTP 400 已记录，TX 方向与 9/5 槽待复测，见 07 §1.6。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
+> 最后更新：2026-12-26 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。另：RTL8822CU（`RTL_WIFI_DRIVER=8822cu`）统一栈 exp317–323 80 MB RX：exp321 完成 Jaguar3 硬件 BlockAck responder 校验（devourer `docs/aggregation.md`：MACID+net_type responder 同时回压缩 BlockAck，无需 BA CAM 表项；ADDBA 日志 `hw_ba=1`），17.840 s / 4.923 MB/s 无回归；exp323 移植 8×16 KiB 异步 bulk-IN URB 环后在 iPhone 9–15 槽（`open_pct=62%`、`slots_avg=9.76`）取得 `open_MBps=7.76`（19.670 s / 4.465 MB/s，rate `0x3f/0x3e`，无崩溃），exp324 15/15 槽复测 13.110 s / 6.699 MB/s（perf `total=7.39`、`open=7.85`、`open_pct=94%`、RX 2.05 s、main 2.26 s、SD 1.71 s、server 2.85 s、`idle=33%`）确认收益；exp322 RX 聚合 0x05/32 KB 反例已回退；同步 TX 基线 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`）；自回收异步 bulk-OUT 环版 exp318/320 = 18.020 s / 4.873 MB/s 与 16.480 s / 5.329 MB/s（perf `total_MBps=5.32/5.82`、`open_MBps=5.64/6.17`，均 15 槽、`commit=1 rc=0`），main CPU 2.79→2.51–2.58 s、`tx_us` 1025→385–395 ms，并消除同步 bulk-OUT 启动 unlink 崩溃；exp319 一次偶发链路 HTTP 400 已记录；TX 方向 exp325 因旧 16 帧 batch 上限丢帧失败，修复为 32 后 exp326 80 MB 发送成功（17.116 s / 5.085 MB/s，upload end 18.435 s / 4.764 MB/s，15 槽，iPhone 确认接收）。9/5 槽与 TX 吞吐优化待继续，见 07 §1.6。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
@@ -6,7 +6,7 @@
 
 1. [ ] **复测稳定性与场景覆盖**
    - 9 槽（及 5 槽）场景复测 RX exp315 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
-   - TX 回归：当前热路径 `-O2` 与 RX exp298–315 改动后，确认 TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。
+   - TX 回归：当前热路径 `-O2` 与 RX exp298–315 改动后，确认 RTL8852CU TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。RTL8822CU TX exp326 已打通（17.116 s / 5.085 MB/s，15 槽），继续优化其吞吐并补 9/5 槽。
    - 多次采样取中位数，确认 RX 11.02 MB/s（exp315）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动；完成 100 MB×5 验收。
 2. [ ] **继续降低 RX 单核 CPU（当前主瓶颈）**
    - server（exp315 2.83 s / 80 MB）：GHASH 约 2.04 s、CE `ce_ms=601 ms`（其中 `csrc=441 ms` 是密文 dcache 到 DRAM 的必需回写、`cfg=41 ms`、`wait=6 ms`、`inv=6 ms`）、HTTP/feed≈0.3 s。解密回拷与 CE 忙等已消除；GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；余下可评估 GHASH 访存/指令优化与密文写回重叠（跨记录流水），否则接近单核上限。
@@ -14,7 +14,7 @@
    - RX 线程（1.52 s）：已关闭未使用的质量/路径统计、enqueue 去锁与错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析。
    - SD 线程（1.54 s）：每 256 KiB 写后忙等卡编程约占 1.5 s CPU；`drop_sd` 优先级 20 必须保留（exp316 降为 23 导致 `wait_ms=964`、`fwrite_us=10.4 s`，已回退）。TX 回归与 9 槽数据不可遗漏。
 3. [ ] **TX 继续优化（保持不回退）**
-   - 90 MB 级发送仍受 AWDL 时隙/重传/TCP 节奏影响；在不破坏 15 槽最佳与 `ba_holes=0` 前提下，优化 `frame→g_txb→URB` 剩余拷贝与发送线程读/加密重叠。
+   - 90 MB 级发送仍受 AWDL 时隙/重传/TCP 节奏影响；在不破坏 15 槽最佳与 `ba_holes=0` 前提下，优化 `frame→g_txb→URB` 剩余拷贝与发送线程读/加密重叠。RTL8822CU exp326 已成功但比 8852CU exp297 慢约 27%（`tls_wait_ms=5633`、发送期 `ba_holes` 271→313），需继续定位 TX 路径/BA/节奏差距。
    - 任何调度/MIF/BA/RX 聚合/RX 重排/`g_rx_ba_enable` 改动必须单独 A/B，并回归 TX。
 4. [ ] **10 MB/s 验收**
    - 100 MB 不可压缩单文件 × 5 次，双向中位数 ≥10 MB/s；SHA-256 与发送资源一致；无 `.part`、无崩溃、堆/CPU 水位可复现（见 [07-performance.md](docs/07-performance.md) §2.3）。
@@ -31,7 +31,8 @@
 - [x] RTL8822CU（Jaguar3 C8822C，`0bda:c82c`）统一栈构建修复与真机 RX 复测：`RTL_WIFI_DRIVER=8822cu` 80 MB exp317 = 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`、`open_pct=78%`、`slots_avg=12.56`、`commit=1 rc=0`；见 07 §1.6）
 - [x] RTL8822CU 16 槽自回收异步 bulk-OUT URB 环 + Jaguar3 `send_one/send_built_block/send_packets` 按描述符 QSEL 端点路由 + RX 同步 bulk-IN 超时 5000 ms：exp318/320 = 18.020 s / 4.873 MB/s 与 16.480 s / 5.329 MB/s（`total_MBps=5.32/5.82`、`open_MBps=5.64/6.17`，15 槽，`commit=1 rc=0`），main 2.79→2.51–2.58 s、`tx_us` 1025→385–395 ms、`tap_us` 1146→502–517 ms，消除同步 bulk-OUT 启动 unlink 崩溃（exp318–320 日志）
 - [x] RTL8822CU 硬件 BlockAck 核对与 ADDBA 接入：按 OpenIPC/devourer `docs/aggregation.md`，Jaguar3 `SetAckResponder`（MACID+net_type）即硬件 BlockAck responder，无需 BA CAM 表项；本地 devourer 增加 `blockack_rx_ok=true`，`rtl8822cu_dev_accept_block_ack()` 回读校验后才接受 ADDBA（日志 `hw_ba=1`），exp321 80 MB 回归无回归
-- [ ] RTL8822CU TX 方向（D1s→iPhone）复测与 9/5 槽继续采样；exp323/324 两次 `open_MBps=7.76/7.85` 已确认异步 RX 环收益，下一步在 `idle=33%` 下削减主机 CPU（server 2.85 s / main 2.26 s / RX 2.05 s / SD 1.71 s）并回归 8852CU 基线
+- [x] RTL8822CU TX 方向（D1s→iPhone）首次打通：修复 `rtl8822cu_dev_tx_frames()` TX batch 上限 16→32（与 `TX_BATCH_MAX=32` 对齐，exp325 旧上限静默丢帧导致失败）；exp326 80 MB 发送成功（17.116 s / 5.085 MB/s，upload end 18.435 s / 4.764 MB/s，15 槽，`txfail=0`、`txstats failed=0`，iPhone 确认接收；见 07 §1.6）
+- [ ] RTL8822CU TX 吞吐优化与 9/5 槽继续采样（exp326 较 8852CU exp297 慢约 27%，`tls_wait_ms=5633`、发送期 `ba_holes` 271→313）；exp323/324 两次 `open_MBps=7.76/7.85` 已确认异步 RX 环收益，下一步在 `idle=33%` 下削减主机 CPU（server 2.85 s / main 2.26 s / RX 2.05 s / SD 1.71 s）并回归 8852CU 基线
 - [x] RTL8822CU RX 异步 bulk-IN URB 环（8×16 KiB 常驻 URB，完成回调仅标记+信号量、RX 线程顺序分发/重提交，保持聚合默认 0x03/16 KB）：exp323 19.670 s / 4.465 MB/s（9–15 槽、`open_MBps=7.76`、rate `0x3f/0x3e`），exp324 15 槽复测 **13.110 s / 6.699 MB/s**（`open_MBps=7.85`、`open_pct=94%`、`commit=1 rc=0`、`tsfback=1117`、无崩溃）；exp322 RX 聚合 0x05/32 KB 为反例已记录并回退
 - [x] RTL8852CU BT/BLE：USB 复合设备、内嵌 `0xfc20` 固件、BD_ADDR、LE 广播/扫描、8852C coex（BT_PLT/scoreboard/BTG）
 - [x] AWDL：ch149/80 MHz、MIF/TLV4/TLV18、FCM363 wire-phase、调度与开窗保护
@@ -53,7 +54,7 @@
 - [x] 热路径 `-O2`（覆盖 main/桥接/调度/存储/加密/驱动；镜像 1,490,944 B 刷机正常）
 - [ ] 9 槽/5 槽性能复测与低占空比优化
 - [ ] RX CPU 优化（见“当前重点”）
-- [ ] TX 回归与剩余拷贝削减
+- [ ] TX 继续优化与 RTL8852CU 回归（RTL8822CU exp326 已通过；剩余拷贝削减、`tls_wait_ms`/`ba_holes` 差距）
 - [ ] 100 MB × 5 次 10 MB/s 验收与 SHA-256 校验
 
 ### 存储、平台与工具
@@ -93,7 +94,7 @@
 
 - **板卡与系统**：F133 独立工程、SD 启动、UART0/CH343、D2 LED、FEL 写 SD、串口 `sfw` 升级；SDC0 TF 卡与 USB1 Host（EHCI）稳定工作。
 - **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计/storage SD 块快速拷贝 → TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简；80 MB 达 **7.970 s / 11.020 MB/s**（exp315，单次 15 槽，perf `total_MBps=12.09`、`open_MBps=12.87`）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
-- **AirDrop TX（2026-12-23 → 2026-12-25）**：1.06 MB/s 基线 → Kestrel `WD_PAGE`/256 KiB 对齐 SD 读/2 MB sndbuf/TX guard/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退 → raw TX 快速路径、32→64 KiB URB、CE/GHASH 流水、lwIP 背压、pbuf 零拷贝队列、CE 直接写目标缓冲；80 MB 达 **12.557 s / 6.931 MB/s**（exp297）。详见 [docs/07-performance.md](docs/07-performance.md) §1.4。
+- **AirDrop TX（2026-12-23 → 2026-12-25）**：1.06 MB/s 基线 → Kestrel `WD_PAGE`/256 KiB 对齐 SD 读/2 MB sndbuf/TX guard/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退 → raw TX 快速路径、32→64 KiB URB、CE/GHASH 流水、lwIP 背压、pbuf 零拷贝队列、CE 直接写目标缓冲；80 MB 达 **12.557 s / 6.931 MB/s**（exp297）。RTL8822CU TX exp326 完成 80 MB 真机发送（17.116 s / 5.085 MB/s，修复 16→32 帧 batch 上限静默丢帧后，iPhone 确认接收），详见 [docs/07-performance.md](docs/07-performance.md) §1.4、§1.6。
 - **RTL8852CU 驱动与 BT/BLE**：从 RTL8822CU 迁移独立 Kestrel 驱动；定位并修复早期 bulk-IN drain/连续 sink 接管导致的 ACK/BA 回归（exp158）；完成 BT 固件/共存/LE 广播，iPhone 真机发现并收发。详见 [docs/07-performance.md](docs/07-performance.md) §1.2 与 [DEBUG.md](DEBUG.md)。
 - **测试与诊断**：`[perf] summary/main/gcrypto/tasks`、`[storage]` 细项、`tcptx/txstats/brx/rxreorder/rxagg` 计数器；宿主机单测与串口/日志复现流程。详见 [DEBUG.md](DEBUG.md) 与 [docs/07-performance.md](docs/07-performance.md) §2.4。
 

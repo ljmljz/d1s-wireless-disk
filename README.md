@@ -13,11 +13,12 @@
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
 > | **RX（RTL8822CU `0bda:c82c`）** | **13.110 s / 6.699 MB/s**（perf `total=7.39`、`open=7.85`） | exp324 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + 8×16 KiB 异步 bulk-IN URB 环：exp324 15/15 槽、`open_pct=94%`，`commit=1 rc=0`、`usb crc=0/timeouts=0`、rate `0x3f/0x3e`（VHT2SS MCS9/8）；exp323 9–15 槽复测 19.670 s / 4.465 MB/s（`open_MBps=7.76`）；exp320 16.480 s / 5.329 MB/s（15/15 槽、`open_MBps=6.17`）；exp321 硬件 BlockAck 校验回归 17.840 s / 4.923 MB/s（`hw_ba=1`）；exp322 RX 聚合 0x05/32 KB 反例已回退 |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
+> | **TX（RTL8822CU `0bda:c82c`）** | **17.116 s / 5.085 MB/s**（upload end 18.435 s / 4.764 MB/s） | exp326 | 修复 `rtl8822cu_dev_tx_frames()` TX batch 上限 16→32（与 `TX_BATCH_MAX=32` 对齐，修复 exp325 静默丢帧导致传输失败）后 80 MB 发送成功、iPhone 确认接收；`asend` 总耗时 21.360 s / 4.111 MB/s，15 槽；`tx=63264 txfail=0`、`txstats failed=0 inflight=0`、发送期 `ba_holes` 271→313（max 12）；`ce_ms=1227`、`ghash_ms=1555`、`sw_ms=0`、`tls_wait_ms=5633` |
 >
 > - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
 > - **RX 当前瓶颈仍是单核 CPU，80 MB 单次达 11.02 MB/s（15 槽）**：exp315 中 server 2.83 s（GHASH 2.04 s + CE 601 ms，其中 csrc 441 ms 为密文 dcache 写回 DRAM）、main 1.50 s、RX 1.52 s、SD 1.54 s、tcpip 0.27 s、`idle=7%`。TLS GCM 解密输出到独立 64 B 对齐 `in_dec`，CE direct-out 直写明文并与 CPU GHASH 完全重叠（无 87 MB 回拷，`wait=6 ms`）；CE 任务静态复用、目的缓冲预 invalidate。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退，当前仍是单块 8-bit Shoup。
 > - **SD 忙等约束**：`drop_sd` 须保持优先级 20（高于 RX/TLS 22）；降为 23 会使 SD 块周转变慢并导致 `wait_ms=964`（exp316 反例，已回退）。
-> - **尚待完成**：9/5 槽场景复测、`-O2` 与 RX 改动后的 TX 回归、100 MB × 5 次稳定性/校验；11.02 MB/s 是 80 MB 单次 15 槽结果，尚不能当作稳定指标（需 100 MB×5 中位数与多场景验证）。
+> - **尚待完成**：9/5 槽场景复测、RTL8852CU 在 `-O2` 与 RX 改动后的 TX 回归（RTL8822CU TX 已由 exp326 补测）、100 MB × 5 次稳定性/校验；11.02 MB/s 是 80 MB 单次 15 槽结果，尚不能当作稳定指标（需 100 MB×5 中位数与多场景验证）。
 > - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算 → join 头尾缓存、错位快速拷贝 `airdrop_fast_copy`（RX 环/TCP join/storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁与 reorder/sched 缓存 → **TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简（exp315）**。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
 >
 > 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
@@ -47,7 +48,7 @@
 | 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
 | 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–320，含 16 槽自回收异步 bulk-OUT 环；见 [docs/07-performance.md](docs/07-performance.md) §1.6），但默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
+> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–324，含 16 槽自回收异步 bulk-OUT 环、8×16 KiB 异步 bulk-IN 环与硬件 BlockAck responder 校验）并完成 TX 80 MB 真机发送（exp325 旧 16 帧 batch 上限丢帧失败 → exp326 修复为 32 后成功），见 [docs/07-performance.md](docs/07-performance.md) §1.6；默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
 ### 必须满足的硬件前提（已达成）
 
