@@ -757,8 +757,14 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
      * permanent 802.11 sequence holes that TCP can only repair end-to-end.
      * Keeping RCR strict lets the sender retransmit at the MAC layer. */
     dcfg.rx.keep_corrupted = dev->keep_corrupted;
-    if (cfg->rx_agg_size >= 1 && cfg->rx_agg_size <= 5)
-        dcfg.rx.rxagg_size = cfg->rx_agg_size;
+    /* Match the vendor USB2.0 RX-DMA aggregation default (size 5 / ~20 KiB,
+     * timeout 0x20) and the 8852CU 32 KiB URB ring; 16 KiB URBs truncate/span
+     * larger aggregates across USB transfers and break the next_offset walk. */
+    int rx_agg_size = (cfg->rx_agg_size >= 1 && cfg->rx_agg_size <= 5)
+                          ? cfg->rx_agg_size
+                          : 5;
+    dcfg.rx.rxagg_size = rx_agg_size;
+    dcfg.rx.urb_bytes = 32768;
     if (cfg->rx_agg_timeout >= 1 && cfg->rx_agg_timeout <= 0x20)
         dcfg.rx.rxagg_timeout = cfg->rx_agg_timeout;
     dcfg.tx.retry_limit = retry_limit;

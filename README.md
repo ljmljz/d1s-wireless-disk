@@ -11,7 +11,7 @@
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
-> | **RX（RTL8822CU `0bda:c82c`）** | **13.110 s / 6.699 MB/s**（perf `total=7.39`、`open=7.85`） | exp324 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + 8×16 KiB 异步 bulk-IN URB 环：exp324 15/15 槽、`open_pct=94%`，`commit=1 rc=0`、`usb crc=0/timeouts=0`、rate `0x3f/0x3e`（VHT2SS MCS9/8）；exp323 9–15 槽复测 19.670 s / 4.465 MB/s（`open_MBps=7.76`）；exp320 16.480 s / 5.329 MB/s（15/15 槽、`open_MBps=6.17`）；exp321 硬件 BlockAck 校验回归 17.840 s / 4.923 MB/s（`hw_ba=1`）；exp322 RX 聚合 0x05/32 KB 反例已回退 |
+> | **RX（RTL8822CU `0bda:c82c`）** | **10.200 s / 8.610 MB/s**（perf `total=9.40`、`open=9.96`） | exp328 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + **8×32 KiB 异步 bulk-IN URB 环 + `rxagg_size=0x05`/timeout `0x20`**：exp328 9–15 槽（`slots_avg=14.70`、`open_pct=94%`），`elapsed_ms=10200`、`commit=1 rc=0`、`usb rx_ok=6524 max_len=23052 crc=0/timeouts=0`、`rx_retry=5708/31332`；main 1.68 s、RX 1.73 s、SD 1.54 s、server 2.95 s、`idle=23%`；exp327 首测（5–15 槽、`open_pct=69%`）`open_MBps=9.91`、13.930 s / 6.304 MB/s；较 exp324（13.110 s / 6.699 MB/s、`open=7.85`）主文件 +28.5%、`open_MBps` +26.9%；exp322 旧同步路径 0x05/32 KB 反例已被取代 |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 > | **TX（RTL8822CU `0bda:c82c`）** | **17.116 s / 5.085 MB/s**（upload end 18.435 s / 4.764 MB/s） | exp326 | 修复 `rtl8822cu_dev_tx_frames()` TX batch 上限 16→32（与 `TX_BATCH_MAX=32` 对齐，修复 exp325 静默丢帧导致传输失败）后 80 MB 发送成功、iPhone 确认接收；`asend` 总耗时 21.360 s / 4.111 MB/s，15 槽；`tx=63264 txfail=0`、`txstats failed=0 inflight=0`、发送期 `ba_holes` 271→313（max 12）；`ce_ms=1227`、`ghash_ms=1555`、`sw_ms=0`、`tls_wait_ms=5633` |
 >
@@ -48,7 +48,7 @@
 | 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
 | 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–324，含 16 槽自回收异步 bulk-OUT 环、8×16 KiB 异步 bulk-IN 环与硬件 BlockAck responder 校验）并完成 TX 80 MB 真机发送（exp325 旧 16 帧 batch 上限丢帧失败 → exp326 修复为 32 后成功），见 [docs/07-performance.md](docs/07-performance.md) §1.6；默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
+> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–328，含 16 槽自回收异步 bulk-OUT 环、8×32 KiB 异步 bulk-IN 环 + `rxagg_size=0x05`/timeout `0x20` 与硬件 BlockAck responder 校验；exp328 达到 10.200 s / 8.610 MB/s）并完成 TX 80 MB 真机发送（exp325 旧 16 帧 batch 上限丢帧失败 → exp326 修复为 32 后成功），见 [docs/07-performance.md](docs/07-performance.md) §1.6；默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
 ### 必须满足的硬件前提（已达成）
 
