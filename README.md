@@ -11,7 +11,7 @@
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
-> | **RX（RTL8822CU `0bda:c82c`）** | **18.870 s / 4.653 MB/s** | exp317 | `RTL_WIFI_DRIVER=8822cu` 统一栈复测：perf `total_MBps=5.08`、`open_MBps=6.44`（`open_pct=78%`、`slots_avg=12.56`），`commit=1 rc=0`；同步 bulk-OUT 为主要剩余开销（`tx_us=1025 ms`/`tap_us=1146 ms`） |
+> | **RX（RTL8822CU `0bda:c82c`）** | **16.480 s / 5.329 MB/s** | exp320 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽自回收异步 bulk-OUT 环：perf `total_MBps=5.82`、`open_MBps=6.17`（15/15 槽、`open_pct=94%`），`commit=1 rc=0`、`usb crc=0/timeouts=0`；exp318 复测 18.020 s / 4.873 MB/s（`open_MBps=5.64`）；同步 TX 基线 exp317 18.870 s / 4.653 MB/s（`open_MBps=6.44`）；exp319 偶发链路 HTTP 400 已记录 |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 >
 > - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
@@ -47,7 +47,7 @@
 | 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
 | 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317，见 [docs/07-performance.md](docs/07-performance.md) §1.6），但默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
+> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–320，含 16 槽自回收异步 bulk-OUT 环；见 [docs/07-performance.md](docs/07-performance.md) §1.6），但默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
 ### 必须满足的硬件前提（已达成）
 

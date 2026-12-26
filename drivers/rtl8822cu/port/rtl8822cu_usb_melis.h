@@ -29,6 +29,14 @@ int rtl8822cu_usb_wifi_control(uint8_t req_type, uint8_t request,
                                void *data, uint16_t len, uint32_t timeout_ms);
 int rtl8822cu_usb_wifi_bulk_out(uint8_t ep, const void *data, uint32_t len,
                                 uint32_t timeout_ms, uint32_t *actual);
+/* Asynchronous bulk-OUT ring: reuses preallocated URBs/buffers and reaps
+ * completions on each call, avoiding a usb_bulk_msg() URB/semaphore alloc and
+ * wait per AWDL ACK frame. Returns 0 when submitted, negative otherwise. */
+int rtl8822cu_usb_wifi_bulk_out_async(uint8_t ep, const void *data,
+                                      uint32_t len, uint32_t timeout_ms);
+void rtl8822cu_usb_wifi_tx_ring_stats(uint32_t *inflight,
+                                      uint64_t *failed_completions,
+                                      int *last_rc);
 int rtl8822cu_usb_wifi_bulk_in(uint8_t ep, void *data, uint32_t len,
                                uint32_t timeout_ms, uint32_t *actual);
 int rtl8822cu_usb_wifi_clear_halt(uint8_t ep);

@@ -157,6 +157,9 @@ public:
                                unsigned timeout_ms) {
     return _transport->tx_async(ep, packet, length, timeout_ms);
   }
+  bool tx_async_self_reaping() const {
+    return _transport->tx_async_self_reaping();
+  }
   void bulk_clear_halt(uint8_t ep) { _transport->clear_halt(ep); }
 
   /* Stop TX and wait out everything already submitted (ITransport::

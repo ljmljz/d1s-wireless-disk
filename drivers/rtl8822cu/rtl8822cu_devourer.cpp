@@ -111,6 +111,7 @@ class MelisTransport final : public ITransport {
   std::atomic<uint64_t> tx_failed_{0};
   std::atomic<int> tx_last_rc_{0};
   std::atomic<bool> tx_last_timeout_{false};
+  std::atomic<uint32_t> tx_fail_logs_{0};
   std::atomic<uint64_t> rx_ok_calls_{0};
   std::atomic<uint64_t> rx_bytes_{0};
   std::atomic<uint64_t> rx_timeouts_{0};
@@ -151,9 +152,28 @@ public:
   void flush_writes() override {}
   uint64_t ctrl_xfers() const override { return ctrl_xfers_.load(std::memory_order_relaxed); }
 
+  bool tx_async_self_reaping() const override { return true; }
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len, unsigned timeout_ms) override {
-    int r = tx_sync(ep, buf, len, (int)timeout_ms);
-    return r >= 0;
+    /* Submit into the persistent async bulk-OUT ring; completions are reaped
+     * on the next call and failures recover the endpoint with cancel +
+     * clear_halt. Keeps AWDL ACK TX off the main thread's critical path. */
+    unsigned tmo = timeout_ms ? timeout_ms : 200u;
+    if (tmo > 250u)
+      tmo = 250u;
+    tx_submitted_.fetch_add(1, std::memory_order_relaxed);
+    int rc = rtl8822cu_usb_wifi_bulk_out_async(ep, buf, (uint32_t)len, tmo);
+    if (rc == 0) {
+      tx_last_rc_.store(0, std::memory_order_relaxed);
+      return true;
+    }
+    tx_failed_.fetch_add(1, std::memory_order_relaxed);
+    tx_last_rc_.store(rc, std::memory_order_relaxed);
+    tx_last_timeout_.store(rc == -110 || rc == -116, std::memory_order_relaxed);
+    uint32_t nlog = tx_fail_logs_.fetch_add(1, std::memory_order_relaxed);
+    if (nlog < 8 || (nlog % 1000u) == 0)
+      printf("[wifi] TX ep=0x%02x async submit fail rc=%d len=%u\n",
+             ep, rc, (unsigned)len);
+    return false;
   }
   int tx_sync(uint8_t ep, uint8_t *buf, size_t len, int timeout_ms) override {
     uint32_t act = 0;
@@ -179,8 +199,13 @@ public:
       std::vector<uint8_t> buf((size_t)buf_size);
       while (!should_stop()) {
         uint32_t act = 0;
+        /* Long timeout: Melis' synchronous usb_bulk_msg() timeout path calls
+         * hcd_ops_unlink_urb in EHCI and has hit a load page fault under
+         * concurrent USB traffic (historic exp106). Normal traffic returns
+         * immediately; only an idle window waits, so avoid 500 ms unlink
+         * churn. */
         int rc = rtl8822cu_usb_wifi_bulk_in(info_.ep_in, buf.data(),
-                                            (uint32_t)buf_size, 500, &act);
+                                            (uint32_t)buf_size, 5000, &act);
         if (rc == 0 && act > 0) {
           rx_ok_calls_.fetch_add(1, std::memory_order_relaxed);
           rx_bytes_.fetch_add(act, std::memory_order_relaxed);
@@ -240,10 +265,15 @@ public:
   }
   TxStats tx_stats() const override {
     TxStats st;
+    uint32_t inflight = 0;
+    uint64_t comp_failed = 0;
+    int comp_last_rc = 0;
+    rtl8822cu_usb_wifi_tx_ring_stats(&inflight, &comp_failed, &comp_last_rc);
     st.submitted = tx_submitted_.load(std::memory_order_relaxed);
-    st.failed = tx_failed_.load(std::memory_order_relaxed);
-    st.inflight = 0;
-    st.last_error_rc = tx_last_rc_.load(std::memory_order_relaxed);
+    st.failed = tx_failed_.load(std::memory_order_relaxed) + comp_failed;
+    st.inflight = inflight;
+    int last_rc = tx_last_rc_.load(std::memory_order_relaxed);
+    st.last_error_rc = last_rc ? last_rc : comp_last_rc;
     st.last_was_timeout = tx_last_timeout_.load(std::memory_order_relaxed);
     return st;
   }

@@ -2408,6 +2408,9 @@ bool RtlJaguar3Device::send_packet(const uint8_t *packet, size_t length) {
 }
 
 bool RtlJaguar3Device::send_built_block(uint8_t *block, size_t len) {
+  if (_device.tx_async_self_reaping())
+    return _device.bulk_send_data_async_ep(tx_ep_for_descriptor(block),
+                                           block, len, /*timeout_ms=*/20);
   if (airdrop_async_tx() && _cfg.tx.ep)
     return _device.send_packet(block, len);
   const int rc = _device.bulk_send_data_sync_ep(tx_ep_for_descriptor(block),
@@ -2442,7 +2445,12 @@ bool RtlJaguar3Device::send_one(const uint8_t *packet, size_t length,
   if (build_tx_block(packet, length, usb_frame.data(), 0, am) == 0)
     return false;
   /* The endpoint IS the queue on this bus (TxQueueMap.h), unless the caller
-   * forced one (tx_ep_for_qsel). */
+   * forced one (tx_ep_for_qsel). Melis' self-reaping async ring avoids the
+   * synchronous bulk-OUT timeout/unlink path on the hot TX path. */
+  if (_device.tx_async_self_reaping())
+    return _device.bulk_send_data_async_ep(
+        tx_ep_for_descriptor(usb_frame.data()), usb_frame.data(),
+        usb_frame.size(), /*timeout_ms=*/20);
   if (airdrop_async_tx() && _cfg.tx.ep)
     return _device.send_packet(usb_frame.data(), usb_frame.size());
   int rc = _device.bulk_send_data_sync_ep(tx_ep_for_descriptor(usb_frame.data()),
@@ -2604,7 +2612,11 @@ size_t RtlJaguar3Device::send_packets(const TxPacketView *pkts, size_t count) {
     jaguar3::cal_txdesc_chksum_8822c(first);
 
     int rc;
-    if (airdrop_async_tx() && _cfg.tx.ep) {
+    if (_device.tx_async_self_reaping()) {
+      rc = _device.bulk_send_data_async_ep(agg_ep, urb.data(), urb.size(), 50)
+               ? static_cast<int>(urb.size())
+               : -1;
+    } else if (airdrop_async_tx() && _cfg.tx.ep) {
       rc = _device.send_packet(urb.data(), urb.size())
                ? static_cast<int>(urb.size())
                : -1;

@@ -22,7 +22,7 @@
 | 方向 | 最佳实验 | 主指标 | 口径与关键证据 | 详情 |
 |---|---|---|---|---:|
 | **RX（iPhone → D1s）** | **exp315** | **7.970 s / 11.020 MB/s** | `/Upload -> HTTP/1.1 200 ... elapsed_ms=7970`、`read=87829717`、`commit=1 rc=0`；`[perf] summary`：`open_pct=93%`（全程 15 槽）、`total_MBps=12.09`、`open_MBps=12.87`；`tcpwnd avg=3.83 MB`；`wait_ms=0`、`feed_ms=500`、`fwrite_us=6.00 s`；`bridge_us=487 ms`；server CPU **2.83 s**（`ghash_ms=2039`、`ce_ms=601`；CE 细分 `csrc=441 ms` 为密文 dcache 回写，`wait=6 ms`、`inv=6 ms`）、main 1.50 s、RX 1.52 s、SD 1.54 s、tcpip 0.27 s；`ip_chk=0/10772`；单次 80 MB/15 槽样本 | §1.5.3 |
-| **RX（RTL8822CU `0bda:c82c`，统一栈复测）** | **exp317** | **18.870 s / 4.653 MB/s**（perf `total_MBps=5.08`） | `/Upload -> HTTP/1.1 200 ... elapsed_ms=18870`、`read=87817259`、`commit=1 rc=0`；`open_pct=78%`、`slots_avg=12.56`（5–15）、`open_MBps=6.44`；`usb rx_ok=11267 timeouts=0 errs=0 crc=0`；server 2.97 s（`ghash_ms=1605`、`ce_ms=489`）、main 2.79 s（`tx_us=1025 ms`、`tap_us=1146 ms`）、RX 2.55 s、SD 1.19 s；单次 80 MB 样本 | §1.6 |
+| **RX（RTL8822CU `0bda:c82c`，统一栈）** | **exp320** | **16.480 s / 5.329 MB/s**（perf `total_MBps=5.82`） | 异步 bulk-OUT 版（与 exp318 同固件）：`elapsed_ms=16480`、`read=87817184`、`commit=1 rc=0`；`open_pct=94%`、15/15 槽、`open_MBps=6.17`；`usb rx_ok=10610 timeouts=0 errs=0 crc=0`；server 3.01 s、main 2.51 s（`tx_us=385 ms`、`tap_us=502 ms`）、RX 2.28 s、SD 1.55 s；exp318 复测 18.020 s / 4.873 MB/s（`total=5.32`、`open=5.64`）；同步 TX 基线 exp317 18.870 s / 4.653 MB/s（`open=6.44`，单次样本） | §1.6 |
 | **TX（D1s → iPhone）** | **exp297** | **12.557 s / 6.931 MB/s**（upload end 13.712 s / 6.405 MB/s） | `/Upload header → 最后一条 send progress`；全程 15 槽、`ba_holes=0`；`ce_ms=1408`、`ghash_ms=1763`、`sw_ms=0` | §1.4.8 |
 | TX 10 MiB 对照 | exp264 | 2.995 s / 3.50 MB/s（upload end 3.67 s / 2.86 MB/s） | 10 MiB `send10m.bin`；`tls_wait_ms=0`、`dupacks=33`、`fr=11`、`rtos=1` | §1.4.1 |
 
@@ -66,14 +66,14 @@
 - **SD 忙等约束**：SD 驱动在每个 256 KiB 写后忙等卡编程（约 1.5 s CPU/80 MB）；`drop_sd` 必须保持优先级 20（高于 RX/TLS 22）及时提交下一块，降为 23 会造成块周转变慢与 `wait_ms=964`（exp316 反例，已回退）。
 - **TX：仍主要受 AWDL 时隙占空比、重传与 TCP 节奏影响。** exp297 在全程 15 槽、`ba_holes=0` 下达到 6.93 MB/s；9/5 槽场景会显著回落。发送 CPU 已由 CE 直接输出和零拷贝队列压低；本轮未改 TX 逻辑，TX 回归仍待完成。
 - **未决验证项**：9/5 槽场景下复测 RX exp315 与 4 MiB 窗口；100 MB × 5 次中位数验收（本次为 80 MB 单次 15 槽样本，尚不能当作稳定 11 MB/s）；`-O2` 与 RX 改动后的 TX 回归（见 §2.3）。
-- **RTL8822CU（`0bda:c82c`）复测（exp317）**：统一栈在 `RTL_WIFI_DRIVER=8822cu` 下已打通 80 MB RX（18.870 s / 4.653 MB/s，perf `total_MBps=5.08`、`open_MBps=6.44`、`open_pct=78%`、`slots_avg=12.56`、`commit=1 rc=0`、`usb crc=0/timeouts=0`）。与 RTL8852CU exp315（11.02 MB/s）相比，8822CU 仍使用 MelisTransport 同步 bulk-OUT：`tx_us=1025 ms`、`tap_us=1146 ms` 占 main 2.79 s 的很大比例，是当前最明确的优化点；`ip_chk=0/10724`、RX/TLS/CE 路径与 8852CU 共用且正常。
+- **RTL8822CU（`0bda:c82c`）复测（exp317–320）**：统一栈在 `RTL_WIFI_DRIVER=8822cu` 下已打通 80 MB RX；exp317 同步 bulk-OUT 基线 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`，`open_pct=78%`、`slots_avg=12.56`）；移植 16 槽自回收异步 bulk-OUT 环并接入 Jaguar3 TX 热路径后 exp318/320 为 18.020 s / 4.873 MB/s 与 16.480 s / 5.329 MB/s（perf `total_MBps=5.32/5.82`、`open_MBps=5.64/6.17`，均 15 槽/94% 开窗），main CPU 2.79→2.51–2.58 s、`tx_us` 1025→385–395 ms、`tap_us` 1146→502–517 ms、RX 线程 2.55→2.15–2.28 s，且消除了启动/热路径上同步 bulk-OUT 超时 unlink 触发的 EHCI `EXC_LOAD_PAGE_FAULT`（历史上 exp106 同类问题）。exp319 重试在 9.6 MB 收到 HTTP 400（窗口内 `rx_retry=1505/3581` 42%，`tcpdiag dup=19/oos=150/drop=19`，存储 `commit=0`；属已知偶发链路 400，非崩溃）；`open_MBps` 两次异步样本 5.64/6.17 略低于 exp317 单次 6.44，需更多样本确认链路/异步 ACK 提交节奏影响。与 RTL8852CU exp315（11.02 MB/s）相比，8822CU 仍受 iPhone 发送速率/同步 RX 架构限制，但 CPU 剩余大头为 server（约 3.0 s）与 RX（约 2.2 s）；RX/TLS/CE 路径与 8852CU 共用且正常（`ip_chk=0/10722`）。
 - **历史风险提示**：RTL8852CU 早期若干大内存配置（16 KiB pbuf 池 exp178、6 MiB SD 池 exp185、`TCP_WND_UPDATE_THRESHOLD` 调整 exp192 等）在 `/Upload` TLS 握手阶段触发 slab `z_freechunk` page fault，均已回退；后续增大内存池/阈值必须先在真机复测握手稳定性。详见 §1.2–§1.3 与 DEBUG 故障表。
 
 ### 0.3 测量口径与复现速查
 
 - **RX 主指标**：iPhone AirDrop 发送 80 MB 文件，串口日志中 `/Upload -> HTTP/1.1 200 ... elapsed_ms=<ms>`；主文件净吞吐 = 87,820,487 B / elapsed_ms。`[perf] summary` 的 `total_MBps/open_MBps` 是 802.11 数据字节口径，不能替代主文件净吞吐。
 - **TX 主指标**：`/Upload header`（收到 `/Ask` 200 并发出 Upload 头）→ 最后一条 `send progress 87031808/87820487`；`upload end` 为到 `send upload end` 的时间（含尾部与 200）。详见 §1.4 各表口径。
-- **日志与产物**：原始串口日志保存在 `out/perf/live*.log`、`upload*.log`；本轮关键日志为 `live297*`（TX）、`exp304_rx1.raw`–`exp315_rx1.raw`（RX，含 exp312/313/314 诊断与 exp316 反例，需另存/归档）、`exp317_rx1.raw`（RTL8822CU 统一栈复测）。
+- **日志与产物**：原始串口日志保存在 `out/perf/live*.log`、`upload*.log`；本轮关键日志为 `live297*`（TX）、`exp304_rx1.raw`–`exp315_rx1.raw`（RX，含 exp312/313/314 诊断与 exp316 反例，需另存/归档）、`exp317_rx1.raw`/`exp318_rx1.raw`/`exp319_fail.raw`/`exp320_rx1.raw`（RTL8822CU 统一栈复测与异步 bulk-OUT A/B）。
 - **测试流程与验收标准**：§2.3；日志字段与诊断参数：§2.4 与 [DEBUG.md](../DEBUG.md)。
 - **注意**：同一次实验的耗时受 iPhone 时隙（15/9/5/3 槽）与重传率影响很大；比较改动时优先看 `open_MBps`、任务 CPU 子项与 `open_pct`，不要只比较总耗时。
 
@@ -505,9 +505,9 @@
 - `apps/airdropd/src/main.c`：`[perf] gcrypto` 增加 CE 细分字段输出。
 - 回退记录：exp306 4 路 GHASH、exp309 2 路 GHASH 均因 C906 上实测 `ghash_ms` 退化而回退；exp312 原地两半流水因忙等暴露仅小幅收益；exp314 目的缓冲 clean 抵消回拷收益；exp316 `drop_sd` 降优先级导致 SD 吞吐下降；当前仍使用单块 8-bit Shoup GHASH。未改 TX A-MPDU/BA/BAR、调度/MIF、RX 聚合/重排策略与 `g_rx_ba_enable`；TX 回归仍待完成。
 
-### 1.6 RTL8822CU 统一栈复测（实验 317，2026-12-26）
+### 1.6 RTL8822CU 统一栈复测与异步 bulk-OUT（实验 317–320，2026-12-26）
 
-> 分支 `rtl8822cu`（基线 `ec20a9d`），构建 `make RTL_WIFI_DRIVER=8822cu`，`pack -a sdcard`，镜像 1,114,112 B。硬件：D1s + RTL8822CU（`0bda:c82c`，USB1 HOST）+ SD 卡。
+> 分支 `rtl8822cu`（基线 `ec20a9d`），构建 `make RTL_WIFI_DRIVER=8822cu`，`pack -a sdcard`（exp317 镜像 1,114,112 B；exp318–320 异步 TX 版 1,130,496 B）。硬件：D1s + RTL8822CU（`0bda:c82c`，USB1 HOST）+ SD 卡。80 MB `IMG_4274.MOV`，口径同 §2.1。
 
 - **构建修复**：统一版 `apps/airdropd/src/main.c` 在 8822cu 驱动路径下仍引用 RTL8852CU 专属的 `rtl8822cu_usb_melis_reset()` 与 Kestrel TX/RX 诊断全局变量（`g_kestrel_*`），导致链接失败。修复为仅在 `RTL8852CU_DRIVER` 下调用复合设备 USB port reset，并为 Jaguar3 提供只读零值诊断计数（`main.c`），不改 RX/TX/BA/调度协议路径；SDK 工程内 `src/main.c` 同步更新。
 - **上板启动**：`[rtl_usb] WiFi iface=2 vid=0bda pid=c82c ... ep_in=0x84 ep_out=0x05 ep_intr=0x87`，BT iface=0 `ep_in=0x82 ep_out=0x02 ep_intr=0x81`；`chip_id=0x13`；`[wifi] TX bulk-OUT eps=3: 0x05 0x06 0x08`；`InitWrite ch=149 bw=80` 完成；`hardware ACK responder armed`；`airdrop_start ok`、`BLE ready`、`mDNS responder on ff02::fb:5353 name="RTL8822CU-Drop"`、AirDrop `:8770/:8771 (TLS)` 均正常。发现阶段收到 iPhone AWDL peer（`[sched] mif ... delay=1659`）并在重新打开 AirDrop 面板后完成 mDNS/TLS 握手。
@@ -516,7 +516,24 @@
 - **CPU 子项（exp317）**：server（`pth_400fa0a8`）2.97 s：`ghash_ms=1605 ce_ms=489 ceb_ms=466 cef_ms=22 ip_chk=0/10724`，`ced csrc=345`；main 2.79 s：`poll_us=865 ms bridge_us=453 ms tap_us=1146 ms tx_us=1025 ms`，`main flush_ms=601 reorder_ms=72`；RX 线程 2.55 s；`drop_sd` 1.19 s；tcpip 0.43 s。`tx=4721 tx_batches=4508`，同步 bulk-OUT 每帧约 217 µs，明显高于 8852CU 异步环的约 60 µs；`tap_us+tx_us≈2.17 s` 是 8822CU 当前最大可削减项（后续实验评估移植异步 bulk-OUT 环）。
 - **说明**：首次打开分享面板时板端仅看到 iPhone 的 AWDL 广播而未见 mDNS 查询；用户重新打开 AirDrop 面板后设备出现并发送成功。单次样本、`slots_avg=12.56`，需复测 9/5 槽与 TX 方向。
 
-**保留改动**：`apps/airdropd/src/main.c`（仅构建/诊断兼容性，不改协议行为；SDK 工程 `src/main.c` 同步）。
+| 实验 | 改动 | 主文件耗时 / 吞吐 | `[perf] summary` | 关键证据 / 结论 |
+|---|---|---:|---|---|
+| 317 | 统一栈构建修复（同步 bulk-OUT 基线） | 18.870 s / 4.653 MB/s | `total=5.08 open=6.44 open_pct=78% slots_avg=12.56` | 80 MB 一次成功；main 2.79 s（`tx_us=1025 ms`、`tap_us=1146 ms`）、RX 2.55 s；见上 |
+| 318 | **异步 bulk-OUT URB 环**（16 槽，按描述符 QSEL 端点路由）+ Jaguar3 `send_one/send_built_block/send_packets` 走自回收异步环 + RX 同步 bulk-IN 超时 500→5000 ms | 18.020 s / 4.873 MB/s | `total=5.32 open=5.64 open_pct=94% slots=15/15` | `commit=1 rc=0`、`usb crc=0/timeouts=0`；main 2.58 s（`tx_us=395 ms`、`tap_us=517 ms`）、RX 2.15 s、SD 1.62 s、server 2.92 s；无 TX async 失败（`txstats failed=0 inflight=0`） |
+| 319 | 同 exp318 固件，重试发送 | 失败：HTTP 400 `read=9602734 elapsed_ms=1650` | `total=6.55 open=7.05 open_pct=92%`（仅 1.66 s） | 窗口内 `rx_retry=1505/3581`（42%）、`tcpdiag dup=19 oos=150 drop=19`；部分存储 9 MiB `commit=0 rc=0`；板端无崩溃/无 TX async 失败，属已知偶发链路 400（参照 exp305 首轮失败） |
+| **320** | 同 exp318 固件，重试发送 | **16.480 s / 5.329 MB/s** | `total=5.82 open=6.17 open_pct=94% slots=15/15` | `read=87817184`、`commit=1 rc=0`、`usb rx_ok=10610 timeouts=0 errs=0 crc=0`；main 2.51 s（`tx_us=385 ms`、`tap_us=502 ms`）、RX 2.28 s、SD 1.55 s、server 3.01 s、tcpip 0.46 s；`rx_retry=3927/31902`、`tcpdiag oos=443/dup=0/drop=0`、`ip_chk=0/10722` |
+
+- **异步 bulk-OUT 实现要点**：`drivers/rtl8822cu/port/rtl8822cu_usb_melis.[ch]` 新增 `rtl8822cu_usb_wifi_bulk_out_async()` / `rtl8822cu_usb_wifi_tx_ring_stats()`：16×64 KiB 对齐缓冲与 URB 固定环，提交前回收完成槽，完成失败/端点 wedge 时取消同端点 in-flight URB + `clear_halt()` 恢复；`drivers/rtl8822cu/rtl8822cu_devourer.cpp` 的 `MelisTransport::tx_async()` 改走该环并暴露 `tx_async_self_reaping()`，`tx_stats()` 汇总环内 in-flight/完成失败；同时将 RX worker 的同步 `usb_bulk_msg` 超时 500→5000 ms，避免空闲/启动阶段频繁走 EHCI unlink 路径。
+- **Jaguar3 热路径接入**：原 `RtlJaguar3Device::send_built_block/send_one/send_packets` 即使配置了 `tx_async` 也默认走 `bulk_send_data_sync_ep()`（`_cfg.tx.ep`/`AIRDROP_TX_ASYNC` 门控），因此新增 `ITransport::tx_async_self_reaping()`（`Transport.h`，默认 false）、`RtlAdapter` 转发，并在这三处在 self-reaping 时用 `tx_ep_for_descriptor()` 选定的端点调用 `bulk_send_data_async_ep()`；保留原有 `airdrop_async_tx()` 分支和 `tx_sync`（固件下载/保留页写入仍同步）不变。
+- **死机/崩溃观察**：在 exp318 固件前（仅加异步环但热路径仍同步 TX）两次刷机启动后立即收到 iPhone ADDBA 后发生 `EXC_LOAD_PAGE_FAULT`，backtrace 为 `start_unlink_async -> ehci_urb_dequeue -> unlink1 -> hcd_ops_unlink_urb -> usb_start_wait_urb -> _usb_internal_bulk_msg`（main 线程同步 bulk-OUT 超时 unlink，历史 exp106 同类）；将 Jaguar3 TX 热路径接入自回收异步环并加长 RX bulk-IN 超时后，exp318/319/320 及多次启动未再复现。
+- **A/B 结论**：异步 TX 版两次成功样本总吞吐/耗时（exp318 4.873 MB/s、exp320 5.329 MB/s）优于 exp317 同步基线（4.653 MB/s），main/RX CPU 与 `tx_us`/`tap_us` 明确下降，且消除同步 bulk-OUT unlink 风险；`open_MBps` 两次为 5.64/6.17 略低于 exp317 单次 6.44（样本少且 exp317 为 5/15 混合槽），后续需更多 9/5 槽与同槽位对照确认。
+- **当前限制**：RX worker 仍为同步 bulk-IN（1 worker，5000 ms 超时），未移植 8852CU 的异步 bulk-IN URB 环；TX 方向（D1s→iPhone）与 9/5 槽场景尚未在 8822CU 上复测。
+
+**保留改动**：
+- `apps/airdropd/src/main.c`（仅构建/诊断兼容性，不改协议行为；SDK 工程 `src/main.c` 同步）。
+- `drivers/rtl8822cu/port/rtl8822cu_usb_melis.[ch]`、`drivers/rtl8822cu/rtl8822cu_devourer.cpp`（异步 bulk-OUT 环 + RX 超时；SDK 工程 `src/` 同名文件同步）。
+- `third_party/devourer/src/{Transport.h,RtlAdapter.h,jaguar3/RtlJaguar3Device.cpp}`（`tx_async_self_reaping()` 接口与 Jaguar3 TX 路由；SDK 工程 `src/devourer/src/` 同名文件同步）。
+- 未改动 8852CU 的 Kestrel TX/RX 路径、`Transport.h` 新虚函数默认返回 false、RX/TX BA/调度/MIF/优先级/`-O2` 约束。
 
 ## 2. 测量口径、约束与验收
 
