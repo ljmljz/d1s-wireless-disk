@@ -91,6 +91,15 @@ public:
    * cost). */
   bool DumpMacRegisters() override;
   uint32_t ReadMacReg32(uint16_t reg) override;
+  /* Diagnostic breakdown of MAC RX good/CRC-error/drop MPDU counters via
+   * REG_RXERR_RPT (0x0664), port of vendor rtw_dump_mac_rx_counters() for
+   * RTL8822C. `reset` clears the counters (and sets RCR DISGCLK) first. */
+  struct RxErrStats {
+    uint16_t cck_ok, ofdm_ok, ht_ok, vht_ok;
+    uint16_t cck_err, ofdm_err, ht_err, vht_err;
+    uint16_t cck_fa, ofdm_fa, ht_fa, drop;
+  };
+  bool ReadRxErrStats(RxErrStats &out, bool reset);
   bool ReadPacketBuffer(int sel, uint32_t offset, uint8_t *out,
                         size_t n) override;
   void ClearAckResponder() override;

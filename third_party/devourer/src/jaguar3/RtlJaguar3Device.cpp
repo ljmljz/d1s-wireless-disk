@@ -2988,6 +2988,52 @@ uint32_t RtlJaguar3Device::ReadMacReg32(uint16_t reg) {
   }
 }
 
+bool RtlJaguar3Device::ReadRxErrStats(RxErrStats &out, bool reset) {
+  try {
+    std::lock_guard<std::mutex> lk(_reg_mu);
+    constexpr uint16_t kRegRxErrRpt = 0x0664;
+    const uint32_t orig = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+    if (reset) {
+      /* Vendor rtw_reset_mac_rx_counters (8822C): keep the MAC RX clock
+       * ungated (RCR DISGCLK bit19) then pulse RXERR_RPT_RST bit27. */
+      const uint32_t rcr = _device.rtw_read<uint32_t>(0x0608);
+      _device.rtw_write<uint32_t>(0x0608, rcr | (1u << 19));
+      const uint32_t v = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, v | (1u << 27));
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, v & ~(1u << 27));
+    }
+    auto read_sel = [&](uint32_t type, bool vht) -> uint16_t {
+      uint32_t cur = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+      cur &= ~(0xFu << 28);
+      cur &= ~(1u << 26);
+      cur |= (type & 0xFu) << 28;
+      if (vht)
+        cur |= (1u << 26);
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, cur);
+      return static_cast<uint16_t>(
+          _device.rtw_read<uint32_t>(kRegRxErrRpt) & 0xffffu);
+    };
+    out.cck_ok = read_sel(3, false);   /* CCK MPDU OK */
+    out.ofdm_ok = read_sel(0, false);  /* OFDM MPDU OK */
+    out.ht_ok = read_sel(6, false);    /* HT MPDU OK */
+    out.vht_ok = read_sel(0, true);    /* VHT MPDU OK (BIT26) */
+    out.cck_err = read_sel(4, false);  /* CCK MPDU FAIL */
+    out.ofdm_err = read_sel(1, false); /* OFDM MPDU FAIL */
+    out.ht_err = read_sel(7, false);   /* HT MPDU FAIL */
+    out.vht_err = read_sel(1, true);   /* VHT MPDU FAIL (BIT26) */
+    out.cck_fa = read_sel(5, false);   /* CCK false alarm */
+    out.ofdm_fa = read_sel(2, false);  /* OFDM false alarm */
+    out.ht_fa = read_sel(9, false);    /* HT false alarm */
+    out.drop = read_sel(0xA, false);   /* Mac_DropPacket / RX full drop */
+    const uint32_t fin = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+    _device.rtw_write<uint32_t>(kRegRxErrRpt,
+                                (fin & 0x03FFFFFFu) | (orig & 0xFC000000u));
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 bool RtlJaguar3Device::SetAckResponder(const devourer::MacAddr &mac) {
   if (!devourer::ack::is_unicast(mac.data())) {
     /* A station cannot ACK-target a group address, so this arm could never

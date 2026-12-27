@@ -152,6 +152,7 @@ static uint64_t g_rx_rate_hist[512];
 static uint64_t g_rx_rate_retry_hist[512];
 static uint64_t g_rx_bw_hist[4], g_rx_bw_retry_hist[4];
 static uint64_t g_rx_retry_frames;
+static uint64_t g_rx_retry_agg, g_rx_retry_single, g_rx_retry_amsdu;
 static uint64_t g_rx_mgmt_other, g_rx_ctrl_frames;
 static uint16_t g_rx_last_rate;
 static uint8_t g_rx_last_bw;
@@ -556,6 +557,15 @@ static void perf_begin(unsigned long long now_ms, unsigned wakes)
     memset(g_rx_bw_hist, 0, sizeof(g_rx_bw_hist));
     memset(g_rx_bw_retry_hist, 0, sizeof(g_rx_bw_retry_hist));
     g_rx_retry_frames = 0;
+    g_rx_retry_agg = 0;
+    g_rx_retry_single = 0;
+    g_rx_retry_amsdu = 0;
+#if !defined(RTL8852CU_DRIVER)
+    if (g_radio) {
+        struct rtl8822cu_dev_rx_err_stats st;
+        (void)rtl8822cu_dev_rx_err_stats(g_radio, &st, true);
+    }
+#endif
     {
         rt_thread_t idle = rt_thread_idle_gethandler();
         g_perf.idle_tick_ok = idle != RT_NULL;
@@ -774,6 +784,23 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             (unsigned long long)(cur.crc_long - g_perf.start.crc_long),
             (unsigned long long)(cur.tsf_regress - g_perf.start.tsf_regress),
             (unsigned long long)(cur.foreign - g_perf.start.foreign));
+#if !defined(RTL8852CU_DRIVER)
+    {
+        struct rtl8822cu_dev_rx_err_stats es;
+        if (g_radio && rtl8822cu_dev_rx_err_stats(g_radio, &es, false) == 0) {
+            fprintf(stderr,
+                    "[perf] rxerr cck_ok=%u ofdm_ok=%u ht_ok=%u vht_ok=%u "
+                    "cck_err=%u ofdm_err=%u ht_err=%u vht_err=%u "
+                    "cck_fa=%u ofdm_fa=%u ht_fa=%u drop=%u\n",
+                    (unsigned)es.cck_ok, (unsigned)es.ofdm_ok,
+                    (unsigned)es.ht_ok, (unsigned)es.vht_ok,
+                    (unsigned)es.cck_err, (unsigned)es.ofdm_err,
+                    (unsigned)es.ht_err, (unsigned)es.vht_err,
+                    (unsigned)es.cck_fa, (unsigned)es.ofdm_fa,
+                    (unsigned)es.ht_fa, (unsigned)es.drop);
+        }
+    }
+#endif
     {
         uint64_t pbad = 0, pzero = 0, pbytes = 0;
         uint32_t ploff = 0, pln = 0, plrem = 0, pldw0 = 0;
@@ -847,7 +874,7 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
         fprintf(stderr,
                 "[perf] rxretry frames=%llu data=%llu rate=0x%x/0x%x "
                 "bw=%llu,%llu,%llu,%llu bwr=%llu,%llu,%llu,%llu "
-                "mgmt_other=%llu ctrl=%llu\n",
+                "mgmt_other=%llu ctrl=%llu agg=%llu single=%llu amsdu=%llu\n",
                 (unsigned long long)g_rx_retry_frames,
                 (unsigned long long)rx_frames,
                 rr1, rr2,
@@ -860,7 +887,10 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
                 (unsigned long long)g_rx_bw_retry_hist[2],
                 (unsigned long long)g_rx_bw_retry_hist[3],
                 (unsigned long long)g_rx_mgmt_other,
-                (unsigned long long)g_rx_ctrl_frames);
+                (unsigned long long)g_rx_ctrl_frames,
+                (unsigned long long)g_rx_retry_agg,
+                (unsigned long long)g_rx_retry_single,
+                (unsigned long long)g_rx_retry_amsdu);
     }
     perf_report_tasks();
 }
@@ -999,7 +1029,9 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         g_rx_data_frames++;
         g_rx_data_bytes += len;
         g_busy_until_us = now_rx + 250000;
-        if (len >= 26 && (f[0] & 0x8cu) == 0x88u && (f[24] & 0x80u))
+        const bool amsdu = len >= 26 && (f[0] & 0x8cu) == 0x88u &&
+                           (f[24] & 0x80u);
+        if (amsdu)
             g_rx_amsdu_frames++;
         if (ampdu)
             g_rx_agg_frames++;
@@ -1008,6 +1040,12 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             g_rx_bw_hist[bw]++;
         if (f[1] & 0x08u) {
             g_rx_retry_frames++;
+            if (ampdu)
+                g_rx_retry_agg++;
+            else
+                g_rx_retry_single++;
+            if (amsdu)
+                g_rx_retry_amsdu++;
             g_rx_rate_retry_hist[rate & 0x1ff]++;
             if (bw < 4)
                 g_rx_bw_retry_hist[bw]++;

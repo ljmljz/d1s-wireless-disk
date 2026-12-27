@@ -164,6 +164,14 @@ int rtl8822cu_dev_set_ampdu_mode(struct rtl8822cu_dev *dev, bool enabled,
 int rtl8822cu_dev_set_mac_loopback(struct rtl8822cu_dev *dev, bool enable);
 int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev, uint16_t reg,
                              uint32_t *out);
+struct rtl8822cu_dev_rx_err_stats {
+    uint16_t cck_ok, ofdm_ok, ht_ok, vht_ok;
+    uint16_t cck_err, ofdm_err, ht_err, vht_err;
+    uint16_t cck_fa, ofdm_fa, ht_fa, drop;
+};
+int rtl8822cu_dev_rx_err_stats(struct rtl8822cu_dev *dev,
+                               struct rtl8822cu_dev_rx_err_stats *out,
+                               bool reset);
 
 #ifdef __cplusplus
 }

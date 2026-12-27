@@ -1318,6 +1318,30 @@ extern "C" int rtl8822cu_dev_read_reg32(struct rtl8822cu_dev *dev,
     }
 }
 
+extern "C" int rtl8822cu_dev_rx_err_stats(
+    struct rtl8822cu_dev *dev, struct rtl8822cu_dev_rx_err_stats *out,
+    bool reset) {
+    if (!dev || !dev->radio || !out)
+        return -1;
+    RtlJaguar3Device::RxErrStats st{};
+    auto *radio = static_cast<RtlJaguar3Device *>(dev->radio);
+    if (!radio->ReadRxErrStats(st, reset))
+        return -1;
+    out->cck_ok = st.cck_ok;
+    out->ofdm_ok = st.ofdm_ok;
+    out->ht_ok = st.ht_ok;
+    out->vht_ok = st.vht_ok;
+    out->cck_err = st.cck_err;
+    out->ofdm_err = st.ofdm_err;
+    out->ht_err = st.ht_err;
+    out->vht_err = st.vht_err;
+    out->cck_fa = st.cck_fa;
+    out->ofdm_fa = st.ofdm_fa;
+    out->ht_fa = st.ht_fa;
+    out->drop = st.drop;
+    return 0;
+}
+
 extern "C" int rtl8822cu_dev_set_ampdu_mode(struct rtl8822cu_dev *dev,
                                             bool enabled, uint8_t max_num,
                                             bool no_ack) {
