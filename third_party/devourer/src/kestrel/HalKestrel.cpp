@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -1713,6 +1714,21 @@ bool HalKestrel::write_lte(uint32_t offset, uint32_t val) {
   return true;
 }
 
+bool HalKestrel::read_lte(uint32_t offset, uint32_t &val) {
+  for (uint32_t cnt = 1000; cnt != 0; --cnt) {
+    if (_device.rtw_read8(r::R_AX_LTE_CTRL + 3) & (1u << 5))
+      break;
+    delay_us(50);
+    if (cnt == 1) {
+      _logger->error("Kestrel coex: LTE interface not ready (read)");
+      return false;
+    }
+  }
+  _device.rtw_write32(r::R_AX_LTE_CTRL, 0x800F0000u | offset);
+  val = _device.rtw_read32(r::R_AX_LTE_RDATA);
+  return true;
+}
+
 void HalKestrel::set_host_rpr() {
   namespace r = kestrel::reg;
   /* WDRLS_MODE = STF (USB is always store-and-forward) or POH on PCIe, where
@@ -1793,6 +1809,11 @@ void HalKestrel::set_channel_mac(unsigned width_mhz) {
                                         r::B_AX_RTS_LIMIT_IN_OFDM6);
 }
 
+bool HalKestrel::refresh_channel_mac() {
+  set_channel_mac(_cur_width_mhz);
+  return true;
+}
+
 bool HalKestrel::set_station_identity(const uint8_t own[6],
                                       const uint8_t bssid[6]) {
   namespace r = kestrel::reg;
@@ -1800,14 +1821,40 @@ bool HalKestrel::set_station_identity(const uint8_t own[6],
    * wider channel matter to the MAC. */
   if (_cur_width_mhz != 20)
     set_channel_mac(_cur_width_mhz);
-  const bool ok = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
-                                      /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0,
-                                      bssid);
+  bool ok = false;
+  if (_variant == ChipVariant::C8852C) {
+    /* Make CCTL word5/word6 deterministic before the CAM entry goes valid:
+     * ALL_ACK_SUPPORT varies across boots and set makes the RMAC answer
+     * A-MPDUs with an HE Multi-STA BlockAck the iPhone ignores. */
+    if (!program_responder_cctl(/*macid=*/0))
+      _logger->error("Kestrel: CCTL responder fixup failed");
+    /* Host-write both CAM entries (vendor no-fw path) so the 8852C has the
+     * complete station identity regardless of firmware H2C commit timing. */
+    ok = write_addr_cam_sta(/*idx=*/0, own, bssid, r::MAC_AX_NET_TYPE_ADHOC,
+                            /*macid=*/0, /*bssid_cam_idx=*/0);
+    if (ok && !write_bssid_cam_entry(/*idx=*/0, bssid))
+      ok = false;
+    for (int tries = 0; ok && tries < 5; ++tries) {
+      if (addr_cam_sta_holds(/*idx=*/0, own, bssid,
+                             r::MAC_AX_NET_TYPE_ADHOC, /*macid=*/0,
+                             /*bssid_cam_idx=*/0) &&
+          bssid_cam_holds(/*idx=*/0, bssid))
+        break;
+      ok = false;
+      delay_us(1000);
+    }
+    if (!ok)
+      _logger->error("Kestrel: host ADDR_CAM/BSSID_CAM station entry "
+                     "write/readback failed");
+  } else {
+    ok = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
+                             /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid);
+  }
   field32(r::R_AX_PORT_CFG_P0, r::MAC_AX_NET_TYPE_ADHOC, r::B_AX_NET_TYPE_P0_MSK,
           r::B_AX_NET_TYPE_P0_SH);
   clr32(r::R_AX_RX_FLTR_OPT, r::B_AX_SNIFFER_MODE | kRxFromPeerOnly);
   clr32(r::R_AX_CCA_CONTROL, r::B_AX_SIFS_CHK_BTCCA);
-  clr32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_BTCCA);
+  clr32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_ALL);
   return ok;
 }
 
@@ -1815,9 +1862,17 @@ bool HalKestrel::accept_block_ack(const uint8_t own[6], const uint8_t bssid[6],
                                   const uint8_t peer[6], uint8_t tid,
                                   uint16_t ssn, uint16_t buffer_size) {
   namespace r = kestrel::reg;
-  const bool named =
-      _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
-                          /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid, peer);
+  bool named = false;
+  if (_variant == ChipVariant::C8852C) {
+    named = write_addr_cam_sta(/*idx=*/0, own, peer, r::MAC_AX_NET_TYPE_ADHOC,
+                               /*macid=*/0, /*bssid_cam_idx=*/0) &&
+            addr_cam_sta_holds(/*idx=*/0, own, peer, r::MAC_AX_NET_TYPE_ADHOC,
+                               /*macid=*/0, /*bssid_cam_idx=*/0);
+  } else {
+    named = _fw.fw_upd_addr_cam(/*macid=*/0, own, r::MAC_AX_NET_TYPE_ADHOC,
+                                /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0, bssid,
+                                peer);
+  }
   return _fw.fw_ba_cam(/*macid=*/0, tid, ssn, buffer_size, /*entry_idx=*/0,
                        /*valid=*/true) &&
          named;
@@ -1827,18 +1882,61 @@ bool HalKestrel::end_block_ack() {
   return _fw.fw_ba_cam(/*macid=*/0, 0, 0, 0, /*entry_idx=*/0, /*valid=*/false);
 }
 
+bool HalKestrel::set_bluetooth_coex(bool shared) {
+  namespace r = kestrel::reg;
+  if (_variant == ChipVariant::C8852C) {
+    /* RTL8852C BTC v1: GNT_SW_CTRL all-zero leaves both the WL and BT grants
+     * under the hardware PTA (BTC block enabled in coex_mac_init), which lets
+     * the combo BT controller radiate BLE while Wi-Fi is idle. When station
+     * traffic is flowing, force the grant mux to Wi-Fi to avoid collisions. */
+    uint32_t v = 0;
+    if (!shared) {
+      v = r::B_AX_GNT_WL_BB_VAL | r::B_AX_GNT_WL_BB_SWCTRL |
+          r::B_AX_GNT_WL_RFC_S0_VAL | r::B_AX_GNT_WL_RFC_S0_SWCTRL |
+          r::B_AX_GNT_WL_RFC_S1_VAL | r::B_AX_GNT_WL_RFC_S1_SWCTRL |
+          r::B_AX_GNT_WL_TX_VAL | r::B_AX_GNT_WL_TX_SWCTRL |
+          r::B_AX_GNT_WL_RX_VAL | r::B_AX_GNT_WL_RX_SWCTRL |
+          r::B_AX_GNT_BT_RFC_S0_SWCTRL | r::B_AX_GNT_BT_RFC_S1_SWCTRL |
+          r::B_AX_GNT_BT_TX_SWCTRL | r::B_AX_GNT_BT_RX_SWCTRL;
+    }
+    _device.rtw_write32(r::R_AX_GNT_SW_CTRL, v);
+    const uint32_t sw = _device.rtw_read32(r::R_AX_GNT_SW_CTRL);
+    const uint32_t val = _device.rtw_read32(r::R_AX_GNT_VAL_V1);
+    _logger->info("Kestrel coex: 8852C Bluetooth grant {} (GNT_SW=0x{:08x} "
+                  "GNT_VAL=0x{:08x})", shared ? "HW-PTA" : "Wi-Fi only", sw,
+                  val);
+    return true;
+  }
+  /* 8852B-family LTE_SW_CFG_1/2 SW_CTRL pins the WL/BT antenna grants.
+   * Devourer's Wi-Fi-only stance (0x77007700 / 0xF5) keeps the combo's
+   * Bluetooth off the air; the shared stance (0xFF00FF00 / 0xFF, NekoDrop's
+   * RTL8852 fix) lets BLE wake beacons radiate while the station is idle. */
+  const uint32_t cfg1 = shared ? 0xFF00FF00u : 0x77007700u;
+  const uint32_t cfg2 = shared ? 0xFFu : 0xF5u;
+  const bool ok1 = write_lte(r::R_AX_LTE_SW_CFG_1, cfg1);
+  const bool ok2 = write_lte(r::R_AX_LTE_SW_CFG_2, cfg2);
+  _logger->info("Kestrel coex: Bluetooth antenna grant {} -> {}",
+                shared ? "shared" : "Wi-Fi only", (ok1 && ok2) ? "ok" : "FAILED");
+  return ok1 && ok2;
+}
+
 bool HalKestrel::clear_station_identity(const uint8_t inject_sa[6]) {
   namespace r = kestrel::reg;
   if (_cur_width_mhz != 20)
     set_channel_mac(20);
   const bool ok =
-      _fw.fw_upd_addr_cam(/*macid=*/0, inject_sa, r::MAC_AX_NET_TYPE_NO_LINK,
-                          /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0);
+      (_variant == ChipVariant::C8852C)
+          ? write_addr_cam_sta(/*idx=*/0, inject_sa, inject_sa,
+                               r::MAC_AX_NET_TYPE_NO_LINK, /*macid=*/0,
+                               /*bssid_cam_idx=*/0)
+          : _fw.fw_upd_addr_cam(/*macid=*/0, inject_sa,
+                                r::MAC_AX_NET_TYPE_NO_LINK,
+                                /*addr_cam_idx=*/0, /*bssid_cam_idx=*/0);
   field32(r::R_AX_PORT_CFG_P0, r::MAC_AX_NET_TYPE_NO_LINK,
           r::B_AX_NET_TYPE_P0_MSK, r::B_AX_NET_TYPE_P0_SH);
   set32(r::R_AX_RX_FLTR_OPT, r::B_AX_SNIFFER_MODE | kRxFromPeerOnly);
   set32(r::R_AX_CCA_CONTROL, r::B_AX_SIFS_CHK_BTCCA);
-  set32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_BTCCA);
+  set32(r::R_AX_TRXPTCL_RESP_0, r::B_AX_RSP_CHK_ALL);
   return ok;
 }
 
@@ -2015,13 +2113,43 @@ void HalKestrel::mac_enable_imr() {
 }
 
 void HalKestrel::coex_mac_init() {
+  namespace r = kestrel::reg;
+  if (_variant == ChipVariant::C8852C) {
+    /* RTL8852C Wi-Fi+BT combo: the BTC v1 block at 0xDA00 is what actually
+     * arbitrates the shared antenna (Linux rtw8852c_btc_init_cfg /
+     * rtw89_mac_coex_init_v1). It was never enabled here, leaving the combo
+     * Bluetooth RF silent on air even though its USB HCI controller answered
+     * every LE command. Enable the block in RTK PTA mode with its break table
+     * and high-priority WL response/beacon requests; GNT_SW_CTRL stays zero
+     * so the hardware PTA shares the antenna with Bluetooth. */
+    uint32_t btc = _device.rtw_read32(r::R_AX_BTC_CFG);
+    btc |= r::B_AX_BTC_EN | r::B_AX_BTC_BTG_LNA1_GAIN_SEL;
+    btc &= ~r::B_AX_BTC_MODE_MASK; /* MAC_AX_RTK_MODE = 0 */
+    _device.rtw_write32(r::R_AX_BTC_CFG, btc);
+    uint32_t rtk = _device.rtw_read32(r::R_AX_RTK_MODE_CFG_V1);
+    rtk = (rtk & ~r::B_AX_SAMPLE_CLK_MASK) | 5u; /* MAC_AX_RTK_RATE */
+    _device.rtw_write32(r::R_AX_RTK_MODE_CFG_V1, rtk);
+    set32(r::R_AX_BT_CNT_CFG, r::B_AX_BT_CNT_EN);
+    set32(r::R_AX_CCA_CFG_0, r::B_AX_BTCCA_EN);
+    clr32(r::R_AX_CCA_CFG_0, r::B_AX_BTCCA_BRK_TXOP_EN);
+    set32(r::R_BTC_COEX_WL_REQ, r::B_BTC_RSP_ACK_HI | r::B_BTC_TX_BCN_HI);
+    _device.rtw_write32(r::R_AX_BT_BREAK_TABLE, 0xf0ffffffu);
+    set32(r::R_AX_BT_CNT_CFG,
+          r::B_AX_BT_CNT_EN | r::B_AX_BT_CNT_RST_V1);
+    const uint32_t sw = _device.rtw_read32(r::R_AX_GNT_SW_CTRL);
+    const uint32_t val = _device.rtw_read32(r::R_AX_GNT_VAL_V1);
+    _logger->info("Kestrel coex: 8852C BTC v1 PTA ready (BTC_CFG=0x{:08x} "
+                  "GNT_SW=0x{:08x} GNT_VAL=0x{:08x})",
+                  _device.rtw_read32(r::R_AX_BTC_CFG), sw, val);
+    return;
+  }
   /* mac_coex_init_8852b prologue (coex_8852b.c:154): B_AX_ENBT arms the BT/
    * LTE-coex block — from a real cold boot the LTE indirect interface never
    * reports ready until it is set, so every write_lte below would time out
    * ("LTE interface not ready") and the GNT arbitration would stay at its
    * cold default, gating the WL RF off both ways (deaf RX + silent TX with a
    * green init). A kernel driver pre-initializing the chip masked this. */
-  if (_variant != ChipVariant::C8852C) {
+  {
     uint8_t mux = _device.rtw_read8(r::R_AX_GPIO_MUXCFG);
     _device.rtw_write8(r::R_AX_GPIO_MUXCFG,
                        static_cast<uint8_t>(mux | r::B_AX_ENBT));
@@ -2040,23 +2168,72 @@ void HalKestrel::coex_mac_init() {
    * (there the coex fw silences the antenna without it; here the cold-default
    * GNT does). LTE_SW_CFG_1 = WL RFC+BB S0/S1 VAL|CTRL + BT RFC+BB S0/S1 CTRL
    * (val 0); LTE_SW_CFG_2 = WL TX/RX VAL|CTRL + BT TX/RX CTRL (val 0), WL_RX_
-   * CTRL preserved. 8852B-only: the 8852C's cold-default GNT is WL-open and
-   * its validated register stream stays untouched. */
-  if (_variant != ChipVariant::C8852C) {
-    write_lte(r::R_AX_LTE_SW_CFG_1,
-              r::B_AX_GNT_WL_RFC_S0_SW_VAL | r::B_AX_GNT_WL_RFC_S0_SW_CTRL |
-                  r::B_AX_GNT_WL_BB_S0_SW_VAL | r::B_AX_GNT_WL_BB_S0_SW_CTRL |
-                  r::B_AX_GNT_BT_RFC_S0_SW_CTRL | r::B_AX_GNT_BT_BB_S0_SW_CTRL |
-                  r::B_AX_GNT_WL_RFC_S1_SW_VAL | r::B_AX_GNT_WL_RFC_S1_SW_CTRL |
-                  r::B_AX_GNT_WL_BB_S1_SW_VAL | r::B_AX_GNT_WL_BB_S1_SW_CTRL |
-                  r::B_AX_GNT_BT_RFC_S1_SW_CTRL | r::B_AX_GNT_BT_BB_S1_SW_CTRL);
-    /* (WL_RX_CTRL is preserved-if-set in the vendor; the CTRL_2=0 write above
-     * just cleared it, so it folds to 0 here.) */
-    write_lte(r::R_AX_LTE_SW_CFG_2,
-              r::B_AX_GNT_WL_RX_SW_VAL | r::B_AX_GNT_WL_RX_SW_CTRL |
-                  r::B_AX_GNT_WL_TX_SW_VAL | r::B_AX_GNT_WL_TX_SW_CTRL |
-                  r::B_AX_GNT_BT_RX_SW_CTRL | r::B_AX_GNT_BT_TX_SW_CTRL);
-  }
+   * CTRL preserved. */
+  write_lte(r::R_AX_LTE_SW_CFG_1,
+            r::B_AX_GNT_WL_RFC_S0_SW_VAL | r::B_AX_GNT_WL_RFC_S0_SW_CTRL |
+                r::B_AX_GNT_WL_BB_S0_SW_VAL | r::B_AX_GNT_WL_BB_S0_SW_CTRL |
+                r::B_AX_GNT_BT_RFC_S0_SW_CTRL | r::B_AX_GNT_BT_BB_S0_SW_CTRL |
+                r::B_AX_GNT_WL_RFC_S1_SW_VAL | r::B_AX_GNT_WL_RFC_S1_SW_CTRL |
+                r::B_AX_GNT_WL_BB_S1_SW_VAL | r::B_AX_GNT_WL_BB_S1_SW_CTRL |
+                r::B_AX_GNT_BT_RFC_S1_SW_CTRL | r::B_AX_GNT_BT_BB_S1_SW_CTRL);
+  /* (WL_RX_CTRL is preserved-if-set in the vendor; the CTRL_2=0 write above
+   * just cleared it, so it folds to 0 here.) */
+  write_lte(r::R_AX_LTE_SW_CFG_2,
+            r::B_AX_GNT_WL_RX_SW_VAL | r::B_AX_GNT_WL_RX_SW_CTRL |
+                r::B_AX_GNT_WL_TX_SW_VAL | r::B_AX_GNT_WL_TX_SW_CTRL |
+                r::B_AX_GNT_BT_RX_SW_CTRL | r::B_AX_GNT_BT_TX_SW_CTRL);
+}
+
+void HalKestrel::coex_mac_init_late() {
+  namespace r = kestrel::reg;
+  if (_variant != ChipVariant::C8852C)
+    return;
+  /* Remaining pieces of Linux rtw8852c_btc_init_cfg that touch the live PHY:
+   * RF LUT trx-mask pages (BTC_BT_SS_GROUP/BTC_BT_TX_GROUP), RF WLSEL debug
+   * off, and the WLAN-active scoreboard + BT_PLT PTA traffic grants. The
+   * scoreboard tells the combo BT controller WLAN is initialized and active;
+   * BT_PLT enables the PTA's per-packet grant path (WL requests get granted).
+   * Without these the BT controller accepts every HCI LE command but its
+   * shared-antenna RF path stays silent on air. */
+  auto set_trx_mask = [&](uint8_t path, uint32_t group, uint32_t val) {
+    rf_wrf(path, r::RR_LUTWE, r::RFREG_MASK, 0x20000u);
+    rf_wrf(path, r::RR_LUTWA, r::RFREG_MASK, group);
+    rf_wrf(path, r::RR_LUTWD0, r::RFREG_MASK, val);
+    rf_wrf(path, r::RR_LUTWE, r::RFREG_MASK, 0x0);
+  };
+  /* rtw8852c_btc_set_rfe: rfe_type 0 or odd -> 2-antenna shared BTG;
+   * even non-zero -> 3-antenna dedicated BT. */
+  const bool shared = (_rfe_type == 0 || (_rfe_type & 1u));
+  const uint32_t ss_val = shared ? 0x5ffu : 0x5dfu;
+  set_trx_mask(0, r::BTC_BT_SS_GROUP, ss_val);
+  set_trx_mask(1, r::BTC_BT_SS_GROUP, ss_val);
+  if (shared)
+    set_trx_mask(0, r::BTC_BT_TX_GROUP, 0x5ffu);
+  rf_wrf(0, r::RR_WLSEL, r::RFREG_MASK, 0);
+  rf_wrf(1, r::RR_WLSEL, r::RFREG_MASK, 0);
+
+  /* rtw89_mac_cfg_sb: preserve fw bits [30:24], set toggle + TP_MAJOR notify,
+   * driver bits = ACTIVE(0) | ON(1) | BTLOG(14). Yields 0x81004003. */
+  uint32_t sb = _device.rtw_read32(r::R_AX_SCOREBOARD);
+  uint32_t fw = (sb >> 24) & 0x7fu;
+  fw &= ~1u; /* clear BTGS1 notify */
+  fw |= (r::MAC_AX_NOTIFY_TP_MAJOR & 0x7fu);
+  const uint32_t sb_val = r::B_AX_TOGGLE | ((fw & 0x7fu) << 24) |
+                          (0x4003u & r::B_MAC_AX_SB_DRV_MASK);
+  _device.rtw_write32(r::R_AX_SCOREBOARD, sb_val);
+
+  /* rtw89_mac_cfg_plt_ax(BTC_PLT_GNT_WL, BTC_PLT_GNT_WL): PLT_EN +
+   * TX/RX_PLT_GNT_WL = 0x111. */
+  const uint16_t plt = _device.rtw_read16(r::R_AX_BT_PLT);
+  _device.rtw_write16(r::R_AX_BT_PLT,
+                      static_cast<uint16_t>((plt & ~0x1ffu) |
+                                            r::BTC_PLT_GNT_WL_BITS));
+  delay_us(1000);
+  _logger->info("Kestrel coex: 8852C late PTA ready "
+                "(shared={} rfe=0x{:02x} SB=0x{:08x}->0x{:08x} PLT=0x{:08x})",
+                shared ? 1 : 0, _rfe_type, sb,
+                _device.rtw_read32(r::R_AX_SCOREBOARD),
+                static_cast<uint32_t>(_device.rtw_read16(r::R_AX_BT_PLT)));
 }
 
 void HalKestrel::enable_bb_rf() {
@@ -2183,6 +2360,8 @@ bool HalKestrel::phy_bb_rf_init(uint8_t rfe_type, uint8_t cut) {
     kestrel_halrf_rfk_init(_halrf_ctx);
     _halrf_rfk_inited = true;
   }
+  /* Post-PHY 8852C combo coexistence setup (RF LUT masks, scoreboard, PLT). */
+  coex_mac_init_late();
   return true;
 }
 
@@ -2253,6 +2432,7 @@ int HalKestrel::halbb_efuse_get_info(void *dev, unsigned int id, void *value,
 }
 
 void HalKestrel::ensure_vnd_ctx(uint8_t cut, uint8_t rfe_type) {
+  _rfe_type = rfe_type;
   if (_halbb_bridge)
     return;
   auto *br = new kestrel_halbb_bridge{};
@@ -2544,24 +2724,28 @@ void HalKestrel::vnd_bb_ctrl_bw_ch(uint8_t pri_ch, uint8_t center,
                 : bw == CHANNEL_WIDTH_10 ? 7
                                          : static_cast<uint8_t>(bw);
   kestrel_halbb_ctrl_bw_ch(_halbb_ctx, pri_ch, center, hbw, band_type);
-  /* 6 GHz: with the BB table's EDCCA level the MAC EDCCA gate latches busy
-   * (measured: 1/300 delivered vs 300/300 with that one gate cleared, both
-   * buses, both 8852CE cards and the 8852CU) because the receiver's own
-   * floor as the BB measures it (-67..-69 dBm, every radio, every band)
-   * sits inside the default's hysteresis band. Program the vendor's
-   * unlinked EDCCA_NORMAL_MODE level (never busy) there; 2.4/5 GHz keep the
-   * table default the carrier-sense TX measurement was taken with. The
-   * report line is the per-band evidence (pwdB = the BB's energy reading). */
+  /* 5/6 GHz: with the BB table's EDCCA level the MAC EDCCA gate latches busy
+   * (the receiver's own floor as the BB measures it stays inside the default's
+   * hysteresis band), stalling TX even on an idle channel. Program the
+   * vendor's unlinked EDCCA_NORMAL_MODE level (never busy) there; 2.4 GHz
+   * keeps (and restores) the table default the carrier-sense TX measurement
+   * was taken with. Preamble carrier sense stays on. */
+  bool restored = false;
   if (band_type == 2)
-    kestrel_halbb_edcca_6g(_halbb_ctx, hbw);
+    kestrel_halbb_edcca_park(_halbb_ctx, band_type, hbw);
+  else
+    restored = kestrel_halbb_edcca_restore(_halbb_ctx, hbw) != 0;
   delay_us(5000);
   int rpt[8] = {0};
   kestrel_halbb_edcca_report(_halbb_ctx, rpt);
-  _logger->info("Kestrel PHY: EDCCA band{} pwdB fb={} p20={} path0={} busy={}{}",
-                band_type, rpt[0], rpt[1], rpt[6], rpt[3],
-                band_type == 2 ? " (6 GHz: energy-detect parked at the vendor's "
-                                 "unlinked level; preamble CCA stays on)"
-                               : "");
+  _logger->info("Kestrel PHY: EDCCA band{} level={} pwdB fb={} p20={} path0={} "
+                "busy={}{}",
+                band_type, kestrel_halbb_edcca_level(_halbb_ctx), rpt[0],
+                rpt[1], rpt[6], rpt[3],
+                band_type == 2 ? " (6 GHz: energy-detect parked; preamble CCA "
+                                  "stays on)"
+                : restored ? " (table level restored after a parked band)"
+                           : "");
 }
 
 bool HalKestrel::nhm_noise_floor(int8_t &dbm, uint16_t mntr_time_ms) {
@@ -2923,6 +3107,10 @@ bool HalKestrel::set_channel(uint8_t channel, ChannelWidth_t bw,
    * both chips: per-band gain-error, hidden/normal efuse RX gain, band
    * mode-sel, SCO comp, BW/RXBB/ADC, CCK enable. */
   vnd_bb_ctrl_bw_ch(channel, center, bw, band_type);
+  /* Vendor normal-mode BTG routing (non-MP path in halbb is a no-op): share
+   * path B with the combo BT on 2.4 GHz, restore normal 2-path on 5/6 GHz. */
+  if (_variant == ChipVariant::C8852C && _halbb_ctx)
+    kestrel_halbb_ctrl_btg(_halbb_ctx, is_2g ? 1 : 0);
   /* Vendored halrf IQK, both chips. The 0xbff8 one-shot-done poll depends on
    * the NCTL micro-engine, which vnd_rf_iqk loads lazily on first call
    * (kestrel_halrf_rfk_init — also LCK/RCK, the SI reset and the efuse trim).

@@ -13,5 +13,7 @@ void platform_set_paths(const char *save_dir, const char *iface);
 void platform_set_identity(const char *cert_path, const char *key_path);
 void platform_set_airdrop_port(uint16_t port);
 uint16_t platform_airdrop_port(void);
+void platform_set_ifindex(uint32_t ifindex);
+uint32_t platform_get_ifindex(void);
 
 #endif

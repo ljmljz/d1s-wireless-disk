@@ -1,209 +1,112 @@
-# TODO / 进度
-
-> 最后更新：2026-12-20 · 阶段：**实验 110（CRC `21319b57`，`--no-rxba` 单帧 + 隐式 5 ms 重排 + 邻居 IBSS 过滤）完成：`out/perf/upload110.log` 中 87.8 MB 上传 79.68 s、`open_MBps=1.88`、`rx_retry=17826 (29%)`；隐式重排把 `tcpdiag oos` 从 11117 降到 5587，`rxreorder timeouts=223 missing=456 maxgap=12 late=0`（真实永久缺口约 0.74%）；`[seqdiag]` 证实桥接 `seq_gap=18174` 主要是跳过 Retry 帧造成的假 gap，`resync=2` 来自新连接序号重置。实验 111（CRC `fbfecac0` 已构建打包，待恢复 USB 串口后刷入）：去掉 `--ack-now` 改用 lwIP 延迟 ACK 以降半双工 TCP ACK 竞争，并修正桥接序号统计对 Retry 帧也更新。见 [10 MB/s 优化计划](docs/07-performance.md)**
+> 最后更新：2026-12-27 · 当前状态：**RX（iPhone→D1s）exp315 80 MB = 7.970 s / 11.020 MB/s（perf `total_MBps=12.09`、`open_MBps=12.87`，全程 15 槽、`open_pct=93%`；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本）；TX（D1s→iPhone）exp297 = 12.557 s / 6.931 MB/s（upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`）**。RX 通过 TLS 独立解密缓冲 + CE direct-out 与 GHASH 完全重叠、CE 缓存维护精简，80 MB 单次达到 11.02 MB/s；9/5 槽场景、100 MB×5 稳定验收与 TX 回归待复测。另：RTL8822CU（`RTL_WIFI_DRIVER=8822cu`）统一栈已用 80 MB 真机跑通 RX/TX：RX 在异步 bulk-IN 环基础上，exp327/328 将默认策略对齐 vendor USB2.0/8852CU（8×32 KiB URB + `rxagg_size=0x05`/timeout `0x20`），并已提交无锁 SPSC RX 环 + 跳过 ACK/BA 解析 + RX 描述符 TSFL seqlock（exp330 15 槽 **10.070 s / 8.72 MB/s**、`total=9.58`、`open=10.17`；exp332 `main tsf_ms=330→15`、`open=10.04`）；exp342–344 通过 `[perf] rxerr`/`rxretry` 拆分定位 MAC RX FIFO 满丢帧（默认 24 KiB 时 `drop=4957`、重传 20.2%），提交 RX FIFO 扩展模式 2（RX 88 KiB/TX 192 KiB）后 exp344 15/15 槽达到 **8.820 s / 9.957 MB/s**（`total=11.00`、`open=11.64`、`rx_retry=2085/31650` 6.6%、`drop=522`），较 exp328 主文件 +15.6%、`open_MBps` +16.9%；TX 修复 16 帧 batch 上限为 32 后 exp326 80 MB 发送成功（17.116 s / 5.085 MB/s，15 槽，iPhone 确认接收）；RX FIFO 88 KiB / TX FIFO 192 KiB 固件 TX 回归 exp345 通过：header→last 15.687 s / 5.548 MB/s、upload end 16.376 s / 5.363 MB/s（较 exp326 +9.1% / +12.6%，`txfail=0`、`txstats failed=0`、iPhone 确认接收）；exp346 新增 8822CU 原始帧 TX 快速路径后 header→last **13.731 s / 6.338 MB/s**、upload end **14.649 s / 5.995 MB/s**（较 exp345 +14.2% / +11.8%，`txfail=0`、`txstats failed=0`、iPhone 确认接收），exp347 同固件 RX 回归 **8.560 s / 10.260 MB/s**（`total=11.30`、`open=11.95`、15/15 槽、`rxerr drop=435`）无退化；BT 共存自动切换（exp340/341）等反例已回退，硬件 BlockAck responder 校验与异步 bulk-IN 环等历史见 07 §1.6。9/5 槽采样、RTL8822CU TX 继续优化（剩余大头 TLS/加密）与 8852CU 回归待继续，见 07 §1.6。性能数据见 [docs/07-performance.md](docs/07-performance.md) §0，协议/实现见 [docs/04-airdrop.md](docs/04-airdrop.md)，板卡操作与排障见 [DEBUG.md](DEBUG.md)。
 
 图例：`[ ]` 待办 · `[~]` 进行中 · `[x]` 完成 · `[!]` 阻塞/风险
 
-## P0 · 环境与骨架（已完成）
+## 当前重点（按优先级）
 
-- [x] 目录结构（`docs/ board/ components/ apps/ drivers/ scripts/ configs/ reference/ tests/`）
-- [x] 顶层 `Makefile` / `env.sh` / `scripts/*`
-- [x] 文档：总览 / 硬件 / SDK / 驱动 / AirDrop / bring-up / 性能
-- [x] `.gitignore`（SDK、工具链、vendor driver、参考代码、产物不入库）
-- [x] Melis 4.0 SDK（`sdk/d1s-melis`，commit `b289fdae`）
-- [x] RISC-V 工具链（T-HEAD GCC 8.4.0）
-- [x] `d1s-nezha` 基线镜像编译 + 打包通过
-- [x] `d1s-wireless-disk` 独立工程生成 + 编译 + 打包通过
-- [x] 宿主机协议冒烟测试 `make -C tests && ./tests/test_airdrop`
-- [x] AirDrop/AWDL 组件接口骨架与单测
-- [x] 资料归档：F133/D1s 手册、LCPI-PC-F133 原理图、AWDL 论文
-- [x] 参考实现：owl / opendrop / esp32drop / esp-owl / **nekodrop**
+1. [ ] **复测稳定性与场景覆盖**
+   - 9 槽（及 5 槽）场景复测 RX exp315 与 4 MiB TCP 窗口；分别记录主文件吞吐、`open_pct`、`open_MBps`、`rx_retry`、`slots_avg`。
+   - TX 回归：当前热路径 `-O2` 与 RX exp298–315 改动后，确认 RTL8852CU TX 80 MB 保持 ≥ exp297（12.557 s / 6.931 MB/s）；同时测 9 槽场景。RTL8822CU TX exp326 已打通（17.116 s / 5.085 MB/s，15 槽），继续优化其吞吐并补 9/5 槽。
+   - 多次采样取中位数，确认 RX 11.02 MB/s（exp315）与 TX 6.93 MB/s 可复现，而非单次 15 槽波动；完成 100 MB×5 验收。
+2. [ ] **继续降低 RX 单核 CPU（当前主瓶颈）**
+   - server（exp315 2.83 s / 80 MB）：GHASH 约 2.04 s、CE `ce_ms=601 ms`（其中 `csrc=441 ms` 是密文 dcache 到 DRAM 的必需回写、`cfg=41 ms`、`wait=6 ms`、`inv=6 ms`）、HTTP/feed≈0.3 s。解密回拷与 CE 忙等已消除；GHASH 4 路/2 路聚合在 C906 上实测退化并已回退；余下可评估 GHASH 访存/指令优化与密文写回重叠（跨记录流水），否则接近单核上限。
+   - main（exp315 1.50 s）：`bridge_us≈487 ms`、`tap_us≈214 ms`、`flush_ms≈268 ms`、`reorder_ms≈29 ms`、mDNS/AirDrop/WebUI≈54 ms。剩余热点在 bridge 解析/拷贝、reorder 与 tap USB ACK 提交。
+   - RX 线程（1.52 s）：已关闭未使用的质量/路径统计、enqueue 去锁与错位快速拷贝；剩余主要是 USB URB 回调/submit 与 RX 描述符/解析。
+   - SD 线程（1.54 s）：每 256 KiB 写后忙等卡编程约占 1.5 s CPU；`drop_sd` 优先级 20 必须保留（exp316 降为 23 导致 `wait_ms=964`、`fwrite_us=10.4 s`，已回退）。TX 回归与 9 槽数据不可遗漏。
+3. [ ] **TX 继续优化（保持不回退）**
+   - 90 MB 级发送仍受 AWDL 时隙/重传/TCP 节奏影响；在不破坏 15 槽最佳与 `ba_holes=0` 前提下，优化 `frame→g_txb→URB` 剩余拷贝与发送线程读/加密重叠。RTL8822CU exp326 已成功但比 8852CU exp297 慢约 27%（`tls_wait_ms=5633`、发送期 `ba_holes` 271→313），需继续定位 TX 路径/BA/节奏差距。
+   - 任何调度/MIF/BA/RX 聚合/RX 重排/`g_rx_ba_enable` 改动必须单独 A/B，并回归 TX。
+4. [ ] **10 MB/s 验收**
+   - 100 MB 不可压缩单文件 × 5 次，双向中位数 ≥10 MB/s；SHA-256 与发送资源一致；无 `.part`、无崩溃、堆/CPU 水位可复现（见 [07-performance.md](docs/07-performance.md) §2.3）。
+   - RX 80 MB 单次 15 槽样本已达 11.02 MB/s（perf `total_MBps=12.09`，exp315）；稳定 10 MB/s 仍需 100 MB×5 与 9/5 槽场景验证。
+5. [ ] **长时稳定性**
+   - 连续多次传输、空闲后唤醒、MGMT/TX bulk-OUT `-116`、USB0 gadget 偶发断言、TLS 握手阶段 slab 堆异常回归。
+   - 观察堆峰值/碎片与 `rxdrop`、`txfail`、`usb errs/timeouts`。
 
-## P1 · LCPI-PC-F133 基线
+## 待办清单
 
-- [x] 通过 FEL 在线写 SD 启动板卡（SPI NOR U8 无响应，改走 SD 启动）
-- [x] 串口（UART0 PE2/PE3，115200）出现 Melis 启动日志
-- [~] 时钟 / DRAM（64MB）正常；SPI NOR 无响应（读取全 0xFF）
-- [x] 进入 shell，基础命令可用（`msh />`）
-- [~] SD 卡 rootfs `D:`（minfs）挂载正常；SPI NOR 未使用
+### 无线与协议
 
-## P2 · 存储、USB 与板级（进行中）
+- [x] RTL8852CU（Kestrel C8852C，`0bda:c85a`）独立驱动：raw mgmt/data TX、monitor RX、TSF、station identity/硬件 ACK/BlockAck、CE AES-CTR
+- [x] RTL8822CU（Jaguar3 C8822C，`0bda:c82c`）统一栈构建修复与真机 RX 复测：`RTL_WIFI_DRIVER=8822cu` 80 MB exp317 = 18.870 s / 4.653 MB/s（perf `total_MBps=5.08`、`open_MBps=6.44`、`open_pct=78%`、`slots_avg=12.56`、`commit=1 rc=0`；见 07 §1.6）
+- [x] RTL8822CU 16 槽自回收异步 bulk-OUT URB 环 + Jaguar3 `send_one/send_built_block/send_packets` 按描述符 QSEL 端点路由 + RX 同步 bulk-IN 超时 5000 ms：exp318/320 = 18.020 s / 4.873 MB/s 与 16.480 s / 5.329 MB/s（`total_MBps=5.32/5.82`、`open_MBps=5.64/6.17`，15 槽，`commit=1 rc=0`），main 2.79→2.51–2.58 s、`tx_us` 1025→385–395 ms、`tap_us` 1146→502–517 ms，消除同步 bulk-OUT 启动 unlink 崩溃（exp318–320 日志）
+- [x] RTL8822CU 硬件 BlockAck 核对与 ADDBA 接入：按 OpenIPC/devourer `docs/aggregation.md`，Jaguar3 `SetAckResponder`（MACID+net_type）即硬件 BlockAck responder，无需 BA CAM 表项；本地 devourer 增加 `blockack_rx_ok=true`，`rtl8822cu_dev_accept_block_ack()` 回读校验后才接受 ADDBA（日志 `hw_ba=1`），exp321 80 MB 回归无回归
+- [x] RTL8822CU TX 方向（D1s→iPhone）首次打通：修复 `rtl8822cu_dev_tx_frames()` TX batch 上限 16→32（与 `TX_BATCH_MAX=32` 对齐，exp325 旧上限静默丢帧导致失败）；exp326 80 MB 发送成功（17.116 s / 5.085 MB/s，upload end 18.435 s / 4.764 MB/s，15 槽，`txfail=0`、`txstats failed=0`，iPhone 确认接收；见 07 §1.6）
+- [ ] RTL8822CU TX 吞吐优化与 RX/TX 9/5 槽继续采样（exp326 TX 17.116 s / 5.085 MB/s，较 8852CU exp297 慢约 27%，`tls_wait_ms=5633`、发送期 `ba_holes` 271→313；RX 已由 exp327/328 的 8×32 KiB URB + `rxagg_size=0x05` 提升至 **10.200 s / 8.610 MB/s**、`open_MBps=9.96`，main 1.68 s / RX 1.73 s / SD 1.54 s / server 2.95 s；后续继续定位 `rx_retry=5708/31332`（约 18%）与 8852CU 回归）
+- [x] RTL8822CU RX 异步 bulk-IN URB 环（8×16 KiB 常驻 URB，完成回调仅标记+信号量、RX 线程顺序分发/重提交，保持聚合默认 0x03/16 KB，exp323/324：19.670 s / 4.465 MB/s 与 **13.110 s / 6.699 MB/s**、`open_MBps=7.85`、`open_pct=94%`、`commit=1 rc=0`）；**exp327/328 进一步将 RX 默认对齐 vendor USB2.0/8852CU（8×32 KiB URB + `rxagg_size=0x05`/timeout `0x20`）**：exp327（5–15 槽）`open_MBps=9.91`，exp328（9–15 槽、`slots_avg=14.70`）**10.200 s / 8.610 MB/s**（`total=9.40`、`open=9.96`、`commit=1 rc=0`、`usb rx_ok=6524 max_len=23052`、`rx_retry=5708/31332`），较 exp324 主文件 +28.5%、`open_MBps` +26.9%；exp322 旧同步路径 0x05/32 KB 反例已被取代
+- [x] RTL8852CU BT/BLE：USB 复合设备、内嵌 `0xfc20` 固件、BD_ADDR、LE 广播/扫描、8852C coex（BT_PLT/scoreboard/BTG）
+- [x] AWDL：ch149/80 MHz、MIF/TLV4/TLV18、FCM363 wire-phase、调度与开窗保护
+- [x] BA/A-MPDU/A-MSDU：RX 硬件 BA + A-MSDU；TX BA + BAR 100 ms + `TX_AMPDU_MAX=64`
+- [ ] 9/5 槽场景下每时隙效率提升与重传控制（iPhone 决定占空比，D1s 只能跟随）
+- [ ] 新 iPhone/iOS 版本回归；多 peer/邻居干扰场景验证
+- [ ] 联系人模式 Apple 身份/证书策略（当前仅“所有人”可发现）
+- [ ] Apple 归档元数据/预览解析（当前仅保存主文件与 AppleDouble）
 
-- [x] 独立工程 `projects/d1s-wireless-disk`（不改 `d1s-nezha`）
-- [x] SDC0/TF 座配置为可移除 SD 卡（4-bit，PF6 检测）
-- [x] SDC1 禁用（板载 TL8189，PG0..PG5 不复用）
-- [x] USB1 Host 保持启用（RTL8822CU）
-- [x] 新配置重新编译/打包验证
-- [~] D2 LED（PD22）：已确认 active-low，独立 `led` 线程 1 秒心跳；待上板确认
-- [x] 串口在线升级命令 `sfw` + `scripts/serial_flash.py`（115200→1500000，帧 CRC/重传，自动写 SD 三分区并重启）
-- [x] 自定义 Melis USB 功能驱动（`rtl8822cu_usb_melis.c`）探测 Wi-Fi/BT 接口、vendor 控制读写
-- [x] 在线写 SD 工具链：`xfel` + `scripts/fel_sd` SPI payload + SD raw 分区布局（20MB logical offset）
-- [x] 启动日志/调试手册 [DEBUG.md](DEBUG.md)
-- [x] SD 卡识别、MBR/分区解析；`D:` minfs 挂载成功，`E:` FAT 视卡内容可挂载
-- [x] 原生 SD 读写（`mmc_block_write` 分块 64KB）与 boot0 启动验证
-- [x] USB1 Host 工作（EHCI highspeed），已直接枚举 RTL8822CU
-- [x] RTL8822CU `0bda:c82c` Wi-Fi iface2 + BT iface0 枚举成功，chip id 0x13
-- [x] BT 端点：intr IN 0x81 / bulk OUT 0x02 / bulk IN 0x82
-- [x] 当前 Melis EHCI 以 USB 2.0 highspeed（speed=3）枚举
+### 数据面与性能
 
-## P3 · RTL8822CU 驱动移植（devourer 用户态驱动为主）
+- [x] RX：异步 SD 环 `16 MiB`（64×256 KiB，64 B 对齐）+ `drop_sd` 优先级 20；`wait_ms=0`、`fwrite_us≈6.2 s`
+- [x] RX：4 MiB TCP 接收窗口 + `TCP_RCV_SCALE=6`（`TCP_SND_BUF=1460*1400` 不变）
+- [x] RX：无锁 SPSC `MelisRxRing`（128×16 KiB）、`rtl8852cu_dev_poll` 去 `rx_mu`、TSF seqlock
+- [x] RX（RTL8822CU）：无锁 SPSC RX 环 + `rtl8822cu_dev_poll` 去 `rx_mu` + 跳过 ACK/BA 解析（`dcfg.rx.skip_ack_ba=true`）+ RX 描述符 TSFL seqlock（exp330 15 槽 10.070 s / 8.72 MB/s，`open=10.17`；exp332 `main tsf_ms=330→15`、`open=10.04`）
+- [x] RX（RTL8822CU）：`[perf] rxerr`（`REG_RXERR_RPT`）/`rxretry agg,single,amsdu` 诊断 + **RX FIFO 扩展模式 2（RX 88 KiB / TX 192 KiB）**：exp342 默认 24 KiB `drop=4957`/重传 20.2% → exp344 **8.820 s / 9.957 MB/s**（`total=11.00`、`open=11.64`、15/15 槽、`rx_retry=2085/31650` 6.6%、`drop=522`），较 exp328 +15.6% / open +16.9%；exp347 回归 8.560 s / 10.260 MB/s（`total=11.30`、`open=11.95`、`drop=435`）无退化
+- [x] RTL8822CU TX 在 RX FIFO 扩展（TX FIFO 192 KiB）后的 80 MB 回归：exp345 header→last 15.687 s / 5.548 MB/s、upload end 16.376 s / 5.363 MB/s（exp326 为 17.116 s / 5.085 MB/s，+9.1% / +12.6%），`txfail=0`、`txstats failed=0`、iPhone 确认接收；9/5 槽复测仍待做
+- [x] RTL8822CU TX 原始帧快速路径：`rtl8822cu_dev_tx_frames()` 直接把 802.11 帧交给 `RtlJaguar3Device::send_raw_frames()`，与 `build_tx_block()` 共享 `build_tx_block_fields()`，绕过逐帧 radiotap 构造/解析与 vector 拷贝；exp346 header→last **13.731 s / 6.338 MB/s**、upload end **14.649 s / 5.995 MB/s**（较 exp345 +14.2% / +11.8%，`txfail=0`、`txstats failed=0`、iPhone 确认接收）；exp347 RX 回归无退化
+- [x] RX：TCP join 直写 lwIP `PBUF_POOL` 链，`CHECKSUM_CHECK_TCP=0` 下跳过合并校验和重算（`flush_ms 628→271 ms`）
+- [x] RX：join 头/尾缓存、错位快速拷贝 `airdrop_fast_copy`、poll 统计批量更新、上传期慢速轮询、关闭未使用的质量统计、reorder/sched 缓存、storage SD 块快速拷贝与 enqueue 去锁（exp305–311；server CPU 3.72→3.37 s、main 1.96→1.43 s、RX 1.75→1.73 s）；GHASH 4 路/2 路聚合实测退化已回退
+- [x] TX：64 KiB/32 块异步 URB、pbuf 引用零拷贝队列、`awdl_output_ip6` 去中间 pbuf、lwIP TCP 软背压 30 帧
+- [x] TX：CE/GHASH 4 KiB 流水、`out_msg` 64 B 对齐、CE 直接写目标缓冲、chunk 16320 B（`sw_ms=0`）
+- [x] 热路径 `-O2`（覆盖 main/桥接/调度/存储/加密/驱动；镜像 1,490,944 B 刷机正常）
+- [ ] 9 槽/5 槽性能复测与低占空比优化
+- [ ] RX CPU 优化（见“当前重点”）
+- [ ] TX 继续优化与 RTL8852CU 回归（RTL8822CU exp346 已优化到 6.338 MB/s；剩余 TLS/加密 `tls_wr_ms`/`enc_ms` 大头与 9/5 槽差距）
+- [ ] 100 MB × 5 次 10 MB/s 验收与 SHA-256 校验
 
-- [x] 选定 vendor 基线：`thales-dis-dr/rtl8822CU` v5.15.8.7
-- [x] 注入参考：`libc0607/rtl88x2cu-20230728`
-- [x] USB 适配层骨架（`drivers/rtl8822cu/port/`）
-- [ ] 剥离 Linux 依赖（`usb_*`、`sk_buff`、workqueue、cfg80211）→ Melis
-- [ ] 固件下载、FW ready、EFUSE MAC
-- [ ] STA 扫描 / 连接 / 上网
-- [x] raw backend 接口 `rtl8822cu_raw_bind()/tx_ampdu()` 骨架
-- [x] vendor raw hook 桥接：freq/width/flags → vendor 参数（宿主测试）
-- [x] `awdl_radio_ops` 桥接：信道 6/44/149、monitor、TSF、TX（宿主测试）
-- [x] libc0607 适配文件（`RTL8822CU_VENDOR_PORT` 宏，待 vendor 构建接入）
-- [x] vendor 调优补丁 `scripts/patch-rtl8822cu-vendor.py`：NR_XMITBUFF 4→16、MAX_XMITBUF_SZ 20K→32K
-- [x] vendor raw A-MPDU helper `rtl8822cu_monitor_xmit_mpdus()` + AGG_EN/DMA_TXAGG_NUM；适配层已调用
-- [x] 确定实际使用 **devourer**（Jaguar3/8822C 用户态驱动）而非直接移植 Linux vendor driver
-- [x] 复制 devourer `src/` + `hal/` 到 `third_party/devourer`，Jaguar3/8822C 子集编入 Melis 工程
-- [x] C++ 兼容层（Melis pthread 实现 `std::thread/mutex/condition_variable`，minimal `std::span`）
-- [x] Melis `ITransport` 适配（EP0 vendor control + bulk IN/OUT + rx_loop）与 C API 包装
-- [x] 完整 AirDrop main 从 `rtl-wireless-disk` 移植到 Melis（去掉 signal/TAP/stat/getenv，BT 用 `rtl8822cu_bt_melis`）
-- [x] lwIP IPv6 + mbedTLS + awdl0 netif + mDNS responder + platform_melis 编译通过
-- [x] 为 `app_entry` 创建 256KB 独立线程；LED 独立线程
-- [x] RtlJaguar3Device 8822C bring-up：`InitWrite done`、ACK responder、CCA gates、radio info 正常；根因为 USB 驱动未注册导致 control `-19 ENODEV`
-- [x] lwIP `awdl0` netif + mDNS responder + TLS listener（8770/8771）正常启动
-- [x] 修复 Melis lwIP `erx/etx` 优先级 `0x90` 超限（`RT_LWIP_ETHTHREAD_PRIORITY=20`）
-- [x] 硬件 A-MPDU：host + vendor 代码已实现（待真机验证）
-- [ ] **AWDL 能力验证（Go/No-Go）**
-  - [ ] monitor 模式
-  - [ ] raw 802.11 TX + TX injection
-  - [ ] 信道切换（6/44/149）
-  - [ ] TSF 时间戳
-- [ ] 若 No-Go：USB MT7612U / 继续补 injection / 桥接方案
+### 存储、平台与工具
 
-## P3b · RTL8822CU Bluetooth + BLE（宿主侧完成，待上板）
+- [x] SDC0 TF 卡 4-bit、UDISK 分区上限 20 MiB→512 MiB（大文件可落盘）
+- [x] 串口在线升级 `sfw`（1.5 Mbaud）+ `scripts/serial_flash.py`；FEL 全量/`--pkg-only` 写 SD
+- [x] 主机端 `apply-sdk-patch.sh` 纯补丁化（`01`–`04` + `SHA256SUMS`，当前标记 exp302）+ 源码从仓库同步
+- [x] 宿主机测试：`test_airdrop`、`test_awdl_tcp_join`、`test_awdl_sched`、`test_melis_rx_ring`
+- [x] VirtualBox OHCI 故障恢复脚本 `scripts/recover-usb.sh`
+- [ ] 开机自启、看门狗与异常自动恢复
+- [ ] 传输进度 UI（LED / 屏）与功耗/发热评估
+- [ ] iOS/macOS 兼容矩阵与发布/许可整理（参考实现 GPL-2.0/3.0 边界）
 
-- [x] HCI transport 抽象（`components/bluetooth/bt_hci`）
-- [x] LE advertising / scanning / adv report（`bt_ble`）
-- [x] AirDrop 24 字节 wake 广播 + WAKING/WATCHING（`airdrop_ble`）
-- [x] BT-first 流程接入 `airdrop_set_bt()`（BLE 唤醒后启 AWDL）
-- [x] USB HCI transport + `0xfc20` 固件分片下载（`rtl8822cu_bt`）
-- [x] 宿主模拟 HCI 测试（advertising/scan/report/wake 检测/周期切换）
-- [x] 真机枚举 BT interface + 确定端点（intr 0x81 / bulk 0x02 / bulk 0x82）
-- [x] Melis BT transport `rtl8822cu_bt_melis` 接入 main
-- [x] BT 固件 `RTBTCore` section/subsection 解析（eco/prio/key_id）
-- [x] 真机 HCI Reset / Read BD_ADDR（`BLE ready: bd_addr=...`）
-- [x] BT 固件下载（HCI command control endpoint + interrupt URB interval 修复）
-- [ ] 真机 BLE advertise + scan
-- [ ] BLE wake 与 AWDL 启停真机联调
+### 稳定性 / 架构
 
-## P4 · AirDrop 协议栈（宿主侧已实现）
-
-- [x] AWDL election / sync / channel / peer table 状态机（`awdl.c`）
-- [x] AWDL MIF / data frame 编解码 + window/channel sequence
-- [x] mDNS `_airdrop._tcp` 发布/查询/解析（PTR/SRV/TXT/A）
-- [x] `GET /Discover` binary plist、`POST /Ask`、`POST /Upload`
-- [x] cpio odc/newc 解析 + 流式写入 storage
-- [x] Block Ack / A-MPDU pack/unpack + CRC8
-- [x] SHA-256 / 随机数
-- [x] AWDL TX/RX Block Ack：ADDBA/DELBA、QoS 封包、A-MPDU 聚合、乱序重排
-- [x] cpio odc 打包 + DVZip(zlib) 编解码（接收 `/Upload` 自动解 DVZip）
-- [x] AirDrop 发送端：`/Discover`、`/Ask` bplist、chunked `/Upload`、双向传输
-- [x] Web 端：`GET /`、`/api/peers`、`POST /api/send`，PC → 设备 → iPhone 队列
-- [x] 移除 TX worker、限制 RX 排队载荷为 2 MiB；上传与解压复用堆缓冲，65,537 B 宿主回环落盘校验通过
-- [x] iPhone 共享面板发现设备，观察到 ADDBA、mDNS 和 TLV18 切换至 149/80MHz
-- [x] 单队列版 iPhone TLS、`/Discover`、`/Ask` 成功；进入 `/Upload`，观察到 `.part`，RX 线程随后页错误
-- [x] 固定 RX 环版本 `/Upload` 返回 200，SD 卡生成正式照片和元数据，`rxdrop=0`，堆占用恢复
-- [x] 应用层 USB RX/lwIP TX 事件唤醒替代固定轮询休眠，已烧录并观察到唤醒计数增长
-- [x] 事件版同图复测 98.12 秒，收到 TLS close_notify，手机进度条走完并显示「已发送」，SD 卡正式文件已确认（DEBUG.md §5.7）
-- [x] 64 KiB 写缓冲：同图 98.12 → 20.58 秒，约 93.3 kB/s
-- [x] 异步 SD 版同图 5.15 秒，约 0.373 MB/s，双端确认成功
-- [x] 实验 3 SD ready 快速返回已通过 FEL 上板：同图 4.99 秒（0.385 MB/s），写盘/排空下降，网络等待成为主耗时
-- [x] FAT `MS_SYNCHRONOUS` 根因修复 + 128 KiB×8 异步 SD：实验 13 同图 2.06 s ≈ 0.933 MB/s（15/16 时隙）
-- [x] TCP 接收窗口扩至约 1.02 MB（`TCP_RCV_SCALE=4`，`ws=4`），ACK 合并/诊断与 `[perf]` 500 ms 采样
-- [x] 确认 devourer Jaguar3 无 RX Block Ack：接受 ADDBA（实验 68）出现 reorder 超时与 TCP 502 乱序
-- [x] 实验 69 `--no-rxba` 拒绝 RX ADDBA（status=37）：同图 **1.72 s ≈ 1.117 MB/s**；修复 reorder 超时 flush 残留槽位
-- [x] 实验 70 `--ack-now`（4 worker）：同图 **1.55 s ≈ 1.24 MB/s**（`open_pct=66%`、`slots=9`、`tcpdiag oos=620`）
-- [x] 实验 71 `--rx-workers 8`：同图 1.66 s ≈ 1.16 MB/s（`open_pct=64%`、`oos=350`）；8 worker 无收益，USB 并发不是瓶颈
-- [x] 实验 72 去掉 `--ack-now` 延迟 ACK：同图 2.13 s ≈ **0.90 MB/s**，`tx=1088`、`tcpdiag oos=721 dup=54 ack_delay=323`、`seq_ooo=1108`、`crc=icv=0`、`tsfback=7`；延迟 ACK 更慢
-- [x] 实验 73 `--ack-now --rx-workers 1`：同图 **1.52 s ≈ 1.26 MB/s**（`open_pct=61%`、`open_MBps=2.24`、`tsfback=0`、`tcpdiag oos=360 dup=31`、`tx=1356`）；1 worker 减少乱序并略快，USB 并发不是吞吐主因
-- [x] 实验 74–76：接受 ADDBA/A-MPDU + A-MSDU 可工作（`maxrun` 达 20–33），但主机 50 ms 重排严重拖慢；绕过重排改善到 0.88 MB/s，确认 `RXPKT_OVF=0`、少量 CRC 数据错误
-- [x] 实验 77 固定 4 ms ACK pacing 退化到 0.40 MB/s，确认默认 `ack_pace_us=0`
-- [x] 实验 79/81 单核 TX worker 线程/busy-spin 导致饿死与 `rt_sem_take` 断言，FEL 恢复后改为主线程 3 帧批量 TX；不再使用 TX worker/busy-spin
-- [x] 实验 82 当前最佳：ADDBA + A-MSDU、立即 ACK、1 worker、绕过重排、主线程批量 TX，**1.30 s ≈ 1.48 MB/s**（9/16、`open_MBps=2.52`、`amsdu=589`）
-- [x] 实验 83 修复非 Upload 响应等待 FIN 导致手机“等待中”；1.75 s ≈ 1.10 MB/s，响应与 `close_notify` 正常
-- [x] 实验 84 重开主机重排退化到 3.82 s；实验 85 延迟 ACK 1.81 s ≈ 1.06 MB/s（`tx=815`）未超越立即 ACK
-- [x] 实验 86/87 lwIP `LWIP_TCPIP_CORE_LOCKING_INPUT=1` 直收降低 `poll_us/bridge_us`，但 1.72/2.07 s 未超过实验 82，已回退
-- [x] 实验 88 镜像 iPhone TLV18 无效（全程 5/16、0.60 MB/s）；`[diag] seqchg/tlv*` 证实上传时 iPhone 仅 TLV18 槽数在 15/9/5/3 间切换
-- [x] 实验 89 `--force-master`：iPhone 接受 D1s 为 root（`depth=1 metric=65535`）但仍只给 9/16，总速 0.59 MB/s；确认无法强制 iPhone 提高占空比，已回退
-- [x] 实验 90（CRC `1379d887`）：回退直收与 force-master，`--diag --ack-now --no-rxreorder --rx-workers 1`、`master=follow`；同图复测因 iPhone 全程 5/16 时隙为 3.29 s ≈ 0.58 MB/s（`open_pct=36%`、`open_MBps=1.81`、`amsdu=577`、`RXPKT_OVF=0`），HTTP 200/`close_notify`/正式文件正常，确认配置无回归且整段上限受对端占空比主导
-- [x] 实验 91（CRC `be61f996`）：新增 TX report 采样、RSSI/SNR、数据 PPDU 直方图；试 3 ms 重排与 RX 聚合超时 4 后全 5/16 时隙 4.19 s ≈ 0.46 MB/s（`open_MBps=1.50`，退化，已回退）。证实 RSSI -34 dBm、SNR 55、VHT2SS MCS9，但 416 个数据 PPDU 仅平均 2.05 MPDU；TX 采样 350 帧 18 帧丢弃且出现 500 ms 无数据停顿/TCP RTO，确定后续主攻 TCP ACK 可靠性与拥塞窗口而非空口速率/RX 重排
-- [x] 实验 92（CRC `ff202b6c`）：恢复接收基线，仅把桥接 TCP ACK 发送严格限制在 `sched_open` 真开窗内；5/16 下 `elapsed=3.17 s`（0.61 MB/s）、`open_MBps=1.91`（实验 90 1.81）、无 500 ms 空段，`tcpdiag oos=200`（90 为 490）、`txrep drop=12/333`，确认窗口边界是 ACK 丢失/RTO 的重要来源，但仍有 60 个空口重传帧引发 TCP OOO 及约 3.6% TX ACK 丢弃
-- [x] 实验 93（CRC `7a4f36f6`）：开启 5 ms 主机重排并修复超时后迟到重试帧被误当重复丢弃，同时在桥接队列内合并同流“ACK 号严格前进”的纯 ACK；本次 9/16 时隙 1.80 s ≈ 1.07 MB/s、`open_MBps=1.82`（实验 82 同占空比 2.52），ACK 帧数减半至 `tx=680/coal=663`、TX drop 4/212；但 `rxreorder timeouts=12 late=0` 表明缺口是主机未收到的空口帧（与 `crc_data=11` 同量级），重排无法修复，ACK 合并也降低小 cwnd 下的 ACK 时钟，已回退这两项，保留严格开窗 TX
-- [x] 实验 94（CRC `4afcf78b`）：回退重排/ACK 合并并把 VHT map 限 MCS0–7；9/16 时隙 2.17 s ≈ 0.89 MB/s、`open_MBps=1.62`，MCS 限制生效（`0x3d/0x3a`）但 `rx_retry=152`、`tcpdiag oos=464`，s1 出现近 500 ms 停顿（仅 43 eth 帧），已恢复原 MCS map
-- [x] 实验 95（CRC `dde14e91`）：保留严格开窗 TX、`--no-rxreorder` 与原始阈值，新增新开窗时最近纯 TCP ACK 重放和 TX report 来源分类；9/16 时隙 1.79 s ≈ 1.07 MB/s（`open_MBps=1.92`），无 500 ms RTO 空窗；确认采样丢弃全为桥接 ACK（`drop_br=8/361`、最终速率 `0x2f`），且本次 `crc_data=48/crc_self=15`、`tcpdiag oos=475`
-- [x] 实验 96（CRC `5f9fa075`，`out/perf/upload96.log`）：TX 末尾保护 8 ms、关闭 RCR 接收 CRC 错帧（`keep_corrupted=false`）+10 ms 主机重排；5/16 时隙 `/Upload` 3.67 s ≈ 0.52 MB/s、`open_MBps=1.64`、`tcpdiag oos=449`、`rx_retry=119/856`、`rxreorder timeouts=17 late=0`、`usb crc_data=0`，重排仍出现永久缺口且窗内效率退化，无收益
-- [x] 实验 97/98（CRC `9ad899f3`，`out/perf/upload98.log`）：内核将 UDISK 上限 20→512 MiB 并重格 FAT16；87,820,487 B 大文件 `/Upload` HTTP 200，66.34 s、全程 1.32 MB/s、`open_MBps=2.36`，15/16 阶段平均 2.21 MB/s（以太网）、峰值空口 2.62 MB/s；存储 `bytes=87820487 commit=1 rc=0`；TX A-MPDU 握手成功但受 `tx.ep=0x05/tx_qsel=0x12` 覆盖限制未形成数据队列聚合
-- [x] CPU↔RTL8822CU MAC direct loopback 隔离验证（`main.c` 新增 `--loopback-bench N`，`out/perf/loopback.log`，镜像 CRC `a23e2164`）：2304 B/16 帧 TX 8.053 MB/s、RX 匹配 16,109,568 B（约 8.05 MB/s，无丢帧/超时/错误，`crc_data=0`，含 300 ms 排空 `send_ms=2000`）；2304 B/3 帧 7.911 MB/s、2304 B/1 帧 6.121 MB/s、1500 B/3 帧 7.187 MB/s、256 B/3 帧 2.445 MB/s。MAC 环回双向合计约 16.1 MB/s，远高于当前实机窗内约 2 MB/s，但单向 8.05 MB/s 低于 10 MB/s，若目标为 10 MB/s 接收需优先优化主机 RX/TX 路径或明确 USB2/单核硬上限
-- [x] 实验 99（CRC `258f2be9`）：移除 `dcfg.tx.ep=0x05`/`dcfg.debug.tx_qsel=0x12` 让 ACK 走 3 个 bulk-OUT 队列路由并真正启用数据队列 TX A-MPDU，同时加 `--no-amsdu`；首次 OTA 后 USB0 gadget 崩溃经冷启动恢复。三次 87.8 MB 上传均 HTTP 200/落盘（`upload99.log` 71.40 s `open_MBps=2.26`、76.45 s `1.93`；`upload99c.log` 74.03 s `2.08`），全程 1.28–1.35 MB/s，低于实验 98（2.36）；`--no-amsdu` 使平均数据 MPDU/PPDU 升至约 5 但未提速，TX 队列路由保留、A-MSDU 恢复
-- [x] 实验 100（CRC `913f46a0`，`out/perf/upload100.log`）：恢复 A-MSDU 与 VHT80 2SS MCS0–9 map，启用 lwIP `LWIP_TCP_SACK_OUT=1` 并增加桥接 SACK 计数；87.8 MB 大文件 HTTP 200/落盘，70.87 s、全程 1.34 MB/s、`open_MBps=2.07`；`sack_perm=1`、`sack_acks=10316`、`sack_blocks=11700`，`tcpdiag oos=8378`（较实验 98 的 12577 降 33%）但吞吐不变，确认 SACK 非主瓶颈；同时发现并停止 PC 上同 AWDL MAC 的冲突 `airdropd`
-- [~] 实验 101/102：PC RTL8852CU 用户态原始对发（Linux 6.8 无 `rtw89_8852cu` USB 内核模块，无法内核绑定；`rtw88_8822cu` 仅支持 8822）：ch149/80MHz VHT2SS MCS7，1400/2304/3500/6000 B 单 MPDU 板端接收 4.05/6.39/9.24/12.07 MB/s（交付率 93.8/94.8/93.8/77.6%），主机串口日志见 `out/perf/raw8852_tx_{1400,2304,3500,6000}.log`、工具源码 `out/perf/rawblast_8852cu.cpp`；证明 RTL8822CU 接收空口可达约 9–12 MB/s，瓶颈在 iPhone/AWDL 发送节奏、TCP 窗口/ACK/调度而非 8822CU 空口上限。现等待在无 PC 同 MAC 干扰下复测 iPhone，抓包 `out/perf/upload101.log`
-- [x] 实验 102（抓包 `out/perf/upload101.log`）：停止 PC 同 AWDL MAC 的 `airdropd` 后 iPhone 87.8 MB 上传完成：`/Upload -> HTTP/1.1 200`、69.10 s、1.37 MB/s、`open_pct=66%`、`open_MBps=2.08`、`tcpdiag oos=8361`、`rx_retry=4170`、`crc_self=1261`、`rxphy` 平均 2.58 MPDU/PPDU；与实验 100 一致，排除 PC 同 MAC 干扰是吞吐主因；期间另见一个 2-slot AWDL peer `52:38:ef:04:94:ca`
-- [x] 实验 103 观测（`out/perf/upload103.log`，PC monitor `monitor102.log`）：iPhone `a6:58:f3:e2:df:72` 87.8 MB 上传成功：78.06 s、1.22 MB/s、`open_pct=62%`、`open_MBps=1.94`、`tcpdiag oos=8101`、`rx_retry=3612`、`crc_data=1444`、`crc_self=849`、`sack_perm=1`；板端收到 33,486 个数据 MPDU，PC monitor 观测到对端 33k data + 板端 61k data/TX ACK；ch149 上有邻居 BA 约 100–200/s 和 2-slot AWDL peer `72:ad:da:d0:dd:a8`；iPhone UI 显示“等待中”期间板端仍在接收并最终 200/落盘
-- [x] 实验 104（实验 103 镜像 CRC `f78e6fa4`，`out/perf/upload104.log`）：VHT80 Rx MCS map `0xfc,0xff`（1SS MCS0–7）生效（`rate=0x33/0x32`）；87.8 MB 上传 HTTP 200/落盘，但耗时 85.51 s、全程 1.11 MB/s、`open_MBps=1.78`（低于 2SS 实验 103 的 78.06 s/1.94）；`rx_retry=2096`、`crc_data=697`、`crc_self=3`、`crc_long=1117` 显著下降，`tcpdiag oos=7316`、`seq_gap=16022`、`seq_ooo=13408` 仍高。结论：2SS MCS7/6 的重传/CRC 不是吞吐主因，已恢复 2SS MCS0–9
-- [x] 实验 105（CRC `b9851472`，`out/perf/upload105.log`）：2SS MCS0–9 + `--no-amsdu` + 主机 5 ms 重排；87.8 MB HTTP 200/落盘，74.52 s、`open_pct=62%`、`open_MBps=2.03`；`rxreorder recv=61638 delivered=61365 dup=273 timeouts=471 late=7`、`tcpdiag oos=7074 dup=54`、`rx_retry=5981`、`crc_self=1072`、`usb crc_data=1735`；确认重排隐藏重传后仍有 0.76% 永久序号缺口，导致 TCP OOS/降窗
-- [x] 实验 106（CRC `6ba12cd9`，`out/perf/upload106.log`）：仅关闭正常接收 RCR 坏帧接收；`usb crc=0` 生效，但 87.8 MB 上传 79.71 s、`open_MBps=1.86`、`rxreorder timeouts=425`（实验 105 为 471）、`tcpdiag oos=6682`，永久缺口未消除，否定 CRC 帧主因假设；上传后同样偶发 `hcd_ops_unlink_urb` PANIC 但继续运行
-- [x] 实验 107（CRC `17b19a51`，`out/perf/upload107.log`）：重排诊断 + 关闭 `--tx-report 4`；87.8 MB 上传 63.77 s、`open_MBps=2.31`、`rxdata=61421`、`rx_retry=8986`、`usb crc=0`；`rxreorder timeouts=420 missing=911 maxgap=17 late=3`，`tcpdiag oos=6815`；`tids=0:61648/420,1:2/0`，仅单一 peer MAC；证明缺口为成串分布（非单帧/多源混流），关闭 TX report 有显著收益
-- [x] 实验 108（CRC `7faac7a2`，`out/perf/upload108.log`）：新增解析诊断与 gaphist；87.8 MB 上传 67.14 s、`open_MBps=2.39`、`rx_retry=4157`、`tcpdiag oos=7076`；`rxparse bad=0 zero=0` 排除 USB 解析丢弃；`timeouts=414 missing=887 maxgap=14 late=0 gaphist=181,122,65,19,22,5,0` 确认为成串永久缺口
-- [x] 实验 109（CRC `4f2ef6df`，`out/perf/upload109.log`）：`--no-rxba` 单 MPDU 路径；56.40 s、`open_MBps=2.82`、`rxdata=61688`、`rx_retry=4318`、`tcpdiag oos=11117`、`seq_gap=12886 seq_ooo=8312`、`rxphy data_ppdu_mpdu=61687,1,...`；吞吐目前最佳但 OOS 反升；上传后 USB 串口与 gadget 再次消失
-- [x] 实验 110（CRC `21319b57`，`out/perf/upload110.log`）：`--no-rxba` 单帧 + 隐式重排 + 邻居帧过滤 + `[seqdiag]`；79.68 s、`open_MBps=1.88`、`rx_retry=17826`、`tcpdiag oos=5587`、`rxreorder timeouts=223 missing=456 maxgap=12 late=0 resync=2`；确认真实永久缺口 0.74%，桥接 seq_gap 误报来自跳过 Retry 帧，ressorces 来自连接重置
-- [~] 实验 111（CRC `fbfecac0` 已构建打包，`out/build-exp111.log`/`out/pack-exp111.log`，待恢复串口后刷入）：去掉 `--ack-now` 改用 lwIP 延迟 ACK（目标减少约一半板端 TCP ACK 发射与同信道竞争），并修正桥接 seq 统计对 Retry=1 帧也更新；其余同 110
-- [ ] 继续在 9/5 时隙下提高窗口内每时隙效率（当前最佳 `open_MBps=2.52`，9/16 要达 10 MB/s 需约 17.8 MB/s）：统计空口 MPDU/重传/ACK 周转时间线，评估 USB RX/OUT 隔离基准、TX ACK 批量与聚合、减少窗口边界丢帧；主机 CPU 统计约 0.3–0.4 s/1.3 s 而非唯一瓶颈
-- [ ] 评估硬件 RX BA/更高 MPDU 聚合与 Jaguar3 BA CAM 配置，按 9/5/15 时隙分组复测（不要依赖强制 iPhone 占空比）
-- [ ] 隔离基准 USB bulk-IN/OUT 持续带宽与延迟；实测 USB2 HS 端点上限
-- [ ] 根据实验 73 结果优化 ACK 合并/超发与单帧路径；评估 Jaguar3 RX BA/硬件 BA CAM 配置
-- [ ] 隔离测量 FAT 持续写、SD 扇区请求与不落盘接收上限
-- [ ] 评估 Jaguar3 硬件 RX BA / 继续优化非聚合单帧路径（ACK 节奏、空口重传、USB/TCP 供数），按有效时隙占比分组复测
-- [ ] 100 MB × 5 次验证 10 MB/s、SHA-256、无 `.part` 与资源水位
-- [x] BLE 广播/扫描唤醒 + 早启动 AWDL 的完整流程（宿主模拟）
-- [x] 宿主测试 `make -C tests && ./tests/test_airdrop`（18 组）
-- [x] HTTPS + TLS 传输实现（mbedTLS client/server transport；host 明文 loopback 测试）
-- [x] AirDrop HTTPS 接收服务器骨架 `opendrop_server`（8771，多请求连接、chunked）
-- [x] 大文件流式：发送端 reader/path + DVZip 分块流式；Web 大 body 落临时文件
-- [x] `scripts/new-board.sh` 自动启用 `CONFIG_NETWORK/LWIP/MBEDTLS`
-- [x] zlib 编入工程（DVZip 所需 `compress2/inflate`）
-- [x] 串口升级上传最新 1,064,960B 包并写 3 分区成功
-- [x] 自签证书脚本 `scripts/gen-airdrop-cert.sh`; 平台从 `/mnt/D/airdrop/` 读取，接收文件写 `/mnt/E/airdrop`
-- [ ] Apple 身份/证书策略（contacts-only 仍只支持 Everyone）
-- [ ] Apple 归档元数据/预览解析
-- [~] `components/storage` / `components/ui` 真机联动：存储路径 `/mnt/E/airdrop` 已初始化；待真机传输验证
-- [ ] 参考 nekodrop 做吞吐优化（`docs/07-performance.md`）
-
-## P5 · 产品化
-
-- [ ] 开机自启、看门狗、异常恢复
-- [ ] 传输进度 UI（LED / 屏）
-- [ ] 吞吐 / 功耗 / 发热
-- [x] 串口 OTA（`sfw`）；`[ ]` ADB/文件系统 OTA 与 FEL 恢复流程
-- [ ] iOS / macOS 兼容矩阵
+- [ ] 定位 TLS 握手阶段偶发 slab 堆 `z_freechunk` page fault 根因（大 pbuf/SD 池/阈值配置触发；当前配置稳定，但根因未明）
+- [ ] 观察并降低偶发 USB0 gadget 断言/`rt_mutex_take` 中断断言（历史出现在重配置/启动阶段，冷启动恢复）
+- [ ] 长时间空闲后 MGMT/TX bulk-OUT `-116` 复现与恢复验证（当前 `clear_halt`+重试+超时上限 250 ms）
+- [ ] SPI NOR 无响应原因确认（当前固定从 SD 启动，不依赖 NOR）
 
 ## 风险登记
 
-| # | 风险 | 影响 | 缓解 |
-|---|------|------|------|
-| R1 | Melis USB Host 无 Wi-Fi 框架 | 8822CU 驱动移植量大 | 先 U 盘验证 HCD；按 URB 层适配 |
-| R2 | 8822CU 以 USB3 枚举但 Melis 仅支持 USB2 | 速度下降或枚举失败 | 强制 USB2 / 换口/线 |
-| R3 | vendor 驱动注入不稳定 | AWDL 无法实现 | 参考 libc0607 补丁；换 MT7612U |
-| R4 | SD 卡文件系统（exFAT）缺失 | 大文件无法落盘 | 先 FAT32（4GB 分段） |
-| R5 | USB1 VBUS 供电不足 | 模块复位/掉线 | 外供电 Hub / 确认原理图 |
-| R6 | 64MB DDR / 无 MMU | TLS/归档内存紧 | 流式处理、裁剪 mbedTLS |
-| R7 | Apple 身份/证书（contacts-only） | 只能 Everyone | 文档说明 |
-| R8 | GPL 许可 | 发布义务 | 保留头文件，评估闭源策略 |
-| R9 | BT 固件 `RTBTCore` 未解析 | 真机 BT 下载失败 | 按 `btrtl` 补 section 解析 |
-| R10 | BLE 唤醒时序/Apple ID 不匹配 | 手机不触发 AirDrop | 用真机抓包校准 wake adv 与周期 |
-| R11 | vendor TX 聚合/raw A-MPDU 未上真机 | 聚合不生效/速度低 | 已加 patch（16 槽 TX、raw A-MPDU helper），上板验证并调参 |
-| R12 | 设备端无 Apple 签名证书 | iPhone 拒收非 Everyone / TLS | 先用自签证书 + Everyone；contacts-only 需 Apple 身份 |
+| # | 风险 | 影响 | 缓解 / 现状 |
+|---|---|---|---|
+| R1 | iPhone AWDL 时隙占空比自行切换（15/9/5/3） | 整段吞吐波动大，低占空比下难达 10 MB/s | 只能提高窗内效率；按槽位分组报告，不依赖强制调度 |
+| R2 | D1s 单核 CPU 饱和 | RX 继续提速受限（exp315 server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s、`idle=7%`） | 优先削减 GHASH/CE 回写、main/RX/SD 开销；每轮对比 CPU 子项 |
+| R3 | 大内存配置触发 slab 堆 page fault | `/Upload` TLS 握手崩溃 | 保守增配并真机复测；历史失败配置见 07 §0.2 |
+| R4 | USB bulk-OUT `-116`/gadget 断言 | 设备消失/上传失败 | 首帧/失败 `clear_halt`+重试、超时 250 ms；串口/FEL 恢复 |
+| R5 | 64 MB DDR 内存紧张 | 大缓冲/多连接易碎片或失败 | 流式处理、限额；监控堆峰值；避免盲目扩大 pbuf/SD 池 |
+| R6 | 仅“所有人”可发现 | 联系人模式不可用 | 自签 TLS 身份；Apple 联系人身份为后续课题 |
+| R7 | RTL8852CU 长时稳定性未充分验证 | 多次传输/空闲后可能掉线 | 增加长测与自动恢复；保留串口日志 |
+| R8 | VirtualBox USB/OHCI 丢失串口 | 测试中断 | `scripts/recover-usb.sh`；重连串口 |
+| R9 | 参考实现许可（OWL/OpenDrop/nekodrop 为 GPL） | 发布合规 | 仅学习思路，结论落到自有实现；复用代码需评估许可 |
+| R10 | AirDrop 为 Apple 私有协议 | 新 iOS 版本可能不兼容 | 维护兼容矩阵并保留真机回归流程 |
 
-## 备注
+## 已完成里程碑（摘要）
 
-- 每次推进后更新本文件、DEBUG.md、README「当前状态」与 docs/ 相关章节。
-- 宿主测试：`make -C tests && ./tests/test_airdrop`。
-- 命令入口统一 `source env.sh`。
-- 构建日志：`out/build-*.log`、`out/pack-*.log`。
+- **板卡与系统**：F133 独立工程、SD 启动、UART0/CH343、D2 LED、FEL 写 SD、串口 `sfw` 升级；SDC0 TF 卡与 USB1 Host（EHCI）稳定工作。
+- **AirDrop RX（2026-12-16 → 2026-12-26）**：从首次真机单图 98 s / 0.020 MB/s 起步 → 异步 SD/事件唤醒/FAT 修复 → CE AES-CTR 与 GHASH 重叠/多块累加/展开 → 异步 bulk-IN、TLS 零拷贝、固定槽 RX 环、A-MSDU 零拷贝 join → RTL8852CU 硬件 BA/A-MSDU/MIF 对齐 → 16 MiB SD 环、4 MiB TCP 窗口、无锁 RX 环、TCP join 直写 pbuf → join 缓存/错位快速拷贝/poll 批量统计/关闭未使用 RX 质量统计/storage SD 块快速拷贝 → TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简；80 MB 达 **7.970 s / 11.020 MB/s**（exp315，单次 15 槽，perf `total_MBps=12.09`、`open_MBps=12.87`）。详见 [docs/07-performance.md](docs/07-performance.md) §1.1–§1.3、§1.5。
+- **AirDrop TX（2026-12-23 → 2026-12-25）**：1.06 MB/s 基线 → Kestrel `WD_PAGE`/256 KiB 对齐 SD 读/2 MB sndbuf/TX guard/TX A-MPDU 64/BAR 100 ms/wire-phase/RTO 500 ms/route 回退 → raw TX 快速路径、32→64 KiB URB、CE/GHASH 流水、lwIP 背压、pbuf 零拷贝队列、CE 直接写目标缓冲；80 MB 达 **12.557 s / 6.931 MB/s**（exp297）。RTL8822CU TX exp326 完成 80 MB 真机发送（17.116 s / 5.085 MB/s，修复 16→32 帧 batch 上限静默丢帧后，iPhone 确认接收），详见 [docs/07-performance.md](docs/07-performance.md) §1.4、§1.6。
+- **RTL8852CU 驱动与 BT/BLE**：从 RTL8822CU 迁移独立 Kestrel 驱动；定位并修复早期 bulk-IN drain/连续 sink 接管导致的 ACK/BA 回归（exp158）；完成 BT 固件/共存/LE 广播，iPhone 真机发现并收发。详见 [docs/07-performance.md](docs/07-performance.md) §1.2 与 [DEBUG.md](DEBUG.md)。
+- **测试与诊断**：`[perf] summary/main/gcrypto/tasks`、`[storage]` 细项、`tcptx/txstats/brx/rxreorder/rxagg` 计数器；宿主机单测与串口/日志复现流程。详见 [DEBUG.md](DEBUG.md) 与 [docs/07-performance.md](docs/07-performance.md) §2.4。
+
+## 文档维护约定
+
+- **README.md**：只保留项目概览、当前能力、最新结果摘要、快速开始与文档导航；不追加实验流水账。
+- **TODO.md**：计划、待办、风险与已完成里程碑摘要的唯一来源；实验数据不要复制到这里，只链接 07-performance 对应章节。
+- **docs/04-airdrop.md**：协议/实现结构与数据路径；不写实验历史与逐次性能数据（只放当前结果链接）。
+- **docs/07-performance.md**：性能数据与实验结论的唯一来源；新实验按 §1.5 标题递增追加并同步更新 §0 仪表盘。
+- **DEBUG.md**：板卡操作、烧录、日志字段、故障与恢复；实验历史用索引表链接到 07-performance，不重复粘贴长日志。
+- 每次推进后同步检查这 5 个文件；提交前确认无未验证源码混入、无 UTF-8/中文乱码、链接可跳转。

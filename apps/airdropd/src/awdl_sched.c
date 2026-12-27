@@ -5,6 +5,7 @@
  */
 #include "awdl_sched.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define SCHED_STALE_US 2000000u
@@ -50,6 +51,7 @@ struct sched_state {
     uint32_t last_peer_mif;
     bool have_last_mif;
     bool force_master;
+    bool mif_fast;
 };
 
 static struct sched_state g;
@@ -135,6 +137,8 @@ static int decode_parts(const uint8_t *f, size_t n, struct awdl_sched_peer *peer
     memset(&temp, 0, sizeof(temp));
     memcpy(temp.mac, f + 10, 6);
     temp.subtype = f[30];
+    temp.phy_tx = get32(f + 32);
+    temp.target_tx = get32(f + 36);
     unsigned have_sync = 0, have_channels = 0, have_v2 = 0, have_sequence = 0;
     size_t pos = 40;
     while (n - pos >= 3) {
@@ -233,6 +237,17 @@ int awdl_sched_learn(const uint8_t *frame, size_t len, uint32_t now_us)
     if (!decode_parts(frame, len, &fresh) ||
         memcmp(g.local, fresh.mac, 6) == 0)
         return 0;
+    {
+        static int dbg_delay_n;
+        if (dbg_delay_n < 4 && (fresh.parts & HAS_SYNC)) {
+            uint32_t d = fresh.phy_tx - fresh.target_tx;
+            fprintf(stderr, "[sched] mif phy=%u tgt=%u delay=%u seen=%u "
+                    "aw=%u down=%u period=%u\n",
+                    fresh.phy_tx, fresh.target_tx, d, now_us,
+                    fresh.aw, fresh.down, fresh.period);
+            dbg_delay_n++;
+        }
+    }
     struct awdl_sched_peer *target = NULL;
     bool same = false;
     for (unsigned i = 0; i < AWDL_SCHED_PEERS; i++) {
@@ -339,6 +354,22 @@ static const struct awdl_sched_peer *best_peer(uint32_t now)
     return best;
 }
 
+/* Phy TX happens later than the target TX timestamp by this delay; the FCM363
+ * phase estimator subtracts it so slot boundaries stay aligned to the peer's
+ * real on-air clock instead of our receive timestamp. */
+static uint32_t peer_link_delay(const struct awdl_sched_peer *p)
+{
+    /* FCM363 awdl_sync_wire_phase: the peer's sync counter/deadline is
+     * stamped at its target_tx; the frame actually hit the air at phy_tx
+     * (later by the medium-access delay).  Our p->seen is the RX-descriptor
+     * hardware timestamp taken at phy_tx (+ propagation), so delay is
+     * phy_tx - target_tx.  Reject absurd values from a malformed frame. */
+    uint32_t d = p->phy_tx - p->target_tx;
+    if (d > 4u * 16384u)
+        return 0;
+    return d;
+}
+
 static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
                         uint32_t now, uint32_t start_guard_us,
                         uint32_t end_guard_us)
@@ -346,7 +377,8 @@ static bool peer_window(const struct awdl_sched_peer *p, unsigned ch,
     if (!peer_current(p, now) || !p->period || !ch)
         return false;
     uint32_t duration = (uint32_t)p->period * 4096u;
-    uint32_t elapsed = now - p->seen + (4u * p->period - p->down) * 1024u;
+    uint32_t elapsed = now - p->seen + (4u * p->period - p->down) * 1024u +
+                       peer_link_delay(p);
     unsigned slot = (p->aw / 4u + elapsed / duration) & 15u;
     unsigned into = elapsed % duration;
     if (p->channels[slot] != ch)
@@ -381,7 +413,7 @@ static uint8_t peer_channel_from_seq(const uint8_t seq[AWDL_SCHED_SLOTS])
 
 static void peer_phase(const struct awdl_sched_peer *p, uint32_t *phase_out)
 {
-    uint32_t anchor = p->seen - (64u - p->down) * 1024u;
+    uint32_t anchor = p->seen - (64u - p->down) * 1024u - peer_link_delay(p);
     *phase_out = anchor - (p->aw & 60u) * 16384u;
 }
 
@@ -393,13 +425,40 @@ bool awdl_sched_window_open(uint32_t now_us)
     return peer_window(p, g.channel, now_us, 3000u, 4000u);
 }
 
+/* Combined RX-open + current-slot query for the per-frame RX statistics path:
+ * one best_peer() lookup instead of three. */
+bool awdl_sched_rx_window_slot(uint32_t now_us, int *slot_out)
+{
+    const struct awdl_sched_peer *p = best_peer(now_us);
+    if (slot_out)
+        *slot_out = -1;
+    if (!p)
+        return false;
+    if (slot_out && p->period) {
+        uint32_t duration = (uint32_t)p->period * 4096u;
+        uint32_t elapsed = now_us - p->seen +
+                           (4u * p->period - p->down) * 1024u;
+        *slot_out = (int)((p->aw / 4u + elapsed / duration) & 15u);
+    }
+    return peer_window(p, g.channel, now_us, 3000u, 4000u);
+}
+
 bool awdl_sched_tx_window_open(uint32_t now_us)
 {
     const struct awdl_sched_peer *p = best_peer(now_us);
     if (!p)
         return false;
-    /* Match the RX schedule guards used by the proven strict-window baseline. */
-    return peer_window(p, g.channel, now_us, 3000u, 4000u);
+    /* TX end guard: the Kestrel MAC silently gives up on frames still in
+     * its queue when the peer leaves the channel (TCP sees unexplained
+     * holes). 4 ms was far too short with a multi-URB USB pipeline; match
+     * BK's strict-window guard (13.5 ms end, 2 ms lead) for the larger
+     * in-flight window used here. */
+    return peer_window(p, g.channel, now_us, 1500u, 15000u);
+}
+
+void awdl_sched_set_mif_fast(bool fast)
+{
+    g.mif_fast = fast;
 }
 
 int awdl_sched_rx_slot(uint32_t now_us)
@@ -517,7 +576,6 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
         return 0;
     bool wide80 = m->wide80 && channel > 14;
     uint8_t opclass = channel == 6 ? 81 : wide80 ? 128 : (channel == 44 ? 115 : 124);
-    bool slave_5g = !m->self_master && channel > 14;
     size_t p = 0;
     b[p++] = 0xd0; b[p++] = 0; b[p++] = 0; b[p++] = 0;
     memset(&b[p], 0xff, 6); p += 6;
@@ -532,11 +590,11 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x04; b[p++] = 0x49; b[p++] = 0x00;
     b[p++] = channel;
     b[p++] = 0; b[p++] = 0;
-    b[p++] = slave_5g ? 6 : channel;
+    b[p++] = channel;
     b[p++] = 0;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x6e; b[p++] = 0x00;
-    b[p++] = 0x00; b[p++] = slave_5g ? 0x10 : 0x18;
+    b[p++] = 0x00; b[p++] = 0x18;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x10; b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
@@ -546,23 +604,14 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
     b[p++] = 0x00; b[p++] = 0x00;
-    if (slave_5g) {
-        b[p++] = 0x0f; b[p++] = 0x01; b[p++] = 0x00; b[p++] = 0x03;
-        b[p++] = 0xff; b[p++] = 0xff;
-        for (int i = 0; i < 16; i++) {
-            if (i == 8) {
-                b[p++] = 0x2b; b[p++] = 0x06;
-            } else {
-                b[p++] = 0x1d; b[p++] = (uint8_t)(channel + 2);
-            }
-        }
-    } else {
-        b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
-        b[p++] = 0xff; b[p++] = 0xff;
-        for (int i = 0; i < 16; i++) {
-            b[p++] = channel;
-            b[p++] = opclass;
-        }
+    /* Match the FCM36/RW610 MIF fields: a leaf still advertises the current
+     * channel available in all 16 slots in both the TLV4 embedded sequence and
+     * TLV18.  Keep our 80 MHz opclass (128) when wide80 is active. */
+    b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
+    b[p++] = 0xff; b[p++] = 0xff;
+    for (int i = 0; i < 16; i++) {
+        b[p++] = channel;
+        b[p++] = opclass;
     }
     b[p++] = 0x00; b[p++] = 0x00;
     uint32_t el_metric = m->metric ? m->metric : 60;
@@ -581,13 +630,8 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     b[p++] = 0x0f; b[p++] = 0x03; b[p++] = 0x00; b[p++] = 0x03;
     b[p++] = 0xff; b[p++] = 0xff;
     for (int i = 0; i < 16; i++) {
-        if (slave_5g && i == 8) {
-            b[p++] = 6;
-            b[p++] = 81;
-        } else {
-            b[p++] = channel;
-            b[p++] = opclass;
-        }
+        b[p++] = channel;
+        b[p++] = opclass;
     }
     b[p++] = 0x00; b[p++] = 0x00; b[p++] = 0x00;
     b[p++] = 0x18; b[p++] = 0x28; b[p++] = 0x00;
@@ -637,9 +681,12 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
     memcpy(&b[p], AIRDROP_FLAGS_TXT, AIRDROP_FLAGS_TXT_LEN);
     p += AIRDROP_FLAGS_TXT_LEN;
     if (wide80) {
-        /* Apple-compatible 2SS / 40 MHz HT capabilities element. */
+        /* OWL/nekodrop 80 MHz form: HT caps 0x11EE (40 MHz + SGI20/40),
+         * A-MPDU params 0x1B, and both MCS streams 0-7.  The old 9-byte
+         * 0x016F variant made the TLV length odd and left the VHT path
+         * inconsistent with what iOS expects from an Apple peer. */
         static const uint8_t ht80[] = {
-            0x00, 0x00, 0x6f, 0x01, 0x17, 0xff, 0xff, 0x00, 0x00
+            0x00, 0x00, 0xee, 0x11, 0x1b, 0xff, 0xff, 0x00
         };
         b[p++] = 0x07;
         b[p++] = (uint8_t)sizeof(ht80);
@@ -656,12 +703,15 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
         b[p++] = 0x00; b[p++] = 0x00;
     }
     if (m->vht20 && channel > 14) {
+        /* FCM36/RW610 places the VHT capabilities TLV after HT capabilities
+         * and before ARPA, with info 0x03800020 (1 MiB A-MPDU, SGI80, no
+         * RX-LDPC claim).  Keep our 2SS MCS0-9 maps for the RTL8852CU link. */
         static const uint8_t vht20[] = {
             0xbf, 12, 0x00, 0x00, 0x80, 0x03, 0xfc, 0xff,
             0, 0, 0xfc, 0xff, 0, 0
         };
         static const uint8_t vht80[] = {
-            0xbf, 12, 0x32, 0x00, 0x80, 0x03, 0xfa, 0xff,
+            0xbf, 12, 0x20, 0x00, 0x80, 0x03, 0xfa, 0xff,
             0, 0, 0xfa, 0xff, 0, 0
         };
         const uint8_t *vht = wide80 ? vht80 : vht20;
@@ -718,10 +768,8 @@ static size_t build_mif(uint8_t *b, size_t cap, const struct mif_params *m)
             b[sync_off + 5] = (uint8_t)(down >> 8);
             b[sync_off + 18] = (uint8_t)remaining;
             b[sync_off + 19] = (uint8_t)(remaining >> 8);
-            b[sync_off + 32] = (uint8_t)counter;
-            b[sync_off + 33] = (uint8_t)(counter >> 8);
-            b[sync_off + 34] = (uint8_t)counter;
-            b[sync_off + 35] = (uint8_t)(counter >> 8);
+            put16(&b[sync_off + 32], counter);
+            put16(&b[sync_off + 34], counter);
         }
     }
     return p;
@@ -784,6 +832,14 @@ size_t awdl_sched_step(uint32_t now_us, uint8_t *out, size_t cap)
         m.phase_us = 0;
         m.cur_aw_seq = (uint16_t)(now_us >> 14);
     }
+    /* Idle: keep MIF rate at 2/s.  Each MIF is a broadcast action frame on
+     * the MGMT queue; at 10/s the Kestrel MGMT bulk-OUT endpoint runs out of
+     * WD/PLE pages after ~1500 frames and every later TX fails (-116).
+     * During an active transfer send a MIF at the start of every open peer
+     * slot (like FCM363): Apple AWDL narrows our slots or tears down BA when
+     * MIFs are sparse. */
+    if (post && g.have_last_mif && now_us - g.last_mif_us < 500000u)
+        post = false;
     if (!post)
         return 0;
     size_t len = build_mif(out, cap, &m);

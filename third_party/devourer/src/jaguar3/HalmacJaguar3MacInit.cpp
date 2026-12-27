@@ -263,8 +263,14 @@ constexpr uint8_t BIT_AUTO_INIT_LLT_V1 = 0x01;
 constexpr uint8_t BLK_DESC_NUM = 0x3;
 
 /* ---- fifo allocation (TX_FIFO_SIZE_8822C / RSVD_PG_* / TX page shift) ---- */
-constexpr uint32_t TX_FIFO_SIZE_8822C = 262144;
-constexpr uint32_t RX_FIFO_SIZE_8822C = 24576;
+/* Vendor halmac RX FIFO expanding mode 2 (HALMAC_RX_FIFO_EXPANDING_MODE_2_BLOCK):
+ * shift two TRX share blocks (40 KiB + 24 KiB) from TX FIFO to RX FIFO -> RX
+ * 88 KiB, TX 192 KiB. RX uploads need headroom for 32 KiB A-MPDU bursts while
+ * TX only carries small TCP ACK/mgmt frames; the default 24 KiB RX FIFO
+ * overflowed (REG_RXERR_RPT RX_FULL_DROP=4957 during an 80 MB upload, exp342),
+ * and mode 1 (64 KiB) still dropped 541 frames (exp343). */
+constexpr uint32_t TX_FIFO_SIZE_8822C = 262144 - 65536; /* 196608 */
+constexpr uint32_t RX_FIFO_SIZE_8822C = 24576 + 65536;  /* 90112 */
 constexpr uint32_t TX_PAGE_SHIFT = 7; /* 128B pages */
 constexpr uint32_t C2H_PKT_BUF = 256;
 constexpr uint16_t RSVD_PG_DRV_NUM = 16;
@@ -559,13 +565,13 @@ bool HalmacJaguar3MacInit::init_trx_cfg() {
 
 /* priority_queue_cfg_8822c + set_trx_fifo_info_8822c + pg_num_parser */
 bool HalmacJaguar3MacInit::priority_queue_cfg() {
-  const uint16_t tx_fifo_pg_num = TX_FIFO_SIZE_8822C >> TX_PAGE_SHIFT; /* 2048 */
+  const uint16_t tx_fifo_pg_num = TX_FIFO_SIZE_8822C >> TX_PAGE_SHIFT; /* 1536 */
   const uint16_t rsvd_pg_num =
       RSVD_PG_DRV_NUM + RSVD_PG_H2C_EXTRAINFO_NUM + RSVD_PG_H2C_STATICINFO_NUM +
       RSVD_PG_H2CQ_NUM + RSVD_PG_CPU_INSTRUCTION_NUM + RSVD_PG_FW_TXBUF_NUM +
       RSVD_PG_CSIBUF_NUM; /* 110 */
-  const uint16_t acq_pg_num = tx_fifo_pg_num - rsvd_pg_num; /* 1938 */
-  const uint16_t rsvd_boundary = acq_pg_num;                /* 1938 */
+  const uint16_t acq_pg_num = tx_fifo_pg_num - rsvd_pg_num; /* 1426 */
+  const uint16_t rsvd_boundary = acq_pg_num;                /* 1426 */
   _rsvd_boundary = rsvd_boundary;  /* propagate to the beacon/rsvd-page download */
 
   uint16_t cur = tx_fifo_pg_num;
@@ -596,7 +602,7 @@ bool HalmacJaguar3MacInit::priority_queue_cfg() {
   _device.rtw_write16(REG_BCNQ1_BDNY_V1, rsvd_boundary);
 
   _device.rtw_write32(REG_RXFF_BNDY,
-                      RX_FIFO_SIZE_8822C - C2H_PKT_BUF - 1); /* 0x5EFF */
+                      RX_FIFO_SIZE_8822C - C2H_PKT_BUF - 1); /* 0x15EFF */
 
   /* USB: block descriptor number + TXDMA offset check */
   uint8_t v8 = _device.rtw_read8(REG_AUTO_LLT_V1);

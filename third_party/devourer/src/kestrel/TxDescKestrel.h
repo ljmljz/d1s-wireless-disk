@@ -17,6 +17,7 @@ namespace kestrel {
 namespace txd {
 /* AX_TXD_* field positions (phl/hal_g6/mac/txdesc.h). */
 constexpr uint32_t STF_MODE = 1u << 10;    /* wd_body dword0 (USB store-fwd) */
+constexpr uint32_t WD_PAGE = 1u << 7;      /* wd_body dword0 (USB page mode, mainline rtw89) */
 constexpr uint8_t CH_DMA_SH = 16;          /* wd_body dword0 [19:16] */
 constexpr uint32_t WDINFO_EN = 1u << 22;   /* wd_body dword0 */
 constexpr uint8_t TXPKTSIZE_SH = 0;        /* wd_body dword2 [13:0] */
@@ -60,6 +61,11 @@ constexpr uint8_t HDR_LLC_LEN_SH = 11;   /* wd_body dword0 [15:11], 2-byte units
 constexpr uint32_t AGG_EN = 1u << 12;    /* wd_body dword3 */
 constexpr uint8_t MAX_AGGNUM_SH = 0;     /* wd_info dword1 [7:0], MPDUs - 1 */
 constexpr uint8_t AMPDU_DENSITY_SH = 18; /* wd_info dword2 [20:18] */
+constexpr uint8_t DATA_RTY_LOWEST_RATE_SH = 16; /* wd_info dword1 [24:16] */
+/* USB TX aggregation: first WD body dword1[14:8] = number of WD blocks in
+ * this bulk-OUT transfer (vendor AX_TXD_DMA_TXAGG_NUM_V1_SH=8, MSK=0x7f). */
+constexpr uint8_t DMA_TXAGG_NUM_SH = 8;
+constexpr uint32_t DMA_TXAGG_NUM_MSK = 0x7fu;
 } /* namespace txd */
 
 /* Map a devourer MGN_* rate (RateDefinitions.h) to the AX_TXD_DATARATE encoding
@@ -181,27 +187,29 @@ inline uint32_t wd_info_dword1(const uint8_t *frame, uint32_t frame_len,
   return d1;
 }
 
-inline std::vector<uint8_t> build_mgnt_txdesc(const uint8_t *frame,
-                                              uint32_t frame_len,
-                                              const TxRate &r, uint8_t macid,
-                                              uint16_t seq,
-                                              uint32_t wd_body_len = WD_BODY_LEN,
-                                              int txcnt_lmt = -1,
-                                              bool stf_mode = true) {
+inline void append_mgnt_txdesc(std::vector<uint8_t> &out,
+                               const uint8_t *frame, uint32_t frame_len,
+                               const TxRate &r, uint8_t macid, uint16_t seq,
+                               uint32_t wd_body_len = WD_BODY_LEN,
+                               int txcnt_lmt = -1, bool stf_mode = true) {
   /* The 8852C data/mgmt TX descriptor is the 32-byte wd_body_t_v1 (dwords 6/7
    * added, dword0-5 field layout identical); the 8852B is the 24-byte wd_body_t.
    * A short WD desyncs the MAC TX parser and the frame never airs (buffer still
    * drains). wd_info + frame follow the WD body. */
   const uint32_t txd_len = wd_body_len + WD_INFO_LEN;
-  std::vector<uint8_t> buf(txd_len + frame_len, 0);
-  uint8_t *wd = buf.data();
+  const size_t base = out.size();
+  if (out.capacity() < base + txd_len + frame_len)
+    out.reserve(base + txd_len + frame_len);
+  out.resize(base + txd_len, 0);
+  uint8_t *wd = out.data() + base;
 
   /* wd_body dword0: [STF_MODE] | CH_DMA=B0MG | WDINFO_EN (usb_pkt_ofst=0).
    * STF_MODE is the USB store-and-forward bit; the PCIe WD page carries the
    * frame by address instead (the transport sets WD_PAGE / ADDR_INFO_NUM). */
-  txd_put_le32(wd + 0, (stf_mode ? txd::STF_MODE : 0u) | txd::WDINFO_EN |
-                           (static_cast<uint32_t>(MAC_AX_DMA_B0MG)
-                            << txd::CH_DMA_SH));
+  txd_put_le32(wd + 0,
+               (stf_mode ? (txd::STF_MODE | txd::WD_PAGE) : 0u) |
+                   txd::WDINFO_EN |
+                   (static_cast<uint32_t>(MAC_AX_DMA_B0MG) << txd::CH_DMA_SH));
   /* dword1 = 0 */
   /* wd_body dword2: TXPKTSIZE | QSEL=MG0 | MACID. */
   txd_put_le32(wd + 8,
@@ -225,7 +233,20 @@ inline std::vector<uint8_t> build_mgnt_txdesc(const uint8_t *frame,
    * wd_body dword7 and only LDPC/STBC/DISDATAFB stay in wd_info dword0. */
   put_txdesc_rate(wd, wd_body_len, r);
 
-  std::memcpy(wd + txd_len, frame, frame_len);
+  out.insert(out.end(), frame, frame + frame_len);
+}
+
+inline std::vector<uint8_t> build_mgnt_txdesc(const uint8_t *frame,
+                                              uint32_t frame_len,
+                                              const TxRate &r, uint8_t macid,
+                                              uint16_t seq,
+                                              uint32_t wd_body_len = WD_BODY_LEN,
+                                              int txcnt_lmt = -1,
+                                              bool stf_mode = true) {
+  std::vector<uint8_t> buf;
+  buf.reserve(wd_body_len + WD_INFO_LEN + frame_len);
+  append_mgnt_txdesc(buf, frame, frame_len, r, macid, seq, wd_body_len,
+                     txcnt_lmt, stf_mode);
   return buf;
 }
 
@@ -243,26 +264,28 @@ struct TxAggregate {
  * Differs from the mgmt path only in wd_body dword0 CH_DMA=DATA_CH0 and dword2
  * QSEL=0; the wd_info rate fields are identical. The AC0 queue maps to USB
  * BULKOUTID3, so the caller sends this to the 4th bulk-OUT endpoint. */
-inline std::vector<uint8_t> build_data_txdesc(const uint8_t *frame,
-                                              uint32_t frame_len,
-                                              const TxRate &r, uint8_t macid,
-                                              uint16_t seq,
-                                              uint32_t wd_body_len = WD_BODY_LEN,
-                                              int txcnt_lmt = -1,
-                                              bool stf_mode = true,
-                                              const TxAggregate *aggregate = nullptr) {
+inline void append_data_txdesc(std::vector<uint8_t> &out,
+                               const uint8_t *frame, uint32_t frame_len,
+                               const TxRate &r, uint8_t macid, uint16_t seq,
+                               uint32_t wd_body_len = WD_BODY_LEN,
+                               int txcnt_lmt = -1, bool stf_mode = true,
+                               const TxAggregate *aggregate = nullptr) {
   const uint32_t txd_len = wd_body_len + WD_INFO_LEN;
-  std::vector<uint8_t> buf(txd_len + frame_len, 0);
-  uint8_t *wd = buf.data();
+  const size_t base = out.size();
+  if (out.capacity() < base + txd_len + frame_len)
+    out.reserve(base + txd_len + frame_len);
+  out.resize(base + txd_len, 0);
+  uint8_t *wd = out.data() + base;
   /* dword0: [STF_MODE] | CH_DMA=DATA_CH0(0) | WDINFO_EN (STF = USB only),
    * and for an aggregatable frame the header length rtw89 gives every
    * frame. */
   const uint32_t header_units =
       aggregate ? (aggregate->header_len / 2u) & 0x1f : 0u;
-  txd_put_le32(wd + 0, (stf_mode ? txd::STF_MODE : 0u) | txd::WDINFO_EN |
-                           (header_units << txd::HDR_LLC_LEN_SH) |
-                           (static_cast<uint32_t>(MAC_AX_DATA_CH0)
-                            << txd::CH_DMA_SH));
+  txd_put_le32(wd + 0,
+               (stf_mode ? (txd::STF_MODE | txd::WD_PAGE) : 0u) |
+                   txd::WDINFO_EN |
+                   (header_units << txd::HDR_LLC_LEN_SH) |
+                   (static_cast<uint32_t>(MAC_AX_DATA_CH0) << txd::CH_DMA_SH));
   /* dword1 = shcut_camid = 0 */
   /* dword2: TXPKTSIZE | QSEL=0 (TID0 AC_BE) | MACID. */
   txd_put_le32(wd + 8,
@@ -276,8 +299,14 @@ inline std::vector<uint8_t> build_data_txdesc(const uint8_t *frame,
   /* wd_info dword1: BMC + per-frame TX-count limit (same as mgmt), and how
    * many MPDUs an A-MPDU may hold. */
   uint32_t d1 = wd_info_dword1(frame, frame_len, txcnt_lmt);
-  if (aggregate && aggregate->max_mpdus)
-    d1 |= static_cast<uint32_t>(aggregate->max_mpdus - 1) << txd::MAX_AGGNUM_SH;
+  if (aggregate) {
+    if (aggregate->max_mpdus)
+      d1 |= static_cast<uint32_t>(aggregate->max_mpdus - 1) << txd::MAX_AGGNUM_SH;
+    /* Hardware rate fallback floor: OFDM6 (AX datarate index 4), like the
+     * proven BK7258 RTL8852CU TX path. Retries step down instead of holding
+     * a fixed MCS that may not be received at the cell edge. */
+    d1 |= static_cast<uint32_t>(4u) << txd::DATA_RTY_LOWEST_RATE_SH;
+  }
   if (d1)
     txd_put_le32(wd + wd_body_len + 4, d1);
   if (aggregate)
@@ -286,7 +315,32 @@ inline std::vector<uint8_t> build_data_txdesc(const uint8_t *frame,
                      << txd::AMPDU_DENSITY_SH);
   /* Rate fields: same split as mgmt (V1 -> wd_body dword7, else wd_info d0). */
   put_txdesc_rate(wd, wd_body_len, r);
-  std::memcpy(wd + txd_len, frame, frame_len);
+  if (aggregate) {
+    /* Allow HW rate fallback on retries for aggregated data frames: clear
+     * DISDATAFB in wd_info dword0 on both layouts. */
+    uint8_t *info0 = wd + wd_body_len;
+    uint32_t fb = static_cast<uint32_t>(info0[0]) |
+                  (static_cast<uint32_t>(info0[1]) << 8) |
+                  (static_cast<uint32_t>(info0[2]) << 16) |
+                  (static_cast<uint32_t>(info0[3]) << 24);
+    fb &= ~txd::DISDATAFB;
+    txd_put_le32(info0, fb);
+  }
+  out.insert(out.end(), frame, frame + frame_len);
+}
+
+inline std::vector<uint8_t> build_data_txdesc(const uint8_t *frame,
+                                              uint32_t frame_len,
+                                              const TxRate &r, uint8_t macid,
+                                              uint16_t seq,
+                                              uint32_t wd_body_len = WD_BODY_LEN,
+                                              int txcnt_lmt = -1,
+                                              bool stf_mode = true,
+                                              const TxAggregate *aggregate = nullptr) {
+  std::vector<uint8_t> buf;
+  buf.reserve(wd_body_len + WD_INFO_LEN + frame_len);
+  append_data_txdesc(buf, frame, frame_len, r, macid, seq, wd_body_len,
+                     txcnt_lmt, stf_mode, aggregate);
   return buf;
 }
 

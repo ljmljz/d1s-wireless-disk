@@ -65,12 +65,14 @@ static void octal_field(uint8_t *p, size_t width, uint64_t value)
 }
 
 static int cpio_member(struct dynbuf *b, const char *name, uint32_t mode,
-                       const uint8_t *data, uint64_t size, uint64_t mtime)
+                       const uint8_t *data, uint64_t size, uint64_t mtime,
+                       uint32_t ino)
 {
     size_t name_len = strlen(name);
     uint8_t hdr[76];
-    memset(hdr, 0, sizeof(hdr));
+    memset(hdr, '0', sizeof(hdr));
     memcpy(hdr, "070707", 6);
+    octal_field(&hdr[12], 6, ino);        /* inode */
     octal_field(&hdr[18], 6, mode);       /* mode */
     octal_field(&hdr[36], 6, 1);          /* nlink */
     octal_field(&hdr[48], 11, mtime);     /* mtime */
@@ -94,7 +96,7 @@ int airdrop_archive_build_cpio(const char *filename, const void *data,
     if (len > (8u * 1024u * 1024u * 1024u - 1u))
         return -1;
     struct dynbuf b = { 0 };
-    if (cpio_member(&b, ".", 0040755, NULL, 0, 0) != 0)
+    if (cpio_member(&b, ".", 0040755, NULL, 0, 0, 2) != 0)
         goto fail;
     const char *base = filename;
     const char *slash = strrchr(filename, '/');
@@ -104,9 +106,9 @@ int airdrop_archive_build_cpio(const char *filename, const void *data,
     if (strlen(base) + 3 > sizeof(path))
         goto fail;
     snprintf(path, sizeof(path), "./%s", base);
-    if (cpio_member(&b, path, 0100644, data, len, 0) != 0)
+    if (cpio_member(&b, path, 0100644, data, len, 0, 3) != 0)
         goto fail;
-    if (cpio_member(&b, "TRAILER!!!", 0, NULL, 0, 0) != 0)
+    if (cpio_member(&b, "TRAILER!!!", 0, NULL, 0, 0, 4) != 0)
         goto fail;
     size_t pad = (512 - (b.len % 512)) % 512;
     if (pad) {
@@ -235,6 +237,8 @@ int airdrop_archive_dvzip_decode(const uint8_t *in, size_t len,
             goto fail;
         uint32_t v = get_be32(in + pos);
         pos += 4;
+        if (v == 0)
+            break; /* explicit DvZip end record */
         uint32_t stored = (v & 0x80000000u) != 0;
         uint32_t blen = v & 0x7fffffffu;
         if (blen > len - pos)
@@ -270,12 +274,13 @@ static int sink_write(const struct airdrop_byte_sink *sink, const void *data,
 
 static int cpio_emit_header(const struct airdrop_byte_sink *sink,
                             uint64_t *written, const char *name, uint32_t mode,
-                            uint64_t size, uint64_t mtime)
+                            uint64_t size, uint64_t mtime, uint32_t ino)
 {
     size_t name_len = strlen(name);
     uint8_t hdr[76];
-    memset(hdr, 0, sizeof(hdr));
+    memset(hdr, '0', sizeof(hdr));
     memcpy(hdr, "070707", 6);
+    octal_field(&hdr[12], 6, ino);
     octal_field(&hdr[18], 6, mode);
     octal_field(&hdr[36], 6, 1);
     octal_field(&hdr[48], 11, mtime);
@@ -288,6 +293,21 @@ static int cpio_emit_header(const struct airdrop_byte_sink *sink,
     return 0;
 }
 
+uint64_t airdrop_cpio_total_len(const char *filename, uint64_t size)
+{
+    if (!filename || size > (8ull * 1024ull * 1024ull * 1024ull - 1ull))
+        return 0;
+    const char *base = filename;
+    const char *slash = strrchr(filename, '/');
+    if (slash && slash[1])
+        base = slash + 1;
+    size_t base_len = strlen(base);
+    if (base_len + 3 > 600)
+        return 0;
+    /* "." entry, "./<base>" entry header, file data, TRAILER!!! entry. */
+    return (76u + 2u) + (76u + 2u + base_len + 1u) + size + (76u + 11u);
+}
+
 int airdrop_cpio_begin(const struct airdrop_byte_sink *sink,
                        const char *filename, uint64_t size, uint64_t *written)
 {
@@ -296,7 +316,7 @@ int airdrop_cpio_begin(const struct airdrop_byte_sink *sink,
     if (size > (8u * 1024u * 1024u * 1024u - 1u))
         return -1;
     *written = 0;
-    if (cpio_emit_header(sink, written, ".", 0040755, 0, 0) != 0)
+    if (cpio_emit_header(sink, written, ".", 0040755, 0, 0, 2) != 0)
         return -1;
     const char *base = filename;
     const char *slash = strrchr(filename, '/');
@@ -306,7 +326,7 @@ int airdrop_cpio_begin(const struct airdrop_byte_sink *sink,
     if (strlen(base) + 3 > sizeof(path))
         return -1;
     snprintf(path, sizeof(path), "./%s", base);
-    return cpio_emit_header(sink, written, path, 0100644, size, 0);
+    return cpio_emit_header(sink, written, path, 0100644, size, 0, 3);
 }
 
 int airdrop_cpio_write(const struct airdrop_byte_sink *sink, uint64_t *written,
@@ -324,16 +344,30 @@ int airdrop_cpio_end(const struct airdrop_byte_sink *sink, uint64_t *written)
 {
     if (!sink || !written)
         return -1;
-    if (cpio_emit_header(sink, written, "TRAILER!!!", 0, 0, 0) != 0)
-        return -1;
-    size_t pad = (512 - (*written % 512)) % 512;
-    if (pad) {
-        static const uint8_t zero[512];
-        if (sink_write(sink, zero, pad) != 0)
-            return -1;
-        *written += pad;
-    }
-    return 0;
+    /* odc archives delivered by Apple release senders end immediately after
+     * the TRAILER!!! header with no 512-byte block padding. */
+    return cpio_emit_header(sink, written, "TRAILER!!!", 0, 0, 0, 4);
+}
+
+static uint32_t stored_zlib_len(uint32_t n)
+{
+    uint32_t blocks = n ? (n + 65534u) / 65535u : 1u;
+    return 2u + blocks * 5u + n + 4u;
+}
+
+uint64_t airdrop_dvzip_body_len(uint64_t archive_len)
+{
+    uint64_t total = 4u; /* explicit zero-length end record */
+    uint64_t off = 0;
+    do {
+        uint64_t left = archive_len - off;
+        uint32_t take = left > AIRDROP_DVZIP_GRAIN
+                            ? (uint32_t)AIRDROP_DVZIP_GRAIN
+                            : (uint32_t)left;
+        total += 4u + stored_zlib_len(take);
+        off += take;
+    } while (off < archive_len);
+    return total;
 }
 
 static int dvzip_flush_block(struct airdrop_dvzip_writer *w)
@@ -342,26 +376,35 @@ static int dvzip_flush_block(struct airdrop_dvzip_writer *w)
         return -1;
     if (w->used == 0)
         return 0;
-    uLongf bound = compressBound((uLong)w->used);
-    uint8_t *z = malloc(bound);
-    if (!z) {
-        w->failed = true;
-        return -1;
-    }
-    uLongf zlen = bound;
-    int rc = compress2(z, &zlen, w->block, (uLong)w->used, 1);
+    uint32_t n = (uint32_t)w->used;
+    uint32_t zlen = stored_zlib_len(n);
     uint8_t hdr[4];
-    int ok;
-    if (rc == Z_OK && zlen < w->used) {
-        put_be32(hdr, (uint32_t)zlen);
-        ok = sink_write(&w->sink, hdr, 4) == 0 &&
-             sink_write(&w->sink, z, (size_t)zlen) == 0;
-    } else {
-        put_be32(hdr, 0x80000000u | (uint32_t)w->used);
-        ok = sink_write(&w->sink, hdr, 4) == 0 &&
-             sink_write(&w->sink, w->block, w->used) == 0;
+    put_be32(hdr, zlen);
+    int ok = sink_write(&w->sink, hdr, 4) == 0;
+    static const uint8_t zhdr[2] = { 0x78, 0x01 };
+    if (ok)
+        ok = sink_write(&w->sink, zhdr, 2) == 0;
+    uint32_t off = 0;
+    while (ok && off < n) {
+        uint32_t len = n - off > 65535u ? 65535u : n - off;
+        uint8_t bh[5];
+        bh[0] = (off + len >= n) ? 1 : 0;
+        bh[1] = (uint8_t)len;
+        bh[2] = (uint8_t)(len >> 8);
+        uint16_t nlen = (uint16_t)~len;
+        bh[3] = (uint8_t)nlen;
+        bh[4] = (uint8_t)(nlen >> 8);
+        ok = sink_write(&w->sink, bh, 5) == 0 &&
+             sink_write(&w->sink, w->block + off, len) == 0;
+        off += len;
     }
-    free(z);
+    uint32_t ad = (uint32_t)adler32(1L, w->block, (uInt)n);
+    uint8_t ah[4] = {
+        (uint8_t)(ad >> 24), (uint8_t)(ad >> 16),
+        (uint8_t)(ad >> 8), (uint8_t)ad
+    };
+    if (ok)
+        ok = sink_write(&w->sink, ah, 4) == 0;
     w->used = 0;
     if (!ok) {
         w->failed = true;
@@ -403,7 +446,14 @@ int airdrop_dvzip_writer_finish(struct airdrop_dvzip_writer *w)
 {
     if (!w || w->failed)
         return -1;
-    return dvzip_flush_block(w);
+    if (dvzip_flush_block(w) != 0)
+        return -1;
+    static const uint8_t endrec[4] = { 0, 0, 0, 0 };
+    if (sink_write(&w->sink, endrec, sizeof(endrec)) != 0) {
+        w->failed = true;
+        return -1;
+    }
+    return 0;
 }
 
 
@@ -421,6 +471,7 @@ struct dvzip_stream {
     uint32_t remaining;
     bool stored;
     bool block_active;
+    bool ended;
     uint64_t out_bytes;
     bool failed;
 };
@@ -481,6 +532,8 @@ static int dvzip_feed(struct dvzip_stream *s, const uint8_t *data, size_t len)
 {
     const uint8_t *p = data;
     size_t left = len;
+    if (s->ended)
+        return left ? -1 : 0;
     if (s->mode == 1)
         return sink_emit(s, p, left);
     if (s->mode == 2) {
@@ -506,6 +559,12 @@ static int dvzip_feed(struct dvzip_stream *s, const uint8_t *data, size_t len)
                 break;
             uint32_t v = get_be32(s->bhead);
             s->bhead_len = 0;
+            if (v == 0) {
+                s->ended = true;
+                if (left)
+                    return -1;
+                break;
+            }
             s->stored = (v & 0x80000000u) != 0;
             s->remaining = v & 0x7fffffffu;
             if (!s->stored) {

@@ -672,6 +672,15 @@ constexpr uint16_t B_AX_CTN_TXEN_HGQ = 1u << 11;
 /* ADDR_CAM: CAT_MAC, CL_ADDR_CAM_UPDATE(6), FUNC_ADDRCAM_INFO(0). 15-dword body. */
 constexpr uint8_t FWCMD_H2C_CL_ADDR_CAM_UPDATE = 0x6;
 constexpr uint8_t FWCMD_H2C_FUNC_ADDRCAM_INFO = 0x0;
+/* CCTL table in MAC table SRAM (rtw89 CMAC_TBL_BASE_ADDR / CCTL_INFO_SIZE). */
+constexpr uint32_t CMAC_TBL_MEM_BASE = 0x18840000;
+constexpr uint8_t CCTL_INFO_SIZE = 32;
+/* CCTL word5 bit12: when SET the 8852C BA responder answers an A-MPDU with an
+ * HE Multi-STA BlockAck that HT/VHT peers (iPhone AWDL) ignore; clear it so it
+ * sends an ordinary compressed BlockAck. Word6[7:0] = address CAM index. */
+constexpr uint32_t B_AX_CCTL_W5_ALL_ACK_SUPPORT = 1u << 12;
+constexpr uint32_t B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK = 0xffu;
+
 /* CCTL/DCTL: CAT_MAC, CL_FR_EXCHG(5), FUNC CCTLINFO_UD(2)/DCTLINFO_UD(1). */
 constexpr uint8_t FWCMD_H2C_CL_FR_EXCHG = 0x5;
 constexpr uint8_t FWCMD_H2C_FUNC_CCTLINFO_UD = 0x2;
@@ -695,6 +704,10 @@ constexpr uint32_t H2C_BA_CAM_BMAP_OVER_64 = 4;
  * use the LONG entry, every later chip including the 8852C the SHORT one. */
 constexpr uint8_t ADDR_CAM_ENT_LONG_SIZE = 0x40;
 constexpr uint8_t ADDR_CAM_ENT_SHORT_SIZE = 0x20;
+/* ADDR_CAM in the MAC table SRAM (rtw89 ADDR_CAM_BASE_ADDR), read/written
+ * through the FILTER_MODEL_ADDR / INDIR_ACCESS_ENTRY window. */
+constexpr uint32_t ADDR_CAM_MEM_BASE = 0x18850000;
+constexpr uint32_t BSSID_CAM_MEM_BASE = 0x18853000;
 constexpr uint8_t BSSID_CAM_ENT_SIZE = 0x08;
 /* BSSID CAM byte mask: one bit per BSSID byte that must match (rtw89
  * RTW89_BSSID_MATCH_ALL). */
@@ -1545,6 +1558,7 @@ constexpr uint16_t R_AX_SCH_EXT_CTRL = 0xC3FC;
 constexpr uint32_t B_AX_PORT_RST_TSF_ADV = 1u << 1;
 constexpr uint16_t R_AX_CCA_CFG_0 = 0xC340;
 constexpr uint32_t B_AX_BTCCA_EN = 1u << 5;
+constexpr uint32_t B_AX_BTCCA_BRK_TXOP_EN = 1u << 9;
 /* CCA medium-busy enables (R_AX_CCA_CFG_0 bits 0-4). The 8852C runs the
  * standards-compliant default — all gates on (witness-measured: full-rate TX
  * and real deferral under a co-channel flood; the bring-up cals suffice) —
@@ -1592,8 +1606,16 @@ constexpr uint32_t MAC_AX_CMAC_AC_SEL_BK = 1;
 /* trxptcl_init */
 constexpr uint16_t R_AX_TRXPTCL_RESP_0 = 0xCC04;
 /* R_AX_TRXPTCL_RESP_0 [28:23], all set out of reset, are what must be idle
- * for a response to be sent (rtw89 reg.h); this one is Bluetooth. */
+ * for a response to be sent (rtw89 reg.h). */
+constexpr uint32_t B_AX_RSP_CHK_CCA = 1u << 23;
+constexpr uint32_t B_AX_RSP_CHK_EDCCA = 1u << 24;
 constexpr uint32_t B_AX_RSP_CHK_BTCCA = 1u << 25;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_20 = 1u << 26;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_40 = 1u << 27;
+constexpr uint32_t B_AX_RSP_CHK_SEC_CCA_80 = 1u << 28;
+constexpr uint32_t B_AX_RSP_CHK_ALL =
+    B_AX_RSP_CHK_CCA | B_AX_RSP_CHK_EDCCA | B_AX_RSP_CHK_BTCCA |
+    B_AX_RSP_CHK_SEC_CCA_20 | B_AX_RSP_CHK_SEC_CCA_40 | B_AX_RSP_CHK_SEC_CCA_80;
 constexpr uint8_t B_AX_WMAC_SPEC_SIFS_CCK_SH = 0;
 constexpr uint32_t B_AX_WMAC_SPEC_SIFS_CCK_MSK = 0xff;
 constexpr uint32_t WMAC_SPEC_SIFS_CCK = 0xA;
@@ -1663,6 +1685,7 @@ constexpr uint32_t B_AX_ADDR_CAM_CLR = 1u << 8;
  * WiFi+BT combo die: disable LTE-coex, set the SDIO-ctrl coex bit. ---- */
 constexpr uint16_t R_AX_LTE_CTRL = 0xDAF0;
 constexpr uint16_t R_AX_LTE_WDATA = 0xDAF4;
+constexpr uint16_t R_AX_LTE_RDATA = 0xDAF8;
 constexpr uint32_t R_AX_LTECOEX_CTRL = 0x38;   /* LTE-space indirect offset */
 constexpr uint32_t R_AX_LTECOEX_CTRL_2 = 0x3C; /* LTE-space indirect offset */
 constexpr uint16_t R_AX_SYS_SDIO_CTRL = 0x0070;
@@ -1712,6 +1735,69 @@ constexpr uint32_t B_AX_GNT_BT_RX_SW_VAL = 1u << 3;
 constexpr uint32_t B_AX_GNT_BT_RX_SW_CTRL = 1u << 2;
 constexpr uint32_t B_AX_GNT_BT_TX_SW_VAL = 1u << 1;
 constexpr uint32_t B_AX_GNT_BT_TX_SW_CTRL = 1u << 0;
+/* RTL8852C BTC v1 (rtw8852c_btc_init_cfg / rtw89_mac_coex_init_v1). The
+ * 8852C does not route grant control through the LTE indirect window; its
+ * PTA/coex block lives at 0xDA00.. and the antenna grant mux is GNT_SW_CTRL. */
+constexpr uint16_t R_AX_BTC_CFG = 0xDA00;
+constexpr uint32_t B_AX_BTC_EN = 1u << 31;
+constexpr uint32_t B_AX_BTC_MODE_MASK = 0x3u << 24;
+constexpr uint32_t B_AX_BTC_BTG_LNA1_GAIN_SEL = 1u << 16;
+constexpr uint16_t R_AX_RTK_MODE_CFG_V1 = 0xDA04;
+constexpr uint32_t B_AX_SAMPLE_CLK_MASK = 0xffu;
+constexpr uint16_t R_AX_BT_CNT_CFG = 0xDA10;
+constexpr uint32_t B_AX_BT_CNT_RST_V1 = 1u << 1;
+constexpr uint32_t B_AX_BT_CNT_EN = 1u << 0;
+constexpr uint16_t R_BTC_COEX_WL_REQ = 0xDA24;
+constexpr uint32_t B_BTC_TX_BCN_HI = 1u << 22;
+constexpr uint32_t B_BTC_RSP_ACK_HI = 1u << 10;
+constexpr uint16_t R_AX_BT_BREAK_TABLE = 0xDA44;
+constexpr uint16_t R_AX_GNT_SW_CTRL = 0xDA48;
+constexpr uint32_t B_AX_WL_ACT2_VAL = 1u << 21;
+constexpr uint32_t B_AX_WL_ACT2_SWCTRL = 1u << 20;
+constexpr uint32_t B_AX_WL_ACT_VAL = 1u << 19;
+constexpr uint32_t B_AX_WL_ACT_SWCTRL = 1u << 18;
+constexpr uint32_t B_AX_GNT_BT_RX_VAL = 1u << 17;
+constexpr uint32_t B_AX_GNT_BT_RX_SWCTRL = 1u << 16;
+constexpr uint32_t B_AX_GNT_BT_TX_VAL = 1u << 15;
+constexpr uint32_t B_AX_GNT_BT_TX_SWCTRL = 1u << 14;
+constexpr uint32_t B_AX_GNT_WL_RX_VAL = 1u << 13;
+constexpr uint32_t B_AX_GNT_WL_RX_SWCTRL = 1u << 12;
+constexpr uint32_t B_AX_GNT_WL_TX_VAL = 1u << 11;
+constexpr uint32_t B_AX_GNT_WL_TX_SWCTRL = 1u << 10;
+constexpr uint32_t B_AX_GNT_BT_RFC_S1_VAL = 1u << 9;
+constexpr uint32_t B_AX_GNT_BT_RFC_S1_SWCTRL = 1u << 8;
+constexpr uint32_t B_AX_GNT_WL_RFC_S1_VAL = 1u << 7;
+constexpr uint32_t B_AX_GNT_WL_RFC_S1_SWCTRL = 1u << 6;
+constexpr uint32_t B_AX_GNT_BT_RFC_S0_VAL = 1u << 5;
+constexpr uint32_t B_AX_GNT_BT_RFC_S0_SWCTRL = 1u << 4;
+constexpr uint32_t B_AX_GNT_WL_RFC_S0_VAL = 1u << 3;
+constexpr uint32_t B_AX_GNT_WL_RFC_S0_SWCTRL = 1u << 2;
+constexpr uint32_t B_AX_GNT_WL_BB_VAL = 1u << 1;
+constexpr uint32_t B_AX_GNT_WL_BB_SWCTRL = 1u << 0;
+constexpr uint16_t R_AX_GNT_VAL_V1 = 0xDA4C;
+/* RTL8852C coex bring-up bits mirroring rtw89 (rtw8852c_btc_init_cfg /
+ * rtw89_mac_cfg_plt_ax / rtw89_mac_cfg_sb). The scoreboard and BT_PLT block
+ * are the pieces the combo BT firmware uses to know WLAN is up and to let
+ * the PTA grant BT-requested airtime; the RF LUT groups are the coexistence
+ * trx-mask pages programmed after the radio tables load. */
+constexpr uint16_t R_AX_SCOREBOARD = 0x00AC;
+constexpr uint32_t B_AX_TOGGLE = 1u << 31;
+constexpr uint32_t B_MAC_AX_SB_FW_MASK = 0x7fu << 24;
+constexpr uint32_t B_MAC_AX_SB_DRV_MASK = 0xffffffu;
+constexpr uint32_t MAC_AX_NOTIFY_TP_MAJOR = 0x81;
+constexpr uint16_t R_AX_BT_PLT = 0xC67C;
+constexpr uint32_t B_AX_PLT_EN = 1u << 8;
+constexpr uint32_t B_AX_TX_PLT_GNT_WL = 1u << 0;
+constexpr uint32_t B_AX_RX_PLT_GNT_WL = 1u << 4;
+constexpr uint32_t BTC_PLT_GNT_WL_BITS =
+    B_AX_PLT_EN | B_AX_TX_PLT_GNT_WL | B_AX_RX_PLT_GNT_WL;
+constexpr uint8_t RR_WLSEL = 0x02;
+constexpr uint8_t RR_LUTWE = 0xef;
+constexpr uint8_t RR_LUTWA = 0x33;
+constexpr uint8_t RR_LUTWD0 = 0x3f;
+constexpr uint32_t RFREG_MASK = 0xfffffu;
+constexpr uint32_t BTC_BT_SS_GROUP = 0x0;
+constexpr uint32_t BTC_BT_TX_GROUP = 0x2;
 constexpr uint32_t LTE_WRITE_CMD = 0xC00F0000; /* | offset */
 constexpr uint32_t B_AX_LTE_MUX_CTRL_PATH = 1u << 26; /* R_AX_LTE_CTRL+3 bit5 rdy */
 
@@ -1735,7 +1821,11 @@ constexpr uint32_t CMAC_FUNC_EN_BITS = /* CRPRT|CMAC_EN|TXEN|RXEN|PHYINTF|DMA|PT
 constexpr uint16_t R_AX_PHYINFO_ERR_IMR = 0xCCFC;
 constexpr uint8_t B_AX_PHYINTF_TIMEOUT_THR_SH = 0;
 constexpr uint32_t B_AX_PHYINTF_TIMEOUT_THR_MSK = 0x3f;
+constexpr uint16_t R_AX_SER_DBG_INFO = 0x8424;
 constexpr uint16_t R_AX_DMAC_ERR_IMR = 0x8520;
+constexpr uint16_t R_AX_DMAC_ERR_ISR = 0x8524;
+constexpr uint16_t R_AX_HAXI_IDCT_MSK = 0x10B8;
+constexpr uint16_t R_AX_HAXI_IDCT = 0x10BC;
 constexpr uint16_t R_AX_CMAC_ERR_IMR = 0xC160;
 
 

@@ -3,8 +3,10 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 #include "ChipVariant.h"
+#include "KestrelAddrCam.h"
 #include "KestrelFw.h"
 #include "MacRegAx.h" /* mac_ax role enums */
 #include "RtlAdapter.h"
@@ -289,9 +291,138 @@ public:
     return ok;
   }
 
+  /* Internal address of address-CAM entry `idx`. Stride is per die (vendor
+   * get_addr_cam_size + mac_upd_addr_cam): 0x40 on the 8852B, 0x20 on the
+   * 8852C; 128 entries on both. */
+  uint32_t addr_cam_entry_addr(uint8_t idx) const {
+    const uint32_t stride = _variant == ChipVariant::C8852C
+                                ? reg::ADDR_CAM_ENT_SHORT_SIZE
+                                : reg::ADDR_CAM_ENT_LONG_SIZE;
+    return reg::ADDR_CAM_MEM_BASE + idx * stride;
+  }
+
+  /* Write one dword of the MAC's internal table SRAM (the write half of
+   * read_mac_mem32). */
+  bool write_mac_mem32(uint32_t internal_addr, uint32_t value) {
+    return _device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr) &&
+           _device.rtw_write32_wide(reg::R_AX_INDIR_ACCESS_ENTRY, value);
+  }
+
+  /* One dword of the MAC's internal table SRAM (rtw89 mac_mem_read). */
+  uint32_t read_mac_mem32(uint32_t internal_addr) {
+    _device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr);
+    return _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
+  }
+
+  /* Fail if the indirect read window reports a transfer error. */
+  bool try_read_mac_mem32(uint32_t internal_addr, uint32_t &out) {
+    if (!_device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr))
+      return false;
+    const uint32_t v = _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
+    if (v == 0xffffffffu)
+      return false;
+    out = v;
+    return true;
+  }
+
+  /* 8852C: make macid's CCTL deterministic before arming the hardware ACK/BA
+   * responder. Nothing initialises this table on that die, so word5 bit12
+   * (ALL_ACK_SUPPORT) comes up set on some boots; set, the RMAC answers an
+   * A-MPDU with an HE Multi-STA BlockAck an HT/VHT peer ignores and retries.
+   * Clear it and point word6's ADDR_CAM_INDEX at our entry, verifying the
+   * SRAM words read back. */
+  bool program_responder_cctl(uint8_t macid) {
+    if (_variant != ChipVariant::C8852C)
+      return true;
+    const uint32_t base =
+        reg::CMAC_TBL_MEM_BASE + static_cast<uint32_t>(macid) * reg::CCTL_INFO_SIZE;
+    uint32_t w5 = 0, w6 = 0;
+    if (!try_read_mac_mem32(base + 20, w5) ||
+        !try_read_mac_mem32(base + 24, w6))
+      return false;
+    const uint32_t n5 = w5 & ~reg::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
+    const uint32_t n6 =
+        (w6 & ~reg::B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK) | (macid & 0xffu);
+    const bool sent5 = write_mac_mem32(base + 20, n5);
+    const bool sent6 = write_mac_mem32(base + 24, n6);
+    uint32_t g5 = 0, g6 = 0;
+    const bool read5 = try_read_mac_mem32(base + 20, g5);
+    const bool read6 = try_read_mac_mem32(base + 24, g6);
+    const bool ok = read5 && read6 && g5 == n5 && g6 == n6;
+    fprintf(stderr,
+            "[wifi] CCTL macid=%u w5=%08x->%08x w6=%08x->%08x sent=%d/%d "
+            "readback=%d (%08x/%08x)\n",
+            (unsigned)macid, w5, n5, w6, n6, sent5 ? 1 : 0, sent6 ? 1 : 0,
+            ok ? 1 : 0, g5, g6);
+    return ok;
+  }
+
+  bool clear_addr_cam_entry(uint8_t idx) {
+    return write_mac_mem32(addr_cam_entry_addr(idx), 0u);
+  }
+
+  /* Write the physical address-CAM station entry from the host. The 8852C
+   * firmware ignores the addr_cam H2C (neither CAM entry commits), so this
+   * die uses the vendor's no-firmware indirect SRAM write path instead. */
+  bool write_addr_cam_sta(uint8_t idx, const uint8_t own[6],
+                          const uint8_t tma[6], uint8_t net_type,
+                          uint8_t macid, uint8_t bssid_cam_idx) {
+    const auto w =
+        addr_cam_sta_entry(own, tma, net_type, bssid_cam_idx, macid);
+    const uint32_t base = addr_cam_entry_addr(idx);
+    /* VALID off first, then the body, then VALID last, so the RMAC never
+     * matches a half-written entry. */
+    if (!write_mac_mem32(base, 0u))
+      return false;
+    for (int i = 7; i >= 1; --i)
+      if (!write_mac_mem32(base + 4 * i, w[i]))
+        return false;
+    return write_mac_mem32(base, w[0]);
+  }
+
+  /* Host-write a BSSID-CAM entry (8 bytes: dword0 has VALID/mask/BSSID0-1,
+   * dword1 has BSSID2-5). The 8852C addr_cam H2C does not commit both CAM
+   * tables, so the host writes the BSSID entry too, keeping it in sync with
+   * the address entry's bssid_cam_idx. */
+  bool write_bssid_cam_entry(uint8_t idx, const uint8_t bssid[6]) {
+    const auto w = bssid_cam_entry(bssid);
+    const uint32_t base =
+        reg::BSSID_CAM_MEM_BASE + static_cast<uint32_t>(idx) * 8u;
+    if (!write_mac_mem32(base, 0u))
+      return false;
+    if (!write_mac_mem32(base + 4u, w[1]))
+      return false;
+    return write_mac_mem32(base, w[0]);
+  }
+
+  bool bssid_cam_holds(uint8_t idx, const uint8_t bssid[6]) {
+    const auto w = bssid_cam_entry(bssid);
+    const uint32_t base =
+        reg::BSSID_CAM_MEM_BASE + static_cast<uint32_t>(idx) * 8u;
+    return read_mac_mem32(base) == w[0] &&
+           read_mac_mem32(base + 4u) == w[1];
+  }
+
+  /* Verify a host-written entry reads back exactly. Dword 5 is not backed on
+   * the 8852C (it reads 0xdeadbeef whatever is written), so skip it. */
+  bool addr_cam_sta_holds(uint8_t idx, const uint8_t own[6],
+                          const uint8_t tma[6], uint8_t net_type,
+                          uint8_t macid, uint8_t bssid_cam_idx) {
+    const auto w =
+        addr_cam_sta_entry(own, tma, net_type, bssid_cam_idx, macid);
+    const uint32_t base = addr_cam_entry_addr(idx);
+    for (int i = 0; i < 8; ++i)
+      if (i != 5 && read_mac_mem32(base + 4 * i) != w[i])
+        return false;
+    return true;
+  }
+
   /* Makes the MAC acknowledge frames for `own` in BSS `bssid`: names them in
    * the address CAM, leaves sniffer mode, and lets responses ignore Bluetooth. */
   bool set_station_identity(const uint8_t own[6], const uint8_t bssid[6]);
+  /* Re-apply only the channel-width/sub-channel MAC context after set_channel
+   * without touching the address/BSSID/BA CAM entries. */
+  bool refresh_channel_mac();
   /* Back to `inject_sa` with no link, sniffer mode and the Bluetooth wait. */
   bool clear_station_identity(const uint8_t inject_sa[6]);
   /* After set_station_identity: names `peer` in the address CAM entry of
@@ -300,6 +431,9 @@ public:
                         const uint8_t peer[6], uint8_t tid, uint16_t ssn,
                         uint16_t buffer_size);
   bool end_block_ack();
+  /* Kestrel combo USB coexistence: share (or pin to Wi-Fi) the RF antenna
+   * grant between Wi-Fi and the combo Bluetooth controller via LTE_SW_CFG. */
+  bool set_bluetooth_coex(bool shared);
 
   /* ---- 802.11ax scheduled-UL levers (KestrelFwSched.cpp encoders) ---- */
 
@@ -498,6 +632,7 @@ private:
   void rf_wrf(uint8_t path, uint32_t addr, uint32_t mask, uint32_t val);
   uint32_t rf_rrf(uint8_t path, uint32_t addr, uint32_t mask);
   uint8_t _cur_band_type = 1; /* band of the last set_channel (for FastRetune) */
+  uint8_t _rfe_type = 0x01;   /* efuse RFE type (coex antenna sharing) */
   /* The last set_channel, for set_channel_mac. */
   uint8_t _cur_primary = 0;
   uint8_t _cur_center = 0;
@@ -537,7 +672,11 @@ public:
   void cmac_dma_init();
   void usb_rx_agg_cfg();
   void coex_mac_init();                    /* LTE/BT coex bring-up */
+  /* Post-PHY 8852C coex pieces (RF trx-mask LUT, WLSEL, scoreboard, BT_PLT):
+   * must run after the vendored BB/RF tables + RFK prologue are loaded. */
+  void coex_mac_init_late();
   bool write_lte(uint32_t offset, uint32_t val); /* LTE-coex indirect write */
+  bool read_lte(uint32_t offset, uint32_t &val); /* LTE-coex indirect read */
   void mac_enable_imr(); /* DMAC+CMAC0 error-interrupt masks (SER) + err-IMR */
   /* Physical efuse read loop (read_hw_efuse, DDV bank) into `phys`. */
   bool read_phys_efuse(uint8_t *phys, uint32_t size);

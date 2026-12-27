@@ -6,6 +6,7 @@
 #include <cstring>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include "TxMode.h"
 
@@ -84,6 +85,16 @@ public:
   bool SetCcaGates(bool primary_disabled, bool edcca_disabled) override;
   bool GetCcaGates(bool &primary_disabled, bool &edcca_disabled) override;
   bool send_packet(const uint8_t *packet, size_t length) override;
+  size_t send_packets(const TxPacketView *pkts, size_t count) override;
+  /* Fast USB TX batch: frames are raw 802.11 MPDUs with their per-frame
+   * TxMode already selected. Builds descriptors straight into one USB URB,
+   * skipping the radiotap round trip and per-frame temporary allocations. */
+  struct RawTxFrame {
+    const uint8_t *data;
+    uint32_t len;
+    const devourer::TxMode *mode;
+  };
+  size_t send_raw_frames(const RawTxFrame *frames, size_t count);
   devourer::TxStats GetTxStats() override { return _device.GetTxStats(); }
   SelectedChannel GetSelectedChannel() override { return _channel; }
 
@@ -173,6 +184,10 @@ public:
   /* Windowed RX link-quality: the passive rssi-snr floor + LinkHealth verdict
    * (fed per frame via _rxq) fused with the active NHM floor from GetRxEnergy. */
   devourer::RxQuality GetRxQuality() override;
+  /* Optional per-frame link-quality/path-window accumulators. AirDrop does
+   * not consume them; disabling saves two mutex-protected updates per frame
+   * on the RX thread. */
+  void SetRxQualityMonitoring(bool on) { _rx_quality = on; }
   /* Live per-chain RX-path activity (fed via _rxpaths in the RX loop): per-
    * antenna RSSI/SNR/EVM window means from the physts per-path pages. */
   devourer::ActiveRxPaths GetActiveRxPaths() override {
@@ -188,6 +203,9 @@ public:
   bool SetStationIdentity(const devourer::MacAddr &own,
                           const devourer::MacAddr &bssid) override;
   bool ClearStationIdentity() override;
+  /* Kestrel combo: share the RF antenna grant with the combo BT controller
+   * while Wi-Fi is idle (false pins it to Wi-Fi during station RX bursts). */
+  bool SetBluetoothCoex(bool shared) override;
   /* The 8852C over PCIe, one peer and TID: HalKestrel::accept_block_ack. */
   bool AcceptBlockAck(const devourer::MacAddr &peer, uint8_t tid, uint16_t ssn,
                       uint16_t buffer_size) override;
@@ -259,6 +277,13 @@ public:
    * calls it after the shared bring-up. */
   void EnableTxScheduler();
 
+  /* Build the radiotap-stripped 802.11 frame's TX descriptor + payload into
+   * out_buf, resolving the USB bulk-OUT endpoint and whether the frame is
+   * eligible for TX aggregation. Does not submit. */
+  bool prepare_tx_frame(const uint8_t *packet, size_t length,
+                        std::vector<uint8_t> &out_buf, uint8_t &out_ep,
+                        bool &out_aggregatable);
+
 private:
   /* Route a C2H firmware message (RPKT_TYPE_C2H payload). Currently decodes the
    * USR_TX_RPT_INFO report and emits its freerun TX-egress timestamp. */
@@ -324,6 +349,7 @@ private:
   kestrel::KestrelPhySts _last_physts{};
   /* Windowed RX link-quality accumulator (passive noise floor + LinkHealth),
    * fed per decoded frame from the RX loop; drained by GetRxQuality. */
+  bool _rx_quality = true;
   devourer::RxQualityAccumulator _rxq;
   /* Live per-chain RX-path activity (per-antenna RSSI/SNR/EVM window means),
    * fed per decoded frame; drained by GetActiveRxPaths. */

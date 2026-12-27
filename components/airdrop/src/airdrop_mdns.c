@@ -253,6 +253,8 @@ int airdrop_mdns_parse(const void *packet, size_t len,
     memset(info, 0, sizeof(*info));
     uint16_t qd = get16(&buf[4]);
     uint16_t an = get16(&buf[6]);
+    uint16_t ns = get16(&buf[8]);
+    uint16_t ar = get16(&buf[10]);
     size_t pos = 12;
     char name[AIRDROP_MDNS_INSTANCE_MAX * 2];
 
@@ -264,7 +266,12 @@ int airdrop_mdns_parse(const void *packet, size_t len,
         pos += 4;
     }
 
-    for (uint16_t i = 0; i < an; i++) {
+    /* Apple's replies commonly carry PTR in the answer section and the SRV
+     * (which holds the dynamic listener port) + TXT + AAAA in additional. */
+    uint32_t records = (uint32_t)an + ns + ar;
+    if (records > 256)
+        records = 256;
+    for (uint32_t i = 0; i < records; i++) {
         if (!read_name(buf, len, &pos, name, sizeof(name)) || pos + 10 > len)
             return -1;
         uint16_t type = get16(&buf[pos]);
@@ -279,7 +286,8 @@ int airdrop_mdns_parse(const void *packet, size_t len,
             char target[AIRDROP_MDNS_INSTANCE_MAX * 2];
             if (read_name(buf, len, &p, target, sizeof(target)))
                 note_instance(info, target);
-        } else if (type == DNS_TYPE_SRV && rdlen >= 7) {
+        } else if (type == DNS_TYPE_SRV && rdlen >= 7 &&
+                   strstr(name, "_airdrop._tcp") != NULL) {
             info->port = get16(&rd[4]);
             size_t p = rd_pos + 6;
             char target[AIRDROP_MDNS_INSTANCE_MAX * 2];
@@ -346,15 +354,24 @@ int airdrop_mdns_note_peer(const uint8_t addr[6], const char *instance,
     for (i = 0; i < g_mdns.peer_count; i++)
         if (memcmp(g_mdns.peer[i].addr, addr, 6) == 0)
             break;
-    if (i == g_mdns.peer_count) {
+    if (i < g_mdns.peer_count) {
+        /* Same device can emit PTR-only records (no SRV port) interleaved
+         * with the real AirDrop service SRV. Never let a port-less record
+         * overwrite a valid dynamic listener port. */
+        if (port == 0 && g_mdns.peer[i].port != 0)
+            return 0;
+    } else {
         if (g_mdns.peer_count >= AIRDROP_MDNS_PEERS_MAX)
             i = 0;
         else
             g_mdns.peer_count++;
     }
     memcpy(g_mdns.peer[i].addr, addr, 6);
-    copy_str(g_mdns.peer[i].instance, sizeof(g_mdns.peer[i].instance), instance);
-    g_mdns.peer[i].port = port;
+    if (instance[0])
+        copy_str(g_mdns.peer[i].instance, sizeof(g_mdns.peer[i].instance),
+                 instance);
+    if (port)
+        g_mdns.peer[i].port = port;
     return 0;
 }
 

@@ -24,6 +24,7 @@
 !/out/.gitkeep
 /tests/test_airdrop
 /tests/test_melis_rx_ring
+/tests/test_awdl_sched
 build/
 *.o
 *.a
@@ -54,3 +55,5 @@ build/
 # ==== local AirDrop identity key ====
 /sdk/d1s-melis/projects/d1s-wireless-disk/data/UDISK/airdrop/airdrop_key.pem
 /scripts/__pycache__/
+
+/tests/test_awdl_tcp_join

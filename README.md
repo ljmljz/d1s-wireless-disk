@@ -1,133 +1,155 @@
 # D1s Wireless Disk — AirDrop 接收/分享设备
 
-基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）**，
-**RTL8822CU（USB Wi-Fi/BT）** + **SD 卡存储**，
-运行 **Melis 4.0**，目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
+基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）** + **USB RTL8852CU（Wi-Fi 6/BT 5，默认；保留 RTL8822CU 兼容路径）** + **SD 卡存储**，运行 **Melis 4.0**。目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
 
-- 手机隔空投送（AirDrop）文件 → 设备保存到 SD 卡
-- 设备反向把文件分享给附近 Apple 设备（可选，视 AWDL 双向能力而定）
-- BLE 广播负责唤醒/被 Apple 设备发现，AWDL 负责实际传输
+- iPhone 隔空投送文件 → 设备接收并保存到 SD 卡（`/mnt/E/airdrop`）
+- 设备通过 Web/API 把文件反向隔空投送给 iPhone
+- BLE 广播负责被 Apple 设备发现/唤醒，AWDL 负责实际传输
 
-> 状态：宿主侧 AWDL/mDNS/HTTP/cpio/storage/BA/BLE 已实现并通过测试；
-> USB 8822CU 的 Wi-Fi raw TX 与 BT USB transport 仍需硬件 bring-up，见 [TODO.md](TODO.md)。
+> **最新状态（2026-12-27，详细数据见 [docs/07-performance.md](docs/07-performance.md) §0）**
+>
+> | 方向 | 当前最佳 | 实验 | 口径与备注 |
+> |---|---|---|---|
+> | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
+> | **RX（RTL8822CU `0bda:c82c`）** | **8.820 s / 9.957 MB/s**（perf `total=11.00`、`open=11.64`） | exp344 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + **8×32 KiB 异步 bulk-IN URB 环 + `rxagg_size=0x05`/timeout `0x20`** + **无锁 SPSC RX 环 + 跳过 ACK/BA 解析 + RX 描述符 TSFL seqlock + RX FIFO 扩展模式 2（RX 88 KiB / TX 192 KiB）**：exp344 15/15 槽 `elapsed_ms=8820`、`read=87817287`、`commit=1 rc=0`、`open_pct=94%`、`idle=15%`；`rx_retry=2085/31650`（6.6%，exp328 基线 18.2%）、`rxerr drop=522/vht_err=1318/ofdm_err=1033`、`usb rx_ok=6096 max_len=23612 crc=0/timeouts=0`；exp342 默认 24 KiB FIFO 诊断为 `drop=4957`、重传 20.2%，exp343 64 KiB 降至 `drop=541`/7.85%；较 exp328（10.200 s / 8.610 MB/s，`open=9.96`）主文件 **+15.6%**、`open_MBps` **+16.9%**；TX FIFO 192 KiB 的 TX 回归 exp345 通过（15.687 s / 5.548 MB/s，+9.1%）；exp346 TX 原始帧快速路径固件下 RX 回归 exp347 **8.560 s / 10.260 MB/s**（`total=11.30`、`open=11.95`、15/15 槽、`rxretry frames=2355/31478`、`rxerr drop=435`）无退化 |
+> | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
+> | **TX（RTL8822CU `0bda:c82c`）** | **13.731 s / 6.338 MB/s**（upload end 14.649 s / 5.995 MB/s） | exp346 | **原始帧 TX 快速路径**：`rtl8822cu_dev_tx_frames()` 直接把 802.11 帧 + `TxMode*` 交给 `RtlJaguar3Device::send_raw_frames()`（共享 `build_tx_block_fields()`，绕过逐帧 radiotap 构造/解析与 vector 拷贝；聚合/QSEL/端点/描述符与 `send_packets()` 一致）；D1s→iPhone 80 MB（peer `da:ef:c6:85:f7:d4:8770`），iPhone 确认接收：`send upload end ok=1`、`send done res=0`、`asend done rc=0`；`txfail=0`、`txstats failed=0 inflight=0`；`asend` 总耗时 18.140 s / 4.841 MB/s；`read_ms=1508 enc_ms=12176 tls_wr_ms=8856 tls_wait_ms=2297 tls_bio_ms=5374 ce_ms=1245 ghash_ms=1676 sw_ms=0`；较 exp345（15.687 s / 5.548 MB/s，upload end 16.376 s / 5.363 MB/s）+14.2% / +11.8%；较 exp326 +24.6% / +25.8%；exp347 RX 回归无退化 |
+>
+> - 两方向均已真机跑通 iPhone ↔ AirDrop、`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO 归档、AppleDouble 元数据与 SD 卡落盘。
+> - **RX 当前瓶颈仍是单核 CPU，80 MB 单次达 11.02 MB/s（15 槽）**：exp315 中 server 2.83 s（GHASH 2.04 s + CE 601 ms，其中 csrc 441 ms 为密文 dcache 写回 DRAM）、main 1.50 s、RX 1.52 s、SD 1.54 s、tcpip 0.27 s、`idle=7%`。TLS GCM 解密输出到独立 64 B 对齐 `in_dec`，CE direct-out 直写明文并与 CPU GHASH 完全重叠（无 87 MB 回拷，`wait=6 ms`）；CE 任务静态复用、目的缓冲预 invalidate。GHASH 4 路/2 路聚合在 C906 上实测退化并已回退，当前仍是单块 8-bit Shoup。
+> - **SD 忙等约束**：`drop_sd` 须保持优先级 20（高于 RX/TLS 22）；降为 23 会使 SD 块周转变慢并导致 `wait_ms=964`（exp316 反例，已回退）。
+> - **尚待完成**：9/5 槽场景复测、RTL8852CU 在 `-O2` 与 RX 改动后的 TX 回归（RTL8822CU TX 已由 exp346 优化并补测）、100 MB × 5 次稳定性/校验；11.02 MB/s 是 80 MB 单次 15 槽结果，尚不能当作稳定指标（需 100 MB×5 中位数与多场景验证）。
+> - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算 → join 头尾缓存、错位快速拷贝 `airdrop_fast_copy`（RX 环/TCP join/storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁与 reorder/sched 缓存 → **TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简（exp315）**。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
+>
+> 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
 
 ## 硬件与接法
 
-| 项 | 选型 |
-|----|------|
-| 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MB SPI NOR） |
-| SoC | Allwinner F133（与 D1s 同源，sun20iw1p1） |
-| Wi-Fi/BT | **RTL8822CU，USB1 Type-C HOST** |
-| 存储 | **SD 卡，TF 卡座 → SDC0（4-bit，可移除）** |
-| 板载 Wi-Fi | TL8189FQB2 → SDC1，**禁用** |
-| OS | Melis 4.0（RT-Thread 内核 + 全志中间件） |
+| 项 | 选型 | 说明 |
+|----|------|------|
+| 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MB SPI NOR） | SoC 与 D1s 同源（sun20iw1p1） |
+| Wi-Fi/BT | **RTL8852CU（默认，`0bda:c85a`）/ RTL8822CU（可选，`0bda:c82c`）** | USB1 Type-C HOST，USB 2.0 High-Speed |
+| 存储 | **SD 卡，TF 卡座 → SDC0（4-bit，可移除）** | 系统从 SD 卡启动（板载 SPI NOR 无响应） |
+| 板载 Wi-Fi | TL8189FQB2 → SDC1 | **禁用** |
+| 调试串口 | UART0 `PE2/PE3`，115200 8N1 | CH343 `1a86:55d3`，Linux 下为 `/dev/ttyACM*` |
+| 运行环境 | Melis 4.0（RT-Thread 内核 + 全志中间件 + lwIP + mbedTLS） | 单核 RISC-V C906，无 MMU |
 
-原理图与芯片/模组手册在 [reference/](reference/README.md)。
+原理图与芯片/模组手册在 [reference/](reference/README.md)。USB/FEL/串口接法与恢复流程见 [DEBUG.md](DEBUG.md)。
 
 ## 关键技术路线
 
-| 层 | 方案 | 说明 |
+| 层 | 当前方案 | 说明 |
 |----|------|------|
-| Wi-Fi 驱动 | Realtek **vendor driver**（非 Linux rtw88） | `drivers/rtl8822cu/`，基线 thales v5.15.8.7 |
-| 注入/monitor | libc0607 的 TX injection 补丁 | AWDL 所需 raw TX |
-| BLE | RTL8822CU BT + HCI + LE advertising/scanning | `drivers/rtl8822cu/bt/`、`components/bluetooth/` |
-| 无线链路 | AWDL（Apple Wireless Direct Link） | 参考 OWL |
-| 应用协议 | AirDrop（mDNS + HTTPS + `/Discover`/`/Ask`/`/Upload`） | 参考 OpenDrop / ESP32Drop |
-| 吞吐优化 | Block Ack / A-MPDU / 80 MHz / MTU 1500 | 参考 nekodrop，见 `docs/07-performance.md` |
+| Wi-Fi 驱动 | **RTL8852CU Kestrel 独立驱动**（`drivers/rtl8852cu/`，默认）；RTL8822CU devourer 驱动（`drivers/rtl8822cu/`，`RTL_WIFI_DRIVER=8822cu`，统一栈已实测 RX，见 07 §1.6） | Kestrel C++ + Realtek halbb/halrf vendor C + Melis USB 适配；不使用 Linux `rtw88`/mac80211 |
+| 注入/monitor | Kestrel raw mgmt/data TX + monitor RX；硬件 station identity/ACK/BlockAck/TSF | AWDL 所需 per-frame TX/ACK、信道切换与 TSF 同步 |
+| BLE | RTL8852CU BT USB-HCI + 内嵌 `0xfc20` 固件 + LE advertising/scanning | 8852C coex scoreboard/BT_PLT/BTG 配置；iPhone 可发现 `RTL8852CU-Drop` |
+| 无线链路 | AWDL（Apple Wireless Direct Link） | 5 GHz ch149 / 80 MHz，TLV4/TLV18/MIF、FCM363 wire-phase |
+| 应用协议 | AirDrop（mDNS + HTTPS + `/Discover` / `/Ask` / `/Upload`） | 参考 OpenDrop / ESP32Drop；TLS 1.2 自签身份，仅“所有人”模式 |
+| 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
+| 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> **不使用** Linux `rtw88` / mac80211 驱动：Melis 没有 cfg80211/mac80211，
-> 只移植 Realtek vendor driver。
+> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–328，含 16 槽自回收异步 bulk-OUT 环、8×32 KiB 异步 bulk-IN 环 + `rxagg_size=0x05`/timeout `0x20` 与硬件 BlockAck responder 校验；exp328 达到 10.200 s / 8.610 MB/s）并完成 TX 80 MB 真机发送（exp325 旧 16 帧 batch 上限丢帧失败 → exp326 修复为 32 后成功），见 [docs/07-performance.md](docs/07-performance.md) §1.6；默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
-### 必须先验证的硬前提
-
-AirDrop 依赖 **AWDL**，需要网卡支持：
+### 必须满足的硬件前提（已达成）
 
 1. monitor + 802.11 帧注入（raw TX / ACK）；
 2. 固定信道（6 / 44 / 149）与 TSF 时间同步；
-3. 管理帧/数据帧的可控收发。
-
-普通 vendor monitor 模式不够，必须打通 **per-frame TX injection**。
-libc0607 的 8822CU 驱动已带 injection 补丁，是当前最有希望的路径。
-
-另一个前提：**Melis USB Host 栈**目前主要验证过存储/HID 类设备，
-USB Wi-Fi 需要把 vendor driver 的 URB 层适配到 Melis `usb_*` API，
-且要确认 USB 3.0 SuperSpeed 支持（不支持则回落 USB 2.0）。
+3. 管理帧/数据帧可控收发与 Block Ack 协商。
 
 ## 目录结构
 
 ```
 d1s-wireless-disk/
-├── README.md
-├── TODO.md                     # 任务与进度（持续更新）
+├── README.md                   # 项目概览、当前结果、快速开始、文档导航
+├── TODO.md                     # 计划/待办/风险/已完成里程碑（当前状态以本文件为准）
+├── DEBUG.md                    # 板卡接线、构建烧录、日志字段、故障恢复与调试索引
+├── docs/
+│   ├── 00-overview.md  01-hardware.md  02-melis-sdk.md  03-rtl8822cu.md
+│   ├── 04-airdrop.md           # AirDrop/AWDL 协议、实现结构与收发数据路径
+│   ├── 05-bringup-plan.md
+│   └── 07-performance.md       # 性能数据与实验记录（唯一来源）
 ├── Makefile / env.sh           # 顶层封装与开发环境
-├── docs/                       # 总览/硬件/SDK/驱动/AirDrop/计划/性能
-├── reference/                  # 离线资料（芯片/板卡/模组/论文 PDF）
-├── board/d1s-wireless-disk/    # LCPI-PC-F133 板级配方
-├── components/                 # airdrop / wifi / storage / ui
-├── apps/airdropd/              # 主守护进程
+├── apps/airdropd/              # 守护进程入口、AWDL 调度/桥接、TCP join、mDNS/WebUI
+├── components/                 # airdrop / storage / bluetooth / webui / ui / wifi
 ├── drivers/
-│   ├── rtl8822cu/              # RTL8822CU USB vendor driver + Melis 适配层
+│   ├── rtl8852cu/              # RTL8852CU Kestrel 独立驱动（默认）
+│   ├── rtl8822cu/              # RTL8822CU USB devourer 驱动（可选，RTL_WIFI_DRIVER=8822cu）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
-├── configs/                    # defconfig / 驱动配置
-├── scripts/                    # 获取 SDK/驱动/资料、编译、打包、烧录
-├── tests/                      # 宿主机协议冒烟测试
-├── third_party/                # owl/opendrop/esp32drop/nekodrop（下载，不入库）
+├── third_party/                # devourer / owl / opendrop / esp32drop / nekodrop（下载，不入库）
+├── patches/                    # SDK 差异补丁（01–04）+ SHA256SUMS（配置至 exp302）
+├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
+├── tests/                      # 宿主机协议/重排/TCP join/RX 环单测
 ├── sdk/                        # Melis 4.0 SDK（脚本下载，不入库）
-├── toolchain/                  # 预留外部工具链位置
-└── out/                        # 构建日志/产物（不入库）
+├── toolchain/                  # 外部工具链位置
+└── out/                        # 构建日志/性能日志/产物（不入库）
 ```
 
 ## 快速开始
 
 ```bash
-# 0) 宿主机依赖（需要 sudo，仅首次）
+# 0) 宿主机依赖（仅首次；需要 sudo）
 ./scripts/setup-host.sh
 
-# 1) 拉取 Melis SDK + RISC-V 工具链（~2.3GB，需网络）
+# 1) 拉取干净的 Melis SDK + RISC-V 工具链（约 2.3 GB，需网络）
 ./scripts/fetch-sdk.sh
 
-# 2) 拉取 RTL8822CU vendor driver 与 AirDrop 参考实现
-./scripts/fetch-driver.sh
-./scripts/fetch-airdrop-refs.sh
-./scripts/fetch-bt-firmware.sh
-./scripts/gen-airdrop-cert.sh        # optional self-signed TLS identity (out/airdrop_identity)
+# 2) 应用 SDK 补丁并同步本仓库源码到工程
+#    补丁包含至 exp302 的内核/lwIP/mbedTLS/CE/USB/SD 配置修改，
+#    AirDrop/驱动/devourer 源码由脚本从本仓库（当前 exp304）复制。
+#    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
+./scripts/apply-sdk-patch.sh
 
-# 3) 生成独立板级工程（只改 projects/d1s-wireless-disk）
-./scripts/new-board.sh
+# 3) 可选：生成自签 TLS 身份；运行时放到 SD 卡 /mnt/airdrop/
+./scripts/gen-airdrop-cert.sh
 
-# 4) 进入环境并编译
+# 4) 编译、打包（进入 env.sh 后）
 source env.sh
 make build
 make pack
+# SD 启动/串口升级镜像可用：./scripts/pack.sh -a sdcard
 
-# 5) 宿主机协议冒烟测试（无需硬件）
+# 5) 宿主机协议与单元测试（无需硬件）
 make -C tests && ./tests/test_airdrop
 
-# 6) 烧录（FEL；或 Windows 用 PhoenixSuit）
-./scripts/flash.sh info
+# 6) 烧录/升级（详见 DEBUG.md）
+./scripts/flash.sh info                 # FEL 信息
+./scripts/fel_flash_sd.py --pkg-only    # 写 SD 内核包三处
+./scripts/serial_flash.py               # 串口在线升级
 ```
 
-产物：`sdk/d1s-melis/out/d1s-wireless-disk/melis_d1s-wireless-disk_uart0_8Mnor.img`
+说明：
+- 8 MB SPI NOR 的 `bootA` 已装不下 RTL8852CU 固件包，当前板卡从 SD 卡启动；不要用默认 NOR 打包做恢复。产物位于 `sdk/d1s-melis/out/d1s-wireless-disk/image/`。
+- `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、`03-lwip-mbedtls.patch`、`04-board-project.patch` 与 `patches/SHA256SUMS` 构成可复现补丁集；完整源码以本仓库当前分支为准。
+- 可选参考代码/旧驱动按需运行 `./scripts/fetch-driver.sh`、`./scripts/fetch-airdrop-refs.sh`、`./scripts/fetch-bt-firmware.sh`。`airdrop_key.pem` 私钥不入库。
 
 ## 当前状态
 
-- [x] 目录骨架、脚本、文档
-- [x] Melis 4.0 SDK + RISC-V 工具链落地
-- [x] `d1s-nezha` 与 `d1s-wireless-disk` 基线镜像编译/打包通过
-- [x] LCPI-PC-F133 原理图、F133/D1s 手册、AWDL/AirDrop 论文
-- [x] RTL8822CU vendor driver 候选（thales / libc0607）+ USB 适配层骨架
-- [x] 板级改为 USB1 Wi-Fi + SDC0 SD 卡 + 禁用 SDC1
-- [x] AirDrop 组件接口与宿主机测试（AWDL/mDNS/HTTP/cpio/storage/BA/WebUI/TLS）
-- [x] BLE wake 广播 + WAKING/WATCHING + 早启动 AWDL + BT-first 流程（宿主侧）
-- [x] RTL8822CU BT USB-HCI transport + `RTBTCore` 解析 + `0xfc20` 固件下载（未上板）
-- [x] 双向文件传输：入站 `/Upload` + HTTPS 服务器 8771 + 出站流式发送端（宿主侧）
-- [x] mbedTLS TCP+TLS transport（客户端/服务端，Melis 需 `CONFIG_NETWORK/LWIP/MBEDTLS`）
-- [x] PC Web 端 `:8080`（设备列表 + 大文件流式落盘转发，宿主测试通过）
-- [x] Host AWDL Block Ack/A-MPDU 聚合 + vendor patch（16 槽 TX、raw A-MPDU helper，待上板）
-- [x] 从 SD 卡启动、串口在线升级（`sfw`）、D2 LED 心跳
-- [x] USB 枚举 RTL8822CU（Wi-Fi + BT 双接口，chip id 0x13）
-- [~] devourer 8822C 用户态驱动上板 bring-up
-- [ ] AWDL raw TX/RX 能力验证（**Go / No-Go**）
-- [ ] AirDrop 接收链路打通（真机）
+**已验证**
+- [x] F133 基线、SD 卡启动、UART0 调试串口、D2 LED 心跳、FEL 全量写卡、串口 `sfw` 在线升级
+- [x] RTL8852CU 独立驱动：Wi-Fi raw TX/RX、AWDL、TSF、station identity/硬件 ACK 与 BlockAck
+- [x] RTL8852CU BT/BLE：固件下载、BD_ADDR、LE 广播/扫描、共存配置；iPhone AirDrop 面板可见 `RTL8852CU-Drop`
+- [x] 入站 AirDrop：`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO、AppleDouble；80 MB 文件完整落盘
+- [x] 出站 AirDrop：Web/API 发起的流式反向发送，mbedTLS + CE AES-CTR/GHASH、chunked `/Upload`
+- [x] 聚合与协议优化：RX 硬件 BA + A-MSDU、TX BA/BAR 100 ms + A-MPDU（`TX_AMPDU_MAX=64`）、FCM363 wire-phase
+- [x] 性能：RX exp315 **7.97 s / 11.02 MB/s**（perf `total_MBps=12.09`、`open_MBps=12.87`，80 MB 单次/15 槽）；TX exp297 **12.56 s / 6.93 MB/s**（80 MB，详见 [07-performance.md](docs/07-performance.md)）
 
-进度以 [TODO.md](TODO.md) 为准。
+**进行中 / 未决**
+- [ ] 9/5 槽场景复测 RX exp315 与 4 MiB TCP 窗口
+- [ ] TX 回归确认（当前 `-O2` 与 RX 改动后保持 ≥ exp297）
+- [ ] 继续降低 RX 单核 CPU：server GHASH/CE 密文写回、main bridge/flush/tap、RX 解析
+- [ ] 10 MB/s 稳定达成：80 MB 单次已 11.02 MB/s（exp315）；仍需 100 MB × 5 次、SHA-256 校验、无 `.part`、无崩溃/堆增长
+- [ ] 长时稳定性：空闲/多次传输后 USB bulk-OUT、堆水位与偶发 USB0 gadget 断言观察
+- [ ] 产品化：开机自启/看门狗、进度 UI、iOS/macOS 兼容矩阵、联系人模式身份策略、归档元数据/预览解析
+
+完整待办见 [TODO.md](TODO.md)，未决与风险见 [DEBUG.md](DEBUG.md) 与 [TODO.md](TODO.md) 风险登记。
+
+## 文档导航
+
+| 文档 | 内容 | 维护约定 |
+|---|---|---|
+| [README.md](README.md) | 项目概览、硬件、快速开始、当前能力与结果摘要 | 仅放当前结论与入口，不堆叠实验过程 |
+| [TODO.md](TODO.md) | 当前重点、待办清单、风险登记、已完成里程碑 | 计划/状态唯一来源 |
+| [docs/04-airdrop.md](docs/04-airdrop.md) | AirDrop/AWDL 协议、模块结构、RX/TX 数据路径、边界 | 协议与实现说明，不放性能流水账 |
+| [docs/07-performance.md](docs/07-performance.md) | 性能口径、当前结果速查、完整实验记录、nekodrop 历史调研 | 性能数据与实验结论唯一来源 |
+| [DEBUG.md](DEBUG.md) | 接线、构建、烧录、串口/测试命令、日志字段、故障与恢复、调试索引 | 板卡操作与排障唯一来源 |
+| [docs/00-overview.md](docs/00-overview.md)、[01-hardware.md](docs/01-hardware.md)、[02-melis-sdk.md](docs/02-melis-sdk.md)、[03-rtl8822cu.md](docs/03-rtl8822cu.md) | 系统拆分资料与旧驱动说明 | 历史/分层资料 |

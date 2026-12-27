@@ -234,6 +234,11 @@ struct AdapterCaps {
    * DATA_RETRY_LIMIT=0 carve-out is kept — knob inert) and
    * false-as-unmeasured on the 8821C. */
   bool ack_responder_ok = false;
+  /* With SetAckResponder armed, the same MACID+net_type gate makes the
+   * immediate-response engine answer a peer's A-MPDUs with a compressed
+   * BlockAck (devourer docs/aggregation.md); no per-peer BA CAM entry is
+   * needed on the Jaguar generations. */
+  bool blockack_rx_ok = false;
   bool tx_retry_limit_ok = false;
 
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the

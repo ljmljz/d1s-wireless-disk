@@ -17,6 +17,8 @@
 #define SFW_MAX_SIZE        (8u * 1024u * 1024u)
 #define SFW_FRAME_SIZE      (4u + 4u + SFW_CHUNK + 4u)
 
+extern void cli_console_set_silent(int silent);
+
 /* UART0 MMIO registers (F133/D1s) */
 #define SFW_UART0_BASE      0x02500000u
 #define SFW_UART_RBR        (SFW_UART0_BASE + 0x00u)
@@ -117,7 +119,12 @@ int serial_fw_main(int argc, char **argv)
 
     printf("SFW_READY 115200\n");
     rt_thread_mdelay(100);
+    cli_console_set_silent(1);
     sfw_uart_baud(dev, SFW_BAUD_TOOL);
+    /* Keep higher-priority app threads from preempting the 1.5 Mbaud polled
+     * UART receive (64-byte FIFO) mid-frame; interrupts/tick still run. */
+    rt_enter_critical();
+    int in_critical = 1;
     sfw_rx_begin();
 
     if (sfw_rx_exact((uint8_t *)&hdr, sizeof(hdr)) != 0) {
@@ -177,6 +184,9 @@ int serial_fw_main(int argc, char **argv)
         sfw_tx_byte('A');
     }
 
+    rt_exit_critical();
+    in_critical = 0;
+    cli_console_set_silent(0);
     crc = sfw_crc32(0xffffffffu, buf, total) ^ 0xffffffffu;
     if (crc != want) {
         printf("SFW_ERR crc got=%08x want=%08x\n", crc, want);
@@ -224,8 +234,11 @@ int serial_fw_main(int argc, char **argv)
         rt_thread_mdelay(1000);
 
 out:
+    if (in_critical)
+        rt_exit_critical();
     sfw_uart_baud(dev, SFW_BAUD_CONSOLE);
     sfw_rx_end();
+    cli_console_set_silent(0);
     if (buf)
         free(buf);
     if (frame)

@@ -9,6 +9,11 @@
 
 #define OPENDROP_PATH_MAX 256
 #define OPENDROP_BODY_MAX 4096
+#if defined(RTL8852CU_DRIVER)
+#define AIRDROP_DEFAULT_DEVICE_NAME "RTL8852CU-Drop"
+#else
+#define AIRDROP_DEFAULT_DEVICE_NAME "RTL8822CU-Drop"
+#endif
 
 static struct {
     struct opendrop_config cfg;
@@ -163,7 +168,7 @@ int opendrop_build_discover(uint8_t *buf, size_t cap, size_t *out_len)
     off[5] = p;
     p = bp_string(obj, sizeof(obj), p,
                   g_opendrop.cfg.device_name ? g_opendrop.cfg.device_name
-                                             : "RTL8822CU-Drop");
+                                             : AIRDROP_DEFAULT_DEVICE_NAME);
     if (!p) return -1;
     off[6] = p;
     p = bp_string(obj, sizeof(obj), p, "MacBookPro");
@@ -200,7 +205,7 @@ static int opendrop_build_ask_answer(uint8_t *buf, size_t cap,
     off[4] = p;
     p = bp_string(obj, sizeof(obj), p,
                   g_opendrop.cfg.device_name ? g_opendrop.cfg.device_name
-                                             : "RTL8822CU-Drop");
+                                             : AIRDROP_DEFAULT_DEVICE_NAME);
     if (!p) return -1;
     return bp_finalize(buf, cap, obj, p, off, 5, out_len);
 }

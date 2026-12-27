@@ -27,6 +27,7 @@ struct reorder_session {
 
 static struct {
     struct reorder_session sessions[AWDL_RX_REORDER_TIDS];
+    struct reorder_session *last;
     struct awdl_rx_reorder_stats stats;
     uint64_t timeout_us;
 } g_rx = { .timeout_us = AWDL_RX_REORDER_TIMEOUT_US };
@@ -49,10 +50,16 @@ static uint16_t seq_diff(uint16_t a, uint16_t b)
 
 static struct reorder_session *session_find(const uint8_t peer[6], uint8_t tid)
 {
+    struct reorder_session *last = g_rx.last;
+    if (last && last->active && last->tid == tid &&
+        memcmp(last->peer, peer, 6) == 0)
+        return last;
     for (unsigned i = 0; i < AWDL_RX_REORDER_TIDS; i++) {
         struct reorder_session *s = &g_rx.sessions[i];
-        if (s->active && s->tid == tid && memcmp(s->peer, peer, 6) == 0)
+        if (s->active && s->tid == tid && memcmp(s->peer, peer, 6) == 0) {
+            g_rx.last = s;
             return s;
+        }
     }
     return NULL;
 }

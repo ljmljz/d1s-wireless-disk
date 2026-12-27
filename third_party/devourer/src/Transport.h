@@ -98,6 +98,9 @@ public:
    * chosen from the descriptor's QSEL). */
   virtual bool tx_async(uint8_t ep, uint8_t *buf, size_t len,
                         unsigned timeout_ms) = 0;
+  /* True when tx_async owns and reaps its own URB ring (Melis), so the async
+   * path is safe without an external libusb event loop. */
+  virtual bool tx_async_self_reaping() const { return false; }
   /* Synchronous TX that blocks until the transport confirms consumption
    * (USB: bulk completion; PCIe: hardware read-pointer / BCN kick). Returns
    * bytes submitted or a negative error. */

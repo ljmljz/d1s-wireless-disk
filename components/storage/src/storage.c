@@ -1,10 +1,14 @@
 #include "storage.h"
+#include "airdrop_fast_copy.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #ifdef AIRDROP_ASYNC_SD
 #include <rtthread.h>
 #endif
@@ -17,29 +21,40 @@ extern uint64_t fsys_pwrite_calls, fsys_pwrite_sectors;
 #endif
 
 #define STORAGE_PATH_MAX 512
-#define STORAGE_BUFFER_SIZE (128u * 1024u)
+#define STORAGE_BUFFER_SIZE (256u * 1024u)
 
 #ifdef AIRDROP_ASYNC_SD
-#define SD_BLOCKS 8
+/* Keep a deeper ring (16 MiB) so AWDL open-window bursts can be handed off
+ * without stalling the TLS/HTTP thread while the lower-priority SD worker
+ * drains.  The previous 3 MiB pool (12 x 256 KiB) still filled during the
+ * 15-slot RX bursts (feed_ms ~2.7 s, alternating high/low 500 ms samples);
+ * 64 x 256 KiB covers an entire ~5 s 15-slot burst (supply ~11.5 MB/s vs SD
+ * ~9.3 MB/s) so the sender is not flow-controlled while SD catches up in the
+ * later 9-slot phase.  wait_ms/copy_ms diagnostics split ring backpressure
+ * from host memcpy time. */
+#define SD_BLOCKS 64
 struct sd_block {
+    /* Align payload to cache line so the SD IDMA path can read/write the
+     * storage block directly instead of copying through host->align_dma_buf
+     * (hal_sdhost bounce buffer). */
+    uint8_t data[STORAGE_BUFFER_SIZE] __attribute__((aligned(64)));
     storage_writer *owner;
     size_t len;
-    uint8_t data[STORAGE_BUFFER_SIZE];
-};
+} __attribute__((aligned(64)));
 static rt_mailbox_t pending;
 static rt_sem_t completed;
 static unsigned sd_idle, staging_id;
 static struct sd_block *pool;
+static void *pool_alloc;
 static void sd_worker(void *arg);
 #endif
 
 struct storage_writer {
-    FILE *fp;
+    int fd;
     char final_path[STORAGE_PATH_MAX];
     char temp_path[STORAGE_PATH_MAX];
     bool append;
     bool failed;
-    char *buffer;
 #ifdef AIRDROP_ASYNC_SD
     struct sd_block *partial;
     bool async;
@@ -47,6 +62,7 @@ struct storage_writer {
 #endif
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t bytes, write_us, max_write_us;
+    uint64_t wait_us, copy_us;
     unsigned calls;
     uint64_t fat_w0, fat_s0;
 #endif
@@ -115,16 +131,26 @@ int storage_init(const struct storage_config *cfg)
     make_dirs(g_storage.mount);
 #ifdef AIRDROP_ASYNC_SD
     if (!pool) {
-        pool = malloc(SD_BLOCKS * sizeof(*pool));
+        pool_alloc = malloc(SD_BLOCKS * sizeof(*pool) + 63u);
+        if (pool_alloc)
+            pool = (struct sd_block *)(((uintptr_t)pool_alloc + 63u) &
+                                       ~(uintptr_t)63u);
         completed = rt_sem_create("sddone", 0, RT_IPC_FLAG_FIFO);
         pending = rt_mb_create("sdwrite", SD_BLOCKS, RT_IPC_FLAG_FIFO);
+        /* Priority 20 (above the RX/server pthreads at 22, below main 15 and
+         * tcpip 12): after each SD DMA completion the worker immediately
+         * submits the next 256 KiB block instead of being preempted by RX/TLS
+         * during open-window bursts.  With 24% idle CPU there is headroom, and
+         * exp299's wait_ms=1963/drain_us=680 showed the ring was still
+         * starved by slow block turnover. */
         rt_thread_t task = pool && completed && pending ?
-            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 21, 5) : NULL;
+            rt_thread_create("drop_sd", sd_worker, NULL, 32768, 20, 5) : NULL;
         if (!task || rt_thread_startup(task) != RT_EOK) {
             if (task) rt_thread_delete(task);
             if (completed) rt_sem_delete(completed);
             if (pending) rt_mb_delete(pending);
-            free(pool);
+            free(pool_alloc);
+            pool_alloc = NULL;
             pool = NULL;
             printf("[storage] using synchronous writes\n");
         }
@@ -147,9 +173,10 @@ int storage_open(const char *name, bool append, storage_writer **out)
         return -1;
     }
     w->append = append;
+    w->fd = -1;
     if (append) {
         snprintf(w->temp_path, sizeof(w->temp_path), "%s", w->final_path);
-        w->fp = fopen(w->final_path, "ab");
+        w->fd = open(w->final_path, O_WRONLY | O_APPEND | O_CREAT, 0666);
     } else {
         /* Concurrent uploads of the same name must not share a staging file. */
 #ifdef AIRDROP_ASYNC_SD
@@ -163,25 +190,18 @@ int storage_open(const char *name, bool append, storage_writer **out)
             free(w);
             return -1;
         }
-        w->fp = fopen(w->temp_path, "wb");
+        w->fd = open(w->temp_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     }
-    if (!w->fp) {
+    if (w->fd < 0) {
         free(w);
         return -1;
     }
-    /* Coalesce small archive fragments into multi-sector writes. The stream
-     * owns the use of this allocation until fclose, including its final flush. */
     if (!append) {
 #ifdef AIRDROP_ASYNC_SD
-        /* One producer owns the ring until close. Other files use stdio
-         * directly, so an idle partial writer cannot block another open. */
+        /* One producer owns the ring until close. Other files write directly,
+         * so an idle partial writer cannot block another open. */
         w->async = __atomic_exchange_n(&sd_idle, 0, __ATOMIC_ACQUIRE);
 #endif
-        w->buffer = malloc(STORAGE_BUFFER_SIZE);
-        if (w->buffer && setvbuf(w->fp, w->buffer, _IOFBF, STORAGE_BUFFER_SIZE) != 0) {
-            free(w->buffer);
-            w->buffer = NULL;
-        }
     }
 #ifdef AIRDROP_STORAGE_TIMING
     w->fat_w0 = fsys_pwrite_calls;
@@ -196,7 +216,14 @@ static int write_block(storage_writer *w, const void *data, size_t len)
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t start = ktime_get_ns();
 #endif
-    size_t written = fwrite(data, 1, len, w->fp);
+    size_t written = 0;
+    const uint8_t *p = (const uint8_t *)data;
+    while (written < len) {
+        ssize_t n = write(w->fd, p + written, len - written);
+        if (n <= 0)
+            break;
+        written += (size_t)n;
+    }
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t us = (ktime_get_ns() - start) / 1000;
     w->write_us += us;
@@ -205,7 +232,7 @@ static int write_block(storage_writer *w, const void *data, size_t len)
     w->bytes += written;
     w->calls++;
 #endif
-    return written == len && !ferror(w->fp) ? 0 : -1;
+    return written == len ? 0 : -1;
 }
 
 #ifdef AIRDROP_ASYNC_SD
@@ -255,7 +282,7 @@ static void submit_block(storage_writer *w)
 
 int storage_write(storage_writer *w, const void *data, size_t len)
 {
-    if (!w || !w->fp || w->failed)
+    if (!w || w->fd < 0 || w->failed)
         return -1;
     if (!len)
         return 0;
@@ -267,8 +294,15 @@ int storage_write(storage_writer *w, const void *data, size_t len)
     if (w->async) {
         const uint8_t *src = data;
         while (len) {
-            if (w->outstanding == SD_BLOCKS)
+            if (w->outstanding == SD_BLOCKS) {
+#ifdef AIRDROP_STORAGE_TIMING
+                uint64_t wait_t0 = ktime_get_ns();
+#endif
                 wait_block(w);
+#ifdef AIRDROP_STORAGE_TIMING
+                w->wait_us += (ktime_get_ns() - wait_t0) / 1000;
+#endif
+            }
             if (w->failed || __atomic_load_n(&w->io_failed, __ATOMIC_ACQUIRE)) {
                 w->failed = true;
                 return -1;
@@ -282,7 +316,13 @@ int storage_write(storage_writer *w, const void *data, size_t len)
             struct sd_block *block = w->partial;
             size_t n = sizeof(block->data) - block->len;
             if (n > len) n = len;
-            memcpy(block->data + block->len, src, n);
+#ifdef AIRDROP_STORAGE_TIMING
+            uint64_t copy_t0 = ktime_get_ns();
+#endif
+            airdrop_fast_copy(block->data + block->len, src, n);
+#ifdef AIRDROP_STORAGE_TIMING
+            w->copy_us += (ktime_get_ns() - copy_t0) / 1000;
+#endif
             block->len += n;
             src += n;
             len -= n;
@@ -326,10 +366,9 @@ int storage_close(storage_writer *w, bool commit)
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t start = ktime_get_ns();
 #endif
-    if (w->fp && fclose(w->fp) != 0)
+    if (w->fd >= 0 && close(w->fd) != 0)
         rc = -1;
-    w->fp = NULL;
-    free(w->buffer);
+    w->fd = -1;
     if (!w->append) {
         if (commit && rc == 0 && rename(w->temp_path, w->final_path) != 0)
             rc = -1;
@@ -340,13 +379,16 @@ int storage_close(storage_writer *w, bool commit)
     }
 #ifdef AIRDROP_STORAGE_TIMING
     fprintf(stderr, "[storage] bytes=%llu calls=%u fwrite_us=%llu max_us=%llu "
-            "close_rename_us=%llu fat_writes=%llu fat_sectors=%llu commit=%d rc=%d\n",
+            "close_rename_us=%llu fat_writes=%llu fat_sectors=%llu commit=%d rc=%d "
+            "wait_ms=%llu copy_ms=%llu\n",
             (unsigned long long)w->bytes, w->calls, (unsigned long long)w->write_us,
             (unsigned long long)w->max_write_us,
             (unsigned long long)((ktime_get_ns() - start) / 1000),
             (unsigned long long)(fsys_pwrite_calls - w->fat_w0),
             (unsigned long long)(fsys_pwrite_sectors - w->fat_s0),
-            commit, rc);
+            commit, rc,
+            (unsigned long long)(w->wait_us / 1000),
+            (unsigned long long)(w->copy_us / 1000));
 #endif
     free(w);
     return rc;

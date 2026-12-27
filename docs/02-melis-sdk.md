@@ -38,22 +38,59 @@ sdk/d1s-melis/
 
 ## 标准流程
 
+### 方式 A：直接应用本项目补丁（推荐，含实验 206）
+
+```bash
+# 1. 获取干净 SDK
+./scripts/fetch-sdk.sh
+
+# 2. 应用 SDK/板级/驱动全部源码补丁（自动创建 d1s-wireless-disk 工程，
+#    并从 d1s-nezha 复制主题/数据等未入库的基线资产）
+./scripts/apply-sdk-patch.sh
+
+# 3. 进入环境并编译、打包
+source env.sh
+cd "$MELIS_DIR"
+lunch d1s-wireless-disk
+make -j$(nproc)
+pack -a sdcard
+```
+
+- 补丁按类型拆分（针对 SDK `b289fdae`，共约 106 KB，校验值见 `patches/SHA256SUMS`）：
+  `01-melis-kernel.patch`（架构/内核/文件系统/控制台/linker）、
+  `02-melis-drivers.patch`（SD 256 KiB 传输/边界修正、CE/USB）、`03-lwip-mbedtls.patch`
+  （lwIP/mbedTLS/GCM、GHASH 循环展开、CE 输入对齐、TLS 零拷贝读与跳过入站 TCP 校验和）、`04-board-project.patch`
+  （板级配置/libc/链接脚本/Makefile，含 256 KiB SD 缓冲配置）。
+  新源码不塞进补丁，由脚本从本仓库顶层目录复制到 `projects/d1s-wireless-disk/src/`
+  （并复制 8822CU 固件；8852CU BT 固件已在源码中）。
+- 已在干净的 `b289fdae` worktree 上验证 `apply-sdk-patch.sh` 应用成功，696 个 SDK 变更路径
+  内容与 SDK 提交 `f79f2b38` 一致（exp196/198 的 SD、exp199 的 lwIP、exp206 的 GHASH 修改在补丁内，exp197/200 的
+  驱动与 AirDrop 应用源码由脚本从顶层仓库复制）；主工作树已完成实验 196–206 构建、
+  `pack -a sdcard` 与完整上传。
+- **应用补丁后不要运行 `new-board.sh`**，否则会用未修改的 `d1s-nezha` 覆盖工程。
+- 补丁不含 `airdrop_key.pem` 私钥；运行时将证书/私钥放到 SD 卡 `/mnt/airdrop/`。
+
+### 方式 B：从基线自行生成工程（无补丁，仅供基线开发）
+
 ```bash
 # 1. 获取（本仓库脚本）
 ./scripts/fetch-sdk.sh
 
-# 2. 进入环境
+# 2. 生成 baseline 工程（不要与方式 A 混用）
+./scripts/new-board.sh
+
+# 3. 进入环境
 source env.sh
 # 等价于 export MELIS_BASE=... && source sdk/d1s-melis/melis-env.sh
 
-# 3. 选择工程
+# 4. 选择工程
 cd "$MELIS_DIR"
 lunch d1s-wireless-disk     # 或 d1s-nezha
 
-# 4. 编译
+# 5. 编译
 make -j$(nproc)             # env 内的 make 会打印耗时
 
-# 5. 打包（默认 SPI NOR）
+# 6. 打包（默认 SPI NOR）
 pack
 # pack -a nand   # SPI NAND
 # pack -a card   # SD 卡

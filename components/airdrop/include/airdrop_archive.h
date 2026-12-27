@@ -27,12 +27,20 @@ int airdrop_cpio_write(const struct airdrop_byte_sink *sink, uint64_t *written,
                        const void *data, size_t len);
 int airdrop_cpio_end(const struct airdrop_byte_sink *sink, uint64_t *written);
 
+/* Measured Apple DvZip record grain. */
+#define AIRDROP_DVZIP_GRAIN (128u * 1024u)
+
 struct airdrop_dvzip_writer {
     struct airdrop_byte_sink sink;
-    uint8_t block[65536];
+    uint8_t block[AIRDROP_DVZIP_GRAIN];
     size_t used;
     bool failed;
 };
+
+/* Exact length of the CPIO archive airdrop_cpio_begin/write/end will emit. */
+uint64_t airdrop_cpio_total_len(const char *filename, uint64_t size);
+/* Exact wire length of the deterministic stored-zlib DvZip body. */
+uint64_t airdrop_dvzip_body_len(uint64_t archive_len);
 
 int airdrop_dvzip_writer_init(struct airdrop_dvzip_writer *w,
                               const struct airdrop_byte_sink *sink);
