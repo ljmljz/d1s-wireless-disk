@@ -6,12 +6,12 @@
 - 设备通过 Web/API 把文件反向隔空投送给 iPhone
 - BLE 广播负责被 Apple 设备发现/唤醒，AWDL 负责实际传输
 
-> **最新状态（2026-12-26，详细数据见 [docs/07-performance.md](docs/07-performance.md) §0）**
+> **最新状态（2026-12-27，详细数据见 [docs/07-performance.md](docs/07-performance.md) §0）**
 >
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
 > | **RX（iPhone → D1s）** | **7.970 s / 11.020 MB/s** | exp315 | 80 MB `IMG_4274.MOV`（87,820,487 B），`/Upload -> HTTP/1.1 200 elapsed_ms=7970`，`commit=1 rc=0`；`total_MBps=12.09`、`open_MBps=12.87`（全程 15 槽、`open_pct=93%`）；server 2.83 s、main 1.50 s、RX 1.52 s、SD 1.54 s；`ip_chk=0/10772`；单次样本，100 MB × 5 次稳定验收仍待做 |
-> | **RX（RTL8822CU `0bda:c82c`）** | **10.200 s / 8.610 MB/s**（perf `total=9.40`、`open=9.96`） | exp328 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + **8×32 KiB 异步 bulk-IN URB 环 + `rxagg_size=0x05`/timeout `0x20`**：exp328 9–15 槽（`slots_avg=14.70`、`open_pct=94%`），`elapsed_ms=10200`、`commit=1 rc=0`、`usb rx_ok=6524 max_len=23052 crc=0/timeouts=0`、`rx_retry=5708/31332`；main 1.68 s、RX 1.73 s、SD 1.54 s、server 2.95 s、`idle=23%`；exp327 首测（5–15 槽、`open_pct=69%`）`open_MBps=9.91`、13.930 s / 6.304 MB/s；较 exp324（13.110 s / 6.699 MB/s、`open=7.85`）主文件 +28.5%、`open_MBps` +26.9%；exp322 旧同步路径 0x05/32 KB 反例已被取代 |
+> | **RX（RTL8822CU `0bda:c82c`）** | **10.070 s / 8.72 MB/s**（perf `total=9.58`、`open=10.17`） | exp330/332 | `RTL_WIFI_DRIVER=8822cu` 统一栈 + 16 槽异步 bulk-OUT + **8×32 KiB 异步 bulk-IN URB 环 + `rxagg_size=0x05`/timeout `0x20`**，并提交**无锁 SPSC RX 环（`MelisRxRing`）+ 跳过 ACK/BA 解析（`dcfg.rx.skip_ack_ba=true`）+ RX 描述符 TSFL seqlock**：exp330 15/15 槽 `elapsed_ms=10070`、`commit=1 rc=0`、`usb rx_ok=6657 max_len=22916`、`rxretry ... ctrl=0`（原 38421）；exp332 `main tsf_ms=330→15`、`open_MBps=10.04`；exp328 基线为 10.200 s / 8.610 MB/s（`total=9.40`、`open=9.96`、`rx_retry=5708/31332`）；BT 共存自动切换/暂停（exp340/341）无收益已回退 |
 > | **TX（D1s → iPhone）** | **12.557 s / 6.931 MB/s** | exp297 | 同文件 `/Upload header → last progress`；upload end 13.712 s / 6.405 MB/s，全程 15 槽、`ba_holes=0`；单次样本 |
 > | **TX（RTL8822CU `0bda:c82c`）** | **17.116 s / 5.085 MB/s**（upload end 18.435 s / 4.764 MB/s） | exp326 | 修复 `rtl8822cu_dev_tx_frames()` TX batch 上限 16→32（与 `TX_BATCH_MAX=32` 对齐，修复 exp325 静默丢帧导致传输失败）后 80 MB 发送成功、iPhone 确认接收；`asend` 总耗时 21.360 s / 4.111 MB/s，15 槽；`tx=63264 txfail=0`、`txstats failed=0 inflight=0`、发送期 `ba_holes` 271→313（max 12）；`ce_ms=1227`、`ghash_ms=1555`、`sw_ms=0`、`tls_wait_ms=5633` |
 >

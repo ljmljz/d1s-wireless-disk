@@ -394,6 +394,18 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
                                       f.drvinfo_size, f.shift, parse_aborts);
         break;
       }
+      /* RX desc word2 BIT(28) = FW C2H report, not an 802.11 frame. During
+       * concurrent TX+RX the FW emits one small C2H per TX, so tag them for
+       * the packetProcessor (which skips C2H) instead of surfacing a flood
+       * of short "frames". Same check the coex drain uses. */
+      const bool is_c2h = (data[off + 11] & 0x10) != 0;
+      if (_cfg.rx.skip_ack_ba && !is_c2h && f.frame_len >= 2 &&
+          (f.frame[0] == 0x94u || f.frame[0] == 0xd4u)) {
+        if (f.next_offset == 0)
+          break;
+        off += f.next_offset;
+        continue;
+      }
       if (_packetProcessor) {
         Packet p{};
         p.RxAtrib.pkt_len = static_cast<uint16_t>(f.frame_len);
@@ -405,11 +417,6 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
         p.RxAtrib.ppdu_cnt = f.ppdu_cnt;
         p.RxAtrib.drvinfo_sz = static_cast<uint8_t>(f.drvinfo_size);
         p.RxAtrib.shift_sz = f.shift;
-        /* RX desc word2 BIT(28) = FW C2H report, not an 802.11 frame. During
-         * concurrent TX+RX the FW emits one small C2H per TX, so tag them for
-         * the packetProcessor (which skips C2H) instead of surfacing a flood
-         * of short "frames". Same check the coex drain uses. */
-        bool is_c2h = (data[off + 11] & 0x10) != 0;
         p.RxAtrib.pkt_rpt_type = is_c2h ? RX_PACKET_TYPE::C2H_PACKET
                                         : RX_PACKET_TYPE::NORMAL_RX;
         /* CCX TX report (DEVOURER_TX_REPORT / SPE_RPT feedback): the halmac

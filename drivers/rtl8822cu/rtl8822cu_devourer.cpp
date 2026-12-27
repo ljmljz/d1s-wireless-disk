@@ -359,6 +359,11 @@ struct rtl8822cu_dev {
     uint64_t last_tsf_us = 0;
     uint64_t last_tsf_host_us = 0;
     uint64_t last_tsf_try_us = 0;
+    /* RX-descriptor 1 MHz TSF domain (published by the RX thread, seqlock). */
+    bool have_rx_tsf = false;
+    uint32_t last_rx_tsfl = 0;
+    uint64_t last_rx_host_us = 0;
+    uint32_t rx_tsf_seq = 0;
 
     explicit rtl8822cu_dev(Logger_t l) : logger(std::move(l)) {}
 };
@@ -404,7 +409,9 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
         memcmp(data + 4, dev->rx_data_filter, 6) != 0)
         is_data = false;
 
-    std::lock_guard<std::mutex> lk(dev->rx_mu);
+    /* Single producer (RX thread): the ring itself is SPSC lock-free, and the
+     * remaining fields below are diagnostic counters. Avoid taking rx_mu per
+     * frame; readers tolerate an in-flight counter snapshot. */
     dev->rx_frames_total++;
     if (packet.RxAtrib.paggr)
         dev->rx_paggr_total++;
@@ -463,7 +470,7 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
                     dev->rx_snr_max = s;
             }
         }
-        dev->rx_data_frames++;
+        __atomic_add_fetch(&dev->rx_data_frames, 1, __ATOMIC_RELAXED);
         dev->rx_data_bytes += len;
         if (dev->rx_last_data_us && slot.enq_us >= dev->rx_last_data_us) {
             uint64_t gap = slot.enq_us - dev->rx_last_data_us;
@@ -495,7 +502,17 @@ void enqueue_rx(rtl8822cu_dev *dev, const Packet &packet) {
         dev->rx_last_data_tsfl = slot.tsfl;
         dev->rx_last_data_tsfl_valid = true;
     }
+    const uint32_t slot_tsfl = slot.tsfl;
+    const uint64_t slot_enq = slot.enq_us;
     dev->rx_dropped += dev->rxq->push(slot, data);
+    if (slot_tsfl) {
+        uint32_t seq = __atomic_load_n(&dev->rx_tsf_seq, __ATOMIC_RELAXED);
+        __atomic_store_n(&dev->rx_tsf_seq, seq + 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&dev->last_rx_tsfl, slot_tsfl, __ATOMIC_RELAXED);
+        __atomic_store_n(&dev->last_rx_host_us, slot_enq, __ATOMIC_RELAXED);
+        __atomic_store_n(&dev->have_rx_tsf, true, __ATOMIC_RELAXED);
+        __atomic_store_n(&dev->rx_tsf_seq, seq + 2u, __ATOMIC_RELEASE);
+    }
     if (dev->rxq->size() > dev->rxq_max_depth)
         dev->rxq_max_depth = static_cast<uint32_t>(dev->rxq->size());
 }
@@ -540,10 +557,31 @@ rtw_err_t raw_get_tsf(void *priv, uint64_t *tsf_us) {
     auto *dev = static_cast<rtl8822cu_dev *>(priv);
     if (!dev || !dev->radio || !tsf_us)
         return RTW_EINVAL;
-    /* Cache a hardware TSF read for 50 ms and extrapolate with the host
-     * monotonic clock; the AWDL main loop polls every ~10 ms and hammering
-     * EP0 100x/s alongside RX/BT traffic wedges slow USB passthroughs. */
     uint64_t now = host_monotonic_us();
+    /* Prefer the RX descriptor 1 MHz clock: awdl_sched_learn stamps peer
+     * timing from RxAtrib.tsfl and the main loop calls get_tsf() every
+     * iteration. Seqlock read avoids the per-50ms EP0 ReadTsf() control
+     * transfer that used to block the main thread ~1.5 ms at a time. */
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&dev->rx_tsf_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u)
+            continue;
+        if (!__atomic_load_n(&dev->have_rx_tsf, __ATOMIC_RELAXED))
+            break;
+        uint32_t tsfl = __atomic_load_n(&dev->last_rx_tsfl,
+                                        __ATOMIC_RELAXED);
+        uint64_t host = __atomic_load_n(&dev->last_rx_host_us,
+                                        __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&dev->rx_tsf_seq, __ATOMIC_RELAXED);
+        if (s1 != s2)
+            continue;
+        uint64_t elapsed = now >= host ? now - host : 0;
+        *tsf_us = static_cast<uint64_t>(tsfl) + elapsed;
+        return RTW_OK;
+    }
+    /* No RX frame yet: cache hardware port TSF for 50 ms; the AWDL main loop
+     * polls every ~10 ms and hammering EP0 alongside RX/BT wedges slow USB. */
     if (dev->have_tsf && now >= dev->last_tsf_host_us &&
         now - dev->last_tsf_host_us < 50000) {
         *tsf_us = dev->last_tsf_us + (now - dev->last_tsf_host_us);
@@ -757,6 +795,9 @@ extern "C" struct rtl8822cu_dev *rtl8822cu_dev_open(
      * permanent 802.11 sequence holes that TCP can only repair end-to-end.
      * Keeping RCR strict lets the sender retransmit at the MAC layer. */
     dcfg.rx.keep_corrupted = dev->keep_corrupted;
+    /* Drop ACK/BA control frames in the driver parse loop: they are diagnostic
+     * only (autonomous hardware ACK/BA), ~35% of received frames on 8822CU. */
+    dcfg.rx.skip_ack_ba = true;
     /* Match the vendor USB2.0 RX-DMA aggregation default (size 5 / ~20 KiB,
      * timeout 0x20) and the 8852CU 32 KiB URB ring; 16 KiB URBs truncate/span
      * larger aggregates across USB transfers and break the next_offset walk. */
@@ -907,33 +948,34 @@ extern "C" int rtl8822cu_dev_poll(struct rtl8822cu_dev *dev) {
     if (!dev->rxq)
         return 0;
     int delivered = 0;
+    uint64_t frames_done = 0;
+    uint64_t delay_sum = 0;
+    uint64_t delay_max = 0;
+    const uint64_t poll_now = host_monotonic_us();
     for (uint32_t i = 0; i < kMaxPollFrames; i++) {
         RxSlot slot;
         const uint8_t *frame = nullptr;
-        rtl8822cu_rx_cb cb = nullptr;
-        void *ctx = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(dev->rx_mu);
-            if (!dev->rxq->peek(slot, &frame))
-                break;
-            uint64_t now = host_monotonic_us();
-            uint64_t delay = now >= slot.enq_us ? now - slot.enq_us : 0;
-            dev->poll_frames++;
-            dev->poll_delay_sum_us += delay;
-            if (delay > dev->poll_delay_max_us)
-                dev->poll_delay_max_us = delay;
-            cb = dev->rx_cb;
-            ctx = dev->rx_ctx;
-        }
+        if (!dev->rxq->peek(slot, &frame))
+            break;
+        uint64_t delay = poll_now >= slot.enq_us ? poll_now - slot.enq_us : 0;
+        frames_done++;
+        delay_sum += delay;
+        if (delay > delay_max)
+            delay_max = delay;
+        rtl8822cu_rx_cb cb = dev->rx_cb;
+        void *ctx = dev->rx_ctx;
         if (cb) {
             cb(frame, slot.len, slot.rssi, slot.tsfl,
                slot.rate, slot.bw, slot.ampdu, ctx);
             delivered++;
         }
-        {
-            std::lock_guard<std::mutex> lk(dev->rx_mu);
-            dev->rxq->consume();
-        }
+        dev->rxq->consume();
+    }
+    if (frames_done) {
+        dev->poll_frames += frames_done;
+        dev->poll_delay_sum_us += delay_sum;
+        if (delay_max > dev->poll_delay_max_us)
+            dev->poll_delay_max_us = delay_max;
     }
     return delivered;
 }
