@@ -1058,38 +1058,34 @@ extern "C" int rtl8822cu_dev_tx_frames(struct rtl8822cu_dev *dev,
     if (count > 32)
         count = 32;
     try {
-        std::vector<std::vector<uint8_t>> packets;
-        std::vector<TxPacketView> views;
-        packets.reserve(static_cast<size_t>(count));
-        views.reserve(static_cast<size_t>(count));
+        RtlJaguar3Device::RawTxFrame raw[32];
+        int n = 0;
         for (int i = 0; i < count; i++) {
             if (!frames[i] || !lens[i])
                 break;
-            const devourer::TxMode &mode =
+            const devourer::TxMode *mode =
                 (dev->data_tx_mode_enabled &&
                  is_unicast_data_frame(frames[i], lens[i]))
-                    ? dev->data_tx_mode
-                    : dev->tx_mode;
-            std::vector<uint8_t> pkt =
-                devourer::build_stream_radiotap(mode, false);
-            const uint8_t *p = static_cast<const uint8_t *>(frames[i]);
-            pkt.insert(pkt.end(), p, p + lens[i]);
-            packets.push_back(std::move(pkt));
+                    ? &dev->data_tx_mode
+                    : &dev->tx_mode;
+            raw[n].data = static_cast<const uint8_t *>(frames[i]);
+            raw[n].len = lens[i];
+            raw[n].mode = mode;
+            n++;
         }
-        if (packets.empty())
+        if (!n)
             return 0;
-        for (auto &pkt : packets)
-            views.push_back(TxPacketView{ pkt.data(), pkt.size() });
         if (auto base_tag = dev->radio->NextTxReportTag()) {
             uint64_t submit_us = host_monotonic_us();
             std::lock_guard<std::mutex> lk(dev->txr_mu);
-            for (size_t i = 0; i < packets.size(); i++) {
+            for (int i = 0; i < n; i++) {
                 uint8_t tag = static_cast<uint8_t>((*base_tag + i) & 0xffu);
                 dev->txr_submit_us[tag] = submit_us;
                 dev->txr_tag_kind[tag] = 2; /* bridge TX batch (TCP ACK) */
             }
         }
-        size_t sent = dev->radio->send_packets(views.data(), views.size());
+        auto *jaguar = static_cast<RtlJaguar3Device *>(dev->radio);
+        size_t sent = jaguar->send_raw_frames(raw, static_cast<size_t>(n));
         return static_cast<int>(sent);
     } catch (...) {
         return -1;

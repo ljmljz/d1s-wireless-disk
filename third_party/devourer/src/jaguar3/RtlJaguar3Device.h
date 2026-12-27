@@ -77,6 +77,16 @@ public:
    * count in DMA_TXAGG_NUM (see src/TxAggPlan.h). Falls back to the per-frame
    * loop when the knob is off. */
   size_t send_packets(const TxPacketView *pkts, size_t count) override;
+  /* Raw 802.11 TX without the radiotap build/parse round-trip: each frame
+   * carries its TxMode directly and is packed into the same 3-block USB URBs
+   * as send_packets. Used by the bridge TX batch path to avoid per-frame
+   * radiotap/vector allocations and one full-frame copy. */
+  struct RawTxFrame {
+    const uint8_t *data;
+    size_t len;
+    const devourer::TxMode *mode; /* per-frame mode, null -> runtime default */
+  };
+  size_t send_raw_frames(const RawTxFrame *frames, size_t count);
   /* Hardware ACK responder (IRadio contract; src/AckResponder.h). */
   bool SetAckResponder(const devourer::MacAddr &mac) override;
   /* The TX/beacon register witness — see the definition. Read-only; safe to
@@ -321,6 +331,14 @@ private:
    * queue mid-run. */
   size_t build_tx_block(const uint8_t *packet, size_t length, uint8_t *out,
                         uint8_t pkt_offset, const devourer::AmpduMode &am);
+  /* Shared TXDMA block builder for raw 802.11 frames: build_tx_block parses
+   * radiotap then calls this; send_raw_frames supplies TxMode fields directly. */
+  size_t build_tx_block_fields(const uint8_t *dot11, size_t frame_len,
+                               uint8_t fixed_rate, uint8_t sgi, uint8_t ldpc,
+                               uint8_t stbc, ChannelWidth_t bwidth, bool no_agg,
+                               uint8_t pwr_type, uint8_t *out,
+                               uint8_t pkt_offset,
+                               const devourer::AmpduMode &am);
   /* The QSEL build_tx_block will stamp on this buffer, WITHOUT building it,
    * so send_packets can end a URB run at an endpoint change before anything
    * is built - build_tx_block has side effects (the CCX report tag, a
