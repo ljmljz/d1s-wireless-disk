@@ -36,9 +36,11 @@ extern "C" void airdrop_run(void)
         char arg8[] = "--width";
         char arg9[] = "80";
         char arg10[] = "--tx-ampdu";
+        char arg11[] = "--tx-report";
+        char arg12[] = "1";
         char *args[] = { arg0, arg1, arg2, arg3, arg4, arg5,
-                         arg6, arg7, arg8, arg9, arg10, nullptr };
-        (void)main(11, args);
+                         arg6, arg7, arg8, arg9, arg10, arg11, arg12, nullptr };
+        (void)main(13, args);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[airdropd] fatal exception: %s\n", e.what());
     } catch (...) {

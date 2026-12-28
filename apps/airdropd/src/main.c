@@ -21,7 +21,61 @@
 #include "ui.h"
 #include "wifi_mgmt.h"
 
-#if defined(RTL8852CU_DRIVER)
+#if defined(RTL8822CS_DRIVER)
+#include "rtl8822cs_devourer.h"
+#include "rtl8822cs_os.h"
+#include "rtl8822cs_bt_melis.h"
+#include "rtl8822cs_sdio_melis.h"
+#define RTL_WIFI_CHIP_NAME        "RTL8822CS"
+#define RTL_WIFI_DEFAULT_PID      0x0000
+#define RTL_WIFI_DEFAULT_PID_STR  "0000"
+#define RTL_WIFI_DEFAULT_BT_FW    "/mnt/D/rtl8822cs_fw.bin"
+#define RTL_WIFI_BT_ROM_VERSION   0
+/* Keep the shared AirDrop application logic on the selected driver's API. */
+#define rtl8822cu_dev                    rtl8822cs_dev
+#define rtl8822cu_dev_config             rtl8822cs_dev_config
+#define rtl8822cu_dev_info               rtl8822cs_dev_info
+#define rtl8822cu_dev_rx_timing          rtl8822cs_dev_rx_timing
+#define rtl8822cu_dev_tx_report_stats    rtl8822cs_dev_tx_report_stats
+#define rtl8822cu_dev_open               rtl8822cs_dev_open
+#define rtl8822cu_dev_close              rtl8822cs_dev_close
+#define rtl8822cu_dev_bind_raw           rtl8822cs_dev_bind_raw
+#define rtl8822cu_dev_poll               rtl8822cs_dev_poll
+#define rtl8822cu_dev_set_rx             rtl8822cs_dev_set_rx
+#define rtl8822cu_dev_rx_dropped         rtl8822cs_dev_rx_dropped
+#define rtl8822cu_dev_get_info           rtl8822cs_dev_get_info
+#define rtl8822cu_dev_get_mac            rtl8822cs_dev_get_mac
+#define rtl8822cu_dev_get_tsf            rtl8822cs_dev_get_tsf
+#define rtl8822cu_dev_set_channel        rtl8822cs_dev_set_channel
+#define rtl8822cu_dev_tx_frame           rtl8822cs_dev_tx_frame
+#define rtl8822cu_dev_tx_frames          rtl8822cs_dev_tx_frames
+#define rtl8822cu_dev_tx_inflight        rtl8822cs_dev_tx_inflight
+#define rtl8822cu_dev_tx_stats           rtl8822cs_dev_tx_stats
+#define rtl8822cu_dev_rx_agg_stats       rtl8822cs_dev_rx_agg_stats
+#define rtl8822cu_dev_rx_timing_stats    rtl8822cs_dev_rx_timing_stats
+#define rtl8822cu_dev_set_rx_data_filter rtl8822cs_dev_set_rx_data_filter
+#define rtl8822cu_dev_get_cca            rtl8822cs_dev_get_cca
+#define rtl8822cu_dev_set_cca            rtl8822cs_dev_set_cca
+#define rtl8822cu_dev_set_tx_power_offset rtl8822cs_dev_set_tx_power_offset
+#define rtl8822cu_dev_set_ack_responder  rtl8822cs_dev_set_ack_responder
+#define rtl8822cu_dev_bt_coex_shared     rtl8822cs_dev_bt_coex_shared
+#define rtl8822cu_dev_set_ampdu_mode     rtl8822cs_dev_set_ampdu_mode
+#define rtl8822cu_dev_set_mac_loopback   rtl8822cs_dev_set_mac_loopback
+#define rtl8822cu_dev_read_reg32         rtl8822cs_dev_read_reg32
+#define rtl8822cu_dev_rx_err_stats       rtl8822cs_dev_rx_err_stats
+#define rtl8822cu_dev_accept_block_ack   rtl8822cs_dev_accept_block_ack
+#define rtl8822cu_bt_melis               rtl8822cs_bt_melis
+#define rtl8822cu_bt_melis_config        rtl8822cs_bt_melis_config
+#define rtl8822cu_bt_melis_open          rtl8822cs_bt_melis_open
+#define rtl8822cu_bt_melis_close         rtl8822cs_bt_melis_close
+#define rtl8822cu_bt_melis_fw_loaded     rtl8822cs_bt_melis_fw_loaded
+#define rtl8822cu_bt_melis_fw_status     rtl8822cs_bt_melis_fw_status
+#define rtl8822cu_bt_melis_hci_ops       rtl8822cs_bt_melis_hci_ops
+#define rtl8822cu_usb_melis_init         rtl8822cs_sdio_melis_init
+#define rtl8822cu_usb_melis_wifi_present rtl8822cs_sdio_melis_wifi_present
+#define rtl8822cu_usb_melis_bt_present   rtl8822cs_sdio_melis_bt_present
+#define rtl8822cu_usb_melis_reset        rtl8822cs_sdio_melis_reset
+#elif defined(RTL8852CU_DRIVER)
 #include "rtl8852cu_devourer.h"
 #include "rtl8852cu_os.h"
 #include "rtl8852cu_bt_melis.h"
@@ -1993,7 +2047,11 @@ int main(int argc, char **argv)
 {
     struct airdrop_config cfg = {
         .device_name = RTL_WIFI_CHIP_NAME "-Drop",
+#if defined(RTL8822CS_DRIVER)
+        .save_dir = "/ram/airdrop",
+#else
         .save_dir = "/mnt/E/airdrop",
+#endif
         .max_file_mb = 4096,
         .allow_everyone = true,
         .enable_send = true,

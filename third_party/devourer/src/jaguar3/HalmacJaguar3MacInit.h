@@ -35,6 +35,10 @@ public:
   /* init_usb_cfg_88xx: USB RX-DMA mode + burst (REG_RXDMA_MODE) + TX drop-data.
    * Required for the chip to push RX frames to the bulk-IN endpoint. */
   void init_usb_cfg();
+  /* SDIO RX aggregation (cfg_sdio_rx_agg_88xx, DMA mode + vendor defaults). */
+  void init_sdio_rx_agg();
+  /* SDIO-local interface config (init_sdio_cfg_88xx). */
+  void init_sdio_cfg();
   /* Optional overrides for the USB RX aggregation threshold/timeout (0 keeps
    * the compiled default). Must be called before init_usb_cfg(). */
   void set_usb_rx_agg(int size, int timeout) {
@@ -53,6 +57,7 @@ public:
   uint16_t rsvd_boundary() const { return _rsvd_boundary; }
 
 private:
+  void leave_sdio_suspend();
   bool init_trx_cfg();
   bool priority_queue_cfg();
   void init_h2c();

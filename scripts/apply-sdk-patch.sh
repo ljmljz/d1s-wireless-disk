@@ -9,6 +9,8 @@
 #   04-board-project.patch     board configs/kernel.lds/src Makefile/cert
 #   05-nor-boot-sd-storage.patch 16 MiB NOR bootA, NOR UDISK -> NORUDISK,
 #                               SD bootcard MBR parsing for /mnt/E on NOR boot
+#   06-rtl8822cs-sdio.patch    SDIO card detection on SDC0, RTL8822CS build
+#                              branch, RAMFS mount for memory-only testing
 # All new AirDrop/driver/vendor source files are copied directly from this
 # repository instead of being embedded in one huge patch.
 #
@@ -27,12 +29,13 @@ PATCHES=(
 )
 PROJECT_PATCH="${PATCH_DIR}/04-board-project.patch"
 NOR_PATCH="${PATCH_DIR}/05-nor-boot-sd-storage.patch"
+RTL8822CS_PATCH="${PATCH_DIR}/06-rtl8822cs-sdio.patch"
 EXPECTED_BASE="b289fdae3e6245c3f185259903c91e7db204cfb5"
 MARKER_NAME="rtl8852cu-sdk-nor-boot.applied"
 PROJECT_DIR="projects/d1s-wireless-disk"
 BASE_PROJECT="projects/d1s-nezha"
 
-for f in "${PATCHES[@]}" "${PROJECT_PATCH}" "${NOR_PATCH}"; do
+for f in "${PATCHES[@]}" "${PROJECT_PATCH}" "${NOR_PATCH}" "${RTL8822CS_PATCH}"; do
     [ -f "${f}" ] || { echo "patch not found: ${f}" >&2; exit 2; }
 done
 if ! git -C "${MELIS_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -110,6 +113,7 @@ PY
 
 apply_patch_if_needed "${PROJECT_PATCH}"
 apply_patch_if_needed "${NOR_PATCH}"
+apply_patch_if_needed "${RTL8822CS_PATCH}"
 
 # Copy project sources from the top-level repository tree.  The SDK project
 # flattens several top-level directories into src/ and src/airdrop/.
@@ -173,6 +177,17 @@ for name in ("board_led.c", "board_led.h", "serial_upgrade.c",
              "rtl8822cu_awdl.c", "rtl8822cu_usb_melis.c",
              "rtl8822cu_usb_melis.h"):
     copy_file(root / "drivers/rtl8822cu/port" / name, src / name)
+
+# Standalone RTL8822CS (SDIO/Jaguar3) driver and its SDIO firmware.
+for name in ("rtl8822cs_devourer.cpp", "rtl8822cs_devourer.h"):
+    copy_file(root / "drivers/rtl8822cs" / name, src / name)
+for name in ("melis_rx_ring.h", "rtl8822cs_sdio.c", "rtl8822cs_sdio.h",
+             "rtl8822cs_sdio_melis.h", "rtl8822cs_os.h",
+             "rtl8822cs_awdl.c", "rtl8822cs_bt_melis.c",
+             "rtl8822cs_bt_melis.h"):
+    copy_file(root / "drivers/rtl8822cs/port" / name, src / name)
+for name in ("rtl8822cs_fw.c", "rtl8822cs_fw.h"):
+    copy_file(root / "drivers/rtl8822cs/firmware" / name, src / name)
 
 # The Melis compat in.h with IPv6 multicast guards lives in cxx_compat.
 copy_file(root / "drivers/rtl8822cu/port/cxx_compat/netinet/in.h",

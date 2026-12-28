@@ -9,8 +9,12 @@
 
 #include "FrameParserJaguar3.h"
 #include "HalmacJaguar3Regs.h"
-#if defined(DEVOURER_HAVE_JAGUAR3_8822C)
+#if defined(DEVOURER_HAVE_JAGUAR3_8822C) && \
+    !defined(DEVOURER_HAVE_JAGUAR3_8822CS)
 #include "hal8822c_fw.h" /* array_mp_8822c_fw_nic[] + _len */
+#endif
+#if defined(DEVOURER_HAVE_JAGUAR3_8822CS)
+#include "rtl8822cs_fw.h" /* SDIO variant 8822C NIC firmware */
 #endif
 #if defined(DEVOURER_HAVE_JAGUAR3_8822E)
 #include "hal8822e_fw.h" /* array_mp_8822e_fw_nic[] + _len */
@@ -43,7 +47,12 @@ bool HalmacJaguar3Fw::download_default_firmware() {
   if (_variant == ChipVariant::C8822E)
     return download_firmware(array_mp_8822e_fw_nic, array_mp_8822e_fw_nic_len);
 #endif
-#if defined(DEVOURER_HAVE_JAGUAR3_8822C)
+#if defined(DEVOURER_HAVE_JAGUAR3_8822CS)
+  if (_device.is_sdio())
+    return download_firmware(rtl8822cs_fw_nic, rtl8822cs_fw_nic_len);
+#endif
+#if defined(DEVOURER_HAVE_JAGUAR3_8822C) && \
+    !defined(DEVOURER_HAVE_JAGUAR3_8822CS)
   return download_firmware(array_mp_8822c_fw_nic, array_mp_8822c_fw_nic_len);
 #else
   _logger->error("Jaguar3: no firmware image compiled for this chip variant");
@@ -198,10 +207,12 @@ bool HalmacJaguar3Fw::send_fw_page(uint16_t pg_addr, const uint8_t *chunk,
   SET_TX_DESC_TXPKTSIZE_8822C(d, size);
   SET_TX_DESC_OFFSET_8822C(d, static_cast<uint32_t>(TXDESC_SIZE_8822C));
   SET_TX_DESC_QSEL_8822C(d, QSEL_BEACON);
-  SET_TX_DESC_USE_RATE_8822C(d, 1);
-  SET_TX_DESC_DATARATE_8822C(d, 0); /* lowest rate */
-  SET_TX_DESC_DISDATAFB_8822C(d, 1);
-  SET_TX_DESC_LS_8822C(d, 1);
+  if (!_device.is_sdio()) {
+    SET_TX_DESC_USE_RATE_8822C(d, 1);
+    SET_TX_DESC_DATARATE_8822C(d, 0); /* lowest rate */
+    SET_TX_DESC_DISDATAFB_8822C(d, 1);
+    SET_TX_DESC_LS_8822C(d, 1);
+  }
   if (beacon_desc) {
     /* A real beacon-TX descriptor (rtw_tx_rsvd_page_pkt_info_update, RSVD_BEACON):
      * broadcast, hardware sequence numbering, qsel-seq disabled — without these

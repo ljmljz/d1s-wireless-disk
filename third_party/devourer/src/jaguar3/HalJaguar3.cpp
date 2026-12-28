@@ -149,7 +149,10 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
    * was 0 during the pre-queue-init FW stage, so a beacon rsvd-page download
    * would otherwise target page 0 instead of the real boundary. */
   _fw.set_rsvd_boundary(_macinit.rsvd_boundary());
-  _macinit.init_usb_cfg();         /* USB RX-DMA mode — RX delivery to bulk-IN */
+  if (_device.is_sdio())
+    _macinit.init_sdio_rx_agg();   /* SDIO DMA RX aggregation */
+  else
+    _macinit.init_usb_cfg();       /* USB RX-DMA mode — RX delivery to bulk-IN */
   _macinit.enable_bb_rf(true);     /* set_hw_value(EN_BB_RF) */
   timer.stage("usb_cfg_bbrf");
   apply_bb_rf_agc_tables(&timer);  /* init_phy: BB + AGC + RF tables */
@@ -167,6 +170,8 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
   bf_init();                       /* rtl8822c_phy_bf_init (rtl8822c_halinit.c) */
   monitor_rx_cfg();                /* devourer monitor-mode RX enable */
   enable_tx_path();                /* enable OFDM/CCK TX block (gates on-air TX) */
+  if (_device.is_sdio())
+    _macinit.init_sdio_cfg();      /* SDIO-local TX_CTRL setup */
   timer.stage("bf_rx_tx_cfg");
   timer.total();
   _logger->info("Jaguar3: bring-up complete");
@@ -901,12 +906,14 @@ namespace {
  * (TRANS_CARDDIS_TO_CARDEMU_8822C + TRANS_CARDEMU_TO_ACT_8822C), keeping the
  * USB/ALL-interface entries (PCI/SDIO-only steps dropped). Each step is a
  * read-modify-write or a poll on an 8-bit MAC register. */
-enum PwrCmd { PC_WRITE, PC_POLL, PC_END };
+enum PwrCmd { PC_WRITE, PC_POLL, PC_SDIO_WRITE, PC_SDIO_POLL, PC_END };
 struct PwrCfg { uint16_t off; uint8_t cmd; uint8_t msk; uint8_t val; };
 constexpr uint8_t B(int n) { return static_cast<uint8_t>(1u << n); }
 
 const PwrCfg kPwrOn8822cUsb[] = {
-    /* --- card-disable -> card-emulation --- */
+    /* --- card-disable -> card-emulation (SDIO-local suspend/resume) --- */
+    {0x0086, PC_SDIO_WRITE, B(0), 0},
+    {0x0086, PC_SDIO_POLL, B(1), B(1)},
     {0x002E, PC_WRITE, B(2), B(2)},
     {0x002D, PC_WRITE, B(0), 0},
     {0x007F, PC_WRITE, B(7), 0},
@@ -958,13 +965,30 @@ const PwrCfg kPwrOff8822cUsb[] = {
     {0x0081, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), 0},
     {0x0090, PC_WRITE, B(1), 0},
     {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4)), B(3)},
+    {0x0086, PC_SDIO_WRITE, B(0), B(0)},
     {0, PC_END, 0, 0},
 };
 } /* namespace */
 
 void HalJaguar3::power_off() {
   for (const PwrCfg *p = kPwrOff8822cUsb; p->cmd != PC_END; ++p) {
-    if (p->cmd == PC_WRITE) {
+    if (p->cmd == PC_SDIO_WRITE || p->cmd == PC_SDIO_POLL) {
+      if (!_device.is_sdio())
+        continue;
+      if (p->cmd == PC_SDIO_WRITE) {
+        uint8_t v = _device.sdio_local_read8(p->off);
+        v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+        _device.sdio_local_write8(p->off, v);
+      } else {
+        uint32_t cnt = 2000;
+        while ((_device.sdio_local_read8(p->off) & p->msk) !=
+               (p->val & p->msk)) {
+          if (--cnt == 0)
+            break;
+          std::this_thread::sleep_for(std::chrono::microseconds(10));
+        }
+      }
+    } else if (p->cmd == PC_WRITE) {
       uint8_t v = _device.rtw_read8(p->off);
       v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
       _device.rtw_write8(p->off, v);
@@ -981,10 +1005,39 @@ void HalJaguar3::power_off() {
 }
 
 void HalJaguar3::power_on() {
+  uint32_t himr_backup = 0;
+  const bool sdio = _device.is_sdio();
+  if (sdio) {
+    /* mac_pwr_switch_sdio_8822c: wake from 32K if FW still owns the MAC and
+     * mask SDIO interrupts across the power sequence. */
+    uint8_t rpwm = _device.sdio_local_read8(0x0080);
+    if (_device.rtw_read16(0x0080) == 0xC078u)
+      _device.sdio_local_write8(0x0080,
+                                static_cast<uint8_t>((rpwm ^ 0x80u) & 0x80u));
+    himr_backup = _device.sdio_local_read32(0x0014);
+    _device.sdio_local_write32(0x0014, 0);
+  }
   /* Reset the MAC from any prior state (e.g. kernel-left active) first. */
   power_off();
   for (const PwrCfg *p = kPwrOn8822cUsb; p->cmd != PC_END; ++p) {
-    if (p->cmd == PC_WRITE) {
+    if (p->cmd == PC_SDIO_WRITE || p->cmd == PC_SDIO_POLL) {
+      if (!sdio)
+        continue;
+      if (p->cmd == PC_SDIO_WRITE) {
+        uint8_t v = _device.sdio_local_read8(p->off);
+        v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+        _device.sdio_local_write8(p->off, v);
+      } else {
+        uint32_t cnt = 5000;
+        while ((_device.sdio_local_read8(p->off) & p->msk) !=
+               (p->val & p->msk)) {
+          if (--cnt == 0)
+            throw std::runtime_error(
+                "Jaguar3: SDIO power-on poll timeout (chip not responding)");
+          std::this_thread::sleep_for(std::chrono::microseconds(10));
+        }
+      }
+    } else if (p->cmd == PC_WRITE) {
       uint8_t v = _device.rtw_read8(p->off);
       v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
       _device.rtw_write8(p->off, v);
@@ -998,6 +1051,8 @@ void HalJaguar3::power_on() {
       }
     }
   }
+  if (sdio)
+    _device.sdio_local_write32(0x0014, himr_backup);
   _logger->info("Jaguar3: power-on sequence complete (card active)");
 }
 

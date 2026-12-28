@@ -1,0 +1,142 @@
+--- a/ekernel/drivers/hal/source/sdmmc/test.c
++++ b/ekernel/drivers/hal/source/sdmmc/test.c
+@@ -101,17 +101,29 @@
+ 		}
+ 		
+ 		printf("card debug mask %x\n", sdmmc_test->card->debug_mask);
+-		/* scan card for detect card is exist? */
++		/* scan card for detect card is exist? Leave type unset so the core
++		 * probes SDIO first, then SD/MMC. */
+ 		if (!mmc_card_present(sdmmc_test->card)) {
+ 		//	if (mmc_rescan(sdmmc_test->card, sdmmc_test->card->id)) {
+-			sdmmc_test->card->type = MMC_TYPE_SD;
+ 			if (mmc_rescan(sdmmc_test->card, sdmmc_test->sdc_id)) {
+ 				printf("Initial card failed!!\n");
+ 				mmc_card_close(sdmmc_test->card_id);
+ 				return ;
+ 			} else {
+-				printf("Initial card success\n");
++				printf("Initial card success type=%u funcs=%u vendor=0x%04x device=0x%04x fn1_blksize=%u\n",
++				       (unsigned)sdmmc_test->card->type,
++				       (unsigned)sdmmc_test->card->sdio_funcs,
++				       (unsigned)sdmmc_test->card->cis.vendor,
++				       (unsigned)sdmmc_test->card->cis.device,
++				       (unsigned)sdmmc_test->card->fn_bsize[1]);
+ 				mmc_card_close(sdmmc_test->card_id);
++#ifdef CONFIG_USE_SDIO
++				if (sdmmc_test->card->type == MMC_TYPE_SDIO) {
++					printf("SDIO card detected: skipping block storage mount\n");
++					SDC_SemPost(&sdmmc_test->card_present_sem);
++					return;
++				}
++#endif
+ 				mount_sdmmc_filesystem((int)sdmmc_test->card_id);
+ 				SDC_SemPost(&sdmmc_test->card_present_sem);
+ 			}
+--- a/projects/d1s-wireless-disk/configs/defconfig
++++ b/projects/d1s-wireless-disk/configs/defconfig
+@@ -604,15 +604,20 @@
+ #
+ CONFIG_RT_USING_DFS=y
+ CONFIG_DFS_USING_WORKDIR=y
+-CONFIG_DFS_FILESYSTEMS_MAX=2
+-CONFIG_DFS_FILESYSTEM_TYPES_MAX=2
++CONFIG_DFS_FILESYSTEMS_MAX=8
++CONFIG_DFS_FILESYSTEM_TYPES_MAX=8
+ CONFIG_DFS_FD_MAX=16
+ # CONFIG_RT_USING_DFS_MNTTABLE is not set
+ # CONFIG_RT_USING_DFS_ELMFAT is not set
+ CONFIG_RT_USING_DFS_DEVFS=y
+ # CONFIG_RT_USING_DFS_LITTLEFS is not set
+ # CONFIG_RT_USING_DFS_ROMFS is not set
+-# CONFIG_RT_USING_DFS_RAMFS is not set
++CONFIG_RT_USING_DFS_RAMFS=y
++CONFIG_RT_USING_DFS_RAMFS_PATH="/ram"
++CONFIG_RAMFS_SYSTEM_HEAP=y
++CONFIG_RT_USING_DFS_RAMFS_SIZE=0x2000000
++CONFIG_RT_USING_DFS_RAMFS_SUPPORT_DIRECTORY=y
++CONFIG_RT_USING_DFS_RAMFS_DATA_SLICE=y
+ CONFIG_MELIS_LAYERFS=y
+ 
+ #
+--- a/projects/d1s-wireless-disk/src/Makefile
++++ b/projects/d1s-wireless-disk/src/Makefile
+@@ -16,9 +16,13 @@
+ CFLAGS_rtl8852cu_devourer.o += -O2
+ CFLAGS_rtl8852cu_usb_melis.o += -O2
+ CFLAGS_RtlKestrelDevice.o += -O2
++CFLAGS_rtl8822cs_devourer.o += -O2
++CFLAGS_rtl8822cs_sdio.o += -O2
+ ccflags-y += -I$(srctree)/../../components/storage/include
+ ccflags-y += -DAIRDROP_STORAGE_TIMING -DAIRDROP_ASYNC_SD
++ccflags-y += -I$(src)
+ ccflags-y += -I$(srctree)/ekernel/drivers/include
++ccflags-y += -I$(srctree)/ekernel/drivers/include/hal
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/include
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/core
+ ccflags-y += -I$(srctree)/ekernel/drivers/hal/source/usb/common
+@@ -42,10 +46,10 @@
+ ccflags-$(CONFIG_MBEDTLS) += -DAIRDROP_USE_MBEDTLS
+ ccflags-y += -I$(src)/airdrop/zlib
+ 
+-# Wi-Fi driver selection: build either the standalone RTL8852CU (Kestrel)
+-# driver or the legacy RTL8822CU (Jaguar3) driver, never both.
++# Wi-Fi driver selection: build exactly one standalone driver.
+ #   make RTL_WIFI_DRIVER=8852cu   (default)
+ #   make RTL_WIFI_DRIVER=8822cu
++#   make RTL_WIFI_DRIVER=8822cs   (SDIO)
+ RTL_WIFI_DRIVER ?= 8852cu
+ 
+ ifeq ($(RTL_WIFI_DRIVER),8852cu)
+@@ -71,8 +75,17 @@
+ ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822b
+ ccflags-y += -I$(src)/devourer/hal/phydm/rtl8821c
+ cxxflags-y += -DDEVOURER_HAVE_JAGUAR3=1 -DDEVOURER_HAVE_JAGUAR3_8822C=1 -DDEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_SILENT
++else ifeq ($(RTL_WIFI_DRIVER),8822cs)
++ccflags-y += -DRTL8822CS_DRIVER=1
++ccflags-y += -I$(srctree)/../../drivers/rtl8822cs/port
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822c
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8814a
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822e
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8822b
++ccflags-y += -I$(src)/devourer/hal/phydm/rtl8821c
++cxxflags-y += -DDEVOURER_HAVE_JAGUAR3=1 -DDEVOURER_HAVE_JAGUAR3_8822C=1 -DDEVOURER_HAVE_JAGUAR3_8822CS=1 -DDEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_INFO
+ else
+-$(error Unknown RTL_WIFI_DRIVER=$(RTL_WIFI_DRIVER); use 8852cu or 8822cu)
++$(error Unknown RTL_WIFI_DRIVER=$(RTL_WIFI_DRIVER); use 8852cu, 8822cu or 8822cs)
+ endif
+ 
+ KESTREL_HALBB_SRCS := \
+@@ -164,7 +177,7 @@
+ obj-y += devourer/hal/hal8852c_fw.o
+ obj-y += $(KESTREL_HALBB_OBJS)
+ obj-y += $(KESTREL_HALRF_OBJS)
+-else
++else ifeq ($(RTL_WIFI_DRIVER),8822cu)
+ obj-y += rtl8822cu_usb_melis.o
+ obj-y += rtl8822cu_devourer.o
+ obj-y += rtl8822cu_awdl.o
+@@ -180,6 +193,23 @@
+ obj-y += devourer/src/jaguar3/Phy8822cTables.o
+ obj-y += devourer/src/jaguar3/Halrf8822c.o
+ obj-y += devourer/hal/hal8822c_fw.o
++obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_PhyTables.o
++obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_IqkNctl.o
++else ifeq ($(RTL_WIFI_DRIVER),8822cs)
++obj-y += rtl8822cs_sdio.o
++obj-y += rtl8822cs_devourer.o
++obj-y += rtl8822cs_awdl.o
++obj-y += rtl8822cs_bt_melis.o
++obj-y += rtl8822cs_fw.o
++obj-y += devourer/src/jaguar3/RtlJaguar3Device.o
++obj-y += devourer/src/jaguar3/HalJaguar3.o
++obj-y += devourer/src/jaguar3/HalmacJaguar3Fw.o
++obj-y += devourer/src/jaguar3/HalmacJaguar3MacInit.o
++obj-y += devourer/src/jaguar3/RadioManagementJaguar3.o
++obj-y += devourer/src/jaguar3/PhydmRuntimeJaguar3.o
++obj-y += devourer/src/jaguar3/PhyTableLoaderJaguar3.o
++obj-y += devourer/src/jaguar3/Phy8822cTables.o
++obj-y += devourer/src/jaguar3/Halrf8822c.o
+ obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_PhyTables.o
+ obj-y += devourer/hal/phydm/rtl8822c/Hal8822c_IqkNctl.o
+ endif

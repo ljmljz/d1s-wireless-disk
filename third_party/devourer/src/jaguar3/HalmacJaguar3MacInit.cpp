@@ -1,7 +1,10 @@
 #include "HalmacJaguar3MacInit.h"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
+#include <thread>
 
 /* The Jaguar1 hal/hal_com_reg.h (pulled in transitively) #defines many of
  * these REG_* names as macros, which would clash with the 8822C constexpr
@@ -401,13 +404,16 @@ void HalmacJaguar3MacInit::enable_bb_rf(bool enable) {
   }
 }
 
-/* pre_init_system_cfg_8822c (USB path) */
+/* pre_init_system_cfg_8822c */
 void HalmacJaguar3MacInit::pre_init_system_cfg() {
   _device.rtw_write8(REG_RSV_CTRL, 0);
 
-  /* USB: REG_SYS_CFG2+3 == 0x20 workaround */
-  if (_device.rtw_read8(REG_SYS_CFG2 + 3) == 0x20)
+  if (_device.is_sdio()) {
+    leave_sdio_suspend();
+  } else if (_device.rtw_read8(REG_SYS_CFG2 + 3) == 0x20) {
+    /* USB: REG_SYS_CFG2+3 == 0x20 workaround */
     _device.rtw_write8(0xFE5B, _device.rtw_read8(0xFE5B) | (1u << 4));
+  }
 
   /* pinmux */
   uint32_t v = _device.rtw_read32(REG_PAD_CTRL1) & ~((1u << 28) | (1u << 29));
@@ -489,6 +495,55 @@ void HalmacJaguar3MacInit::init_usb_cfg() {
                 v, rxagg_size, rxagg_timeout);
 }
 
+/* leave_sdio_suspend_88xx: clear HSUS_CTRL bit0, wait for bit1, then configure
+ * HCI option bit2 for SDIO spec 2.0 (non-UHS, as enumerated on SDC0). */
+void HalmacJaguar3MacInit::leave_sdio_suspend() {
+  constexpr uint16_t kSdioHsusCtrl = 0x0086;
+  constexpr uint16_t kHciOptCtrl = 0x0074;
+  uint8_t v = _device.sdio_local_read8(kSdioHsusCtrl);
+  _device.sdio_local_write8(kSdioHsusCtrl,
+                            static_cast<uint8_t>(v & ~0x01u));
+  uint32_t cnt = 10000;
+  while ((_device.sdio_local_read8(kSdioHsusCtrl) & 0x02u) == 0) {
+    if (--cnt == 0)
+      throw std::runtime_error("Jaguar3 SDIO: leave suspend timeout");
+    std::this_thread::sleep_for(std::chrono::microseconds(10));
+  }
+  uint8_t opt = _device.rtw_read8(kHciOptCtrl + 2);
+  _device.rtw_write8(kHciOptCtrl + 2,
+                     static_cast<uint8_t>(opt & ~(1u << 2)));
+  _logger->info("Jaguar3 SDIO: left suspend (spec 2.0)");
+}
+
+/* cfg_sdio_rx_agg_88xx: vendor SDIO RX aggregation defaults
+ * (mode=DMA, size=0xff, timeout=0x20, size_limit_en=1). */
+void HalmacJaguar3MacInit::init_sdio_rx_agg() {
+  constexpr uint16_t kTxdmaPqMap = 0x010C;
+  constexpr uint16_t kRxdmaAggPgTh = 0x0280;
+  constexpr uint16_t kRxdmaMode = 0x0290;
+  uint8_t agg_enable = _device.rtw_read8(kTxdmaPqMap);
+  agg_enable |= (1u << 2); /* BIT_RXDMA_AGG_EN */
+  uint32_t v32 = _device.rtw_read32(kRxdmaAggPgTh);
+  _device.rtw_write32(kRxdmaAggPgTh, v32 | (1u << 29)); /* size_limit_en */
+  _device.rtw_write8(kTxdmaPqMap, agg_enable);
+  _device.rtw_write16(kRxdmaAggPgTh,
+                      static_cast<uint16_t>(0xffu | (0x20u << 8)));
+  uint8_t mode = _device.rtw_read8(kRxdmaMode);
+  _device.rtw_write8(kRxdmaMode, static_cast<uint8_t>(mode | (1u << 1)));
+  _logger->info("Jaguar3 SDIO: init_sdio_rx_agg (size=0xff timeout=0x20)");
+}
+
+/* init_sdio_cfg_88xx: SDIO-local TX control setup. */
+void HalmacJaguar3MacInit::init_sdio_cfg() {
+  constexpr uint16_t kSdioTxCtrl = 0x0000;
+  constexpr uint16_t kSdioFreeTxPg = 0x0020;
+  (void)_device.sdio_local_read32(kSdioFreeTxPg);
+  uint32_t v = _device.sdio_local_read32(kSdioTxCtrl) & 0xffffu;
+  v &= ~0x7u; /* CMD_ERR_STOP_INT_EN | EN_MASK_TIMER | EN_RXDMA_MASK_INT */
+  _device.sdio_local_write32(kSdioTxCtrl, v);
+  _logger->info("Jaguar3 SDIO: init_sdio_cfg done");
+}
+
 /* init_system_cfg_8822c */
 void HalmacJaguar3MacInit::init_system_cfg(ChannelWidth_t bw, uint8_t cut) {
   uint32_t v = _device.rtw_read32(REG_CPU_DMEM_CON);
@@ -537,11 +592,13 @@ bool HalmacJaguar3MacInit::init_mac_cfg(ChannelWidth_t bw) {
 
 /* init_trx_cfg_8822c */
 bool HalmacJaguar3MacInit::init_trx_cfg() {
-  /* txdma_queue_mapping_8822c: NORMAL trx, USB 3-bulkout. pq_map =
-   * VO/VI->NQ(2), BE/BK->LQ(1), MG/HI->HQ(3). REG_TXDMA_PQ_MAP packs each as
-   * 2-bit fields: VOQ<<4 VIQ<<6 BEQ<<8 BKQ<<10 MGQ<<12 HIQ<<14. */
-  uint16_t pqmap = (3u << 14) | (3u << 12) | (1u << 10) | (1u << 8) |
-                   (2u << 6) | (2u << 4); /* = 0xF5A0 */
+  /* txdma_queue_mapping_8822c: NORMAL trx. USB 3-bulkout maps MG->HQ(3),
+   * while SDIO maps MG->EXQ(0) (HALMAC_RQPN_SDIO_8822C). */
+  uint16_t pqmap = (3u << 14) | (1u << 10) | (1u << 8) |
+                   (2u << 6) | (2u << 4);
+  if (!_device.is_sdio())
+    pqmap |= (3u << 12); /* USB 3-bulkout: MG -> HIGH = 0xF5A0 */
+  /* SDIO: MG -> EXQ = 0xC5A0 */
   _device.rtw_write16(REG_TXDMA_PQ_MAP, pqmap);
 
   uint8_t en_fwff = _device.rtw_read8(REG_WMAC_FWPKT_CR) & BIT_FWEN;
@@ -582,13 +639,14 @@ bool HalmacJaguar3MacInit::priority_queue_cfg() {
   cur -= RSVD_PG_H2CQ_NUM;
   const uint16_t rsvd_h2cq_addr = cur; /* 1986 */
 
+  const uint16_t pg_exq = _device.is_sdio() ? 64 : PG_EXQ;
   const uint16_t pub_pg =
-      acq_pg_num - PG_HQ - PG_NQ - PG_LQ - PG_EXQ - PG_GAP; /* 1745 */
+      acq_pg_num - PG_HQ - PG_NQ - PG_LQ - pg_exq - PG_GAP;
 
   _device.rtw_write16(REG_FIFOPAGE_INFO_1, PG_HQ);
   _device.rtw_write16(REG_FIFOPAGE_INFO_2, PG_LQ);
   _device.rtw_write16(REG_FIFOPAGE_INFO_3, PG_NQ);
-  _device.rtw_write16(REG_FIFOPAGE_INFO_4, PG_EXQ);
+  _device.rtw_write16(REG_FIFOPAGE_INFO_4, pg_exq);
   _device.rtw_write16(REG_FIFOPAGE_INFO_5, pub_pg);
   _device.rtw_write32(REG_RQPN_CTRL_2,
                       _device.rtw_read32(REG_RQPN_CTRL_2) | (1u << 31));
@@ -597,21 +655,39 @@ bool HalmacJaguar3MacInit::priority_queue_cfg() {
   _device.rtw_write16(REG_WMAC_CSIDMA_CFG, rsvd_csibuf_addr);
   _device.rtw_write8(REG_FWHW_TXQ_CTRL + 2,
                      _device.rtw_read8(REG_FWHW_TXQ_CTRL + 2) | (1u << 4));
-  _device.rtw_write16(REG_BCNQ_BDNY_V1, rsvd_boundary);
+  if (_device.is_sdio()) {
+    /* Vendor writes the boundary byte-wise (high then low) on SDIO to
+     * avoid two-CMD52 16-bit write races in the MAC. */
+    _device.rtw_write8(REG_BCNQ_BDNY_V1 + 1,
+                       static_cast<uint8_t>(rsvd_boundary >> 8));
+    _device.rtw_write8(REG_BCNQ_BDNY_V1,
+                       static_cast<uint8_t>(rsvd_boundary & 0xff));
+  } else {
+    _device.rtw_write16(REG_BCNQ_BDNY_V1, rsvd_boundary);
+  }
   _device.rtw_write16(REG_FIFOPAGE_CTRL_2 + 2, rsvd_boundary);
-  _device.rtw_write16(REG_BCNQ1_BDNY_V1, rsvd_boundary);
+  if (_device.is_sdio()) {
+    _device.rtw_write8(REG_BCNQ1_BDNY_V1 + 1,
+                       static_cast<uint8_t>(rsvd_boundary >> 8));
+    _device.rtw_write8(REG_BCNQ1_BDNY_V1,
+                       static_cast<uint8_t>(rsvd_boundary & 0xff));
+  } else {
+    _device.rtw_write16(REG_BCNQ1_BDNY_V1, rsvd_boundary);
+  }
 
   _device.rtw_write32(REG_RXFF_BNDY,
                       RX_FIFO_SIZE_8822C - C2H_PKT_BUF - 1); /* 0x15EFF */
 
-  /* USB: block descriptor number + TXDMA offset check */
   uint8_t v8 = _device.rtw_read8(REG_AUTO_LLT_V1);
-  v8 &= ~(0xf << 4);
-  v8 |= (BLK_DESC_NUM << 4);
-  _device.rtw_write8(REG_AUTO_LLT_V1, v8);
-  _device.rtw_write8(REG_AUTO_LLT_V1 + 3, BLK_DESC_NUM);
-  _device.rtw_write8(REG_TXDMA_OFFSET_CHK + 1,
-                     _device.rtw_read8(REG_TXDMA_OFFSET_CHK + 1) | (1u << 1));
+  if (!_device.is_sdio()) {
+    /* USB: block descriptor number + TXDMA offset check */
+    v8 &= ~(0xf << 4);
+    v8 |= (BLK_DESC_NUM << 4);
+    _device.rtw_write8(REG_AUTO_LLT_V1, v8);
+    _device.rtw_write8(REG_AUTO_LLT_V1 + 3, BLK_DESC_NUM);
+    _device.rtw_write8(REG_TXDMA_OFFSET_CHK + 1,
+                       _device.rtw_read8(REG_TXDMA_OFFSET_CHK + 1) | (1u << 1));
+  }
 
   /* auto-init LLT, poll for completion */
   _device.rtw_write8(REG_AUTO_LLT_V1,

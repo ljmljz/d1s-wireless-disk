@@ -6,7 +6,11 @@
 #include <time.h>
 #include <rtthread.h>
 
+#if defined(RTL8822CS_DRIVER)
+static char g_save_dir[512] = "/ram/airdrop";
+#else
 static char g_save_dir[512] = "/mnt/E/airdrop";
+#endif
 static char g_iface[64] = "awdl0";
 static char g_cert_path[768];
 static char g_key_path[768];

@@ -573,7 +573,10 @@ void RtlJaguar3Device::coex_runtime_loop() {
   while (!_coex_stop && !g_devourer_should_stop) {
     if (!_rx_loop_active.load()) {
       /* Drain bulk-IN (empties the FW C2H buffer). 200 ms timeout bounds
-       * shutdown latency when the pipe is idle. */
+       * shutdown latency when the pipe is idle.  SDIO polling returns
+       * immediately when idle, so pace it here. */
+      if (_device.is_sdio())
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
       int n =
           _device.bulk_read_raw(buf.data(), static_cast<int>(buf.size()), 200);
       if (n >= static_cast<int>(jaguar3::RXDESC_SIZE_8822C)) {
@@ -1964,7 +1967,7 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   devourer::AdapterCaps c;
   c.supported = true;
   c.generation = devourer::ChipGeneration::Jaguar3;
-  c.transport = _device.is_usb() ? "usb" : "pcie";
+  c.transport = _device.is_usb() ? "usb" : (_device.is_sdio() ? "sdio" : "pcie");
   c.tx = GetTxCaps();
   c.txpwr = GetTxPowerCaps();
   c.tx_chains = 2; /* 8822C/8822E are 2T2R */

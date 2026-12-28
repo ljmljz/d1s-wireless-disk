@@ -85,6 +85,7 @@ public:
              Logger_t logger, const devourer::DeviceConfig &cfg = {});
 
   bool is_usb() const { return _transport->is_usb(); }
+  bool is_sdio() const { return _transport->is_sdio(); }
   /* Pre-power-on HCI programming (rtw88 rtw_hci_setup slot): PCIe TRX ring
    * registers; no-op on USB. Call per bring-up attempt, before power-on. */
   void hci_setup() { _transport->hci_setup(); }
@@ -218,6 +219,26 @@ public:
 
   bool WriteBytes(uint16_t reg_num, uint8_t *ptr, size_t size) {
     return _transport->write_bytes(reg_num, ptr, size);
+  }
+
+  /* SDIO-local register accessors (8822CS port). */
+  uint8_t sdio_local_read8(uint16_t off) {
+    return _transport->sdio_local_read8(off);
+  }
+  uint32_t sdio_local_read32(uint16_t off) {
+    return _transport->sdio_local_read32(off);
+  }
+  bool sdio_local_read(uint16_t off, void *buf, size_t len) {
+    return _transport->sdio_local_read(off, buf, len);
+  }
+  bool sdio_local_write8(uint16_t off, uint8_t v) {
+    return _transport->sdio_local_write8(off, v);
+  }
+  bool sdio_local_write32(uint16_t off, uint32_t v) {
+    return _transport->sdio_local_write32(off, v);
+  }
+  bool sdio_local_write(uint16_t off, const void *buf, size_t len) {
+    return _transport->sdio_local_write(off, buf, len);
   }
 
   void rtl8812au_hw_reset();

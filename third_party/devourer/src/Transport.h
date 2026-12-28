@@ -44,6 +44,9 @@ public:
   virtual ~ITransport() = default;
 
   virtual bool is_usb() const = 0;
+  /* SDIO is the third bus family (RTL8822CS): register plane uses CMD52/
+   * CMD53 over SDIO function 1, frame plane uses TX/RX FIFOs. */
+  virtual bool is_sdio() const { return false; }
 
   /* ---- register plane ---- */
   virtual uint8_t read8(uint16_t reg) = 0;
@@ -53,6 +56,23 @@ public:
   virtual bool write16(uint16_t reg, uint16_t v) = 0;
   virtual bool write32(uint16_t reg, uint32_t v) = 0;
   virtual bool write_bytes(uint16_t reg, const uint8_t *p, size_t n) = 0;
+  /* ---- SDIO-local register plane (0x000..0xfff) ----
+   * Separate from the 16-bit MAC/BB space above; only implemented by an
+   * SDIO transport. Defaults are inert for USB/PCIe. */
+  virtual uint8_t sdio_local_read8(uint16_t off) { (void)off; return 0xff; }
+  virtual uint32_t sdio_local_read32(uint16_t off) { (void)off; return 0xffffffffu; }
+  virtual bool sdio_local_read(uint16_t off, void *buf, size_t len) {
+    (void)off; (void)buf; (void)len; return false;
+  }
+  virtual bool sdio_local_write8(uint16_t off, uint8_t v) {
+    (void)off; (void)v; return false;
+  }
+  virtual bool sdio_local_write32(uint16_t off, uint32_t v) {
+    (void)off; (void)v; return false;
+  }
+  virtual bool sdio_local_write(uint16_t off, const void *buf, size_t len) {
+    (void)off; (void)buf; (void)len; return false;
+  }
   /* 32-bit *address* register write. Realtek splits the register address as
    * (wIndex << 16) | wValue over USB, so addresses >= 0x10000 (the halbb/halrf
    * BB register window at addr + 0x10000) need the high half in wIndex — the

@@ -55,6 +55,11 @@ struct storage_writer {
     char temp_path[STORAGE_PATH_MAX];
     bool append;
     bool failed;
+    bool ram_mount;
+    bool ram_sink;
+    uint64_t rx_bytes;
+    uint64_t kept_bytes;
+    uint64_t fnv1a;
 #ifdef AIRDROP_ASYNC_SD
     struct sd_block *partial;
     bool async;
@@ -129,7 +134,7 @@ int storage_init(const struct storage_config *cfg)
     snprintf(g_storage.mount, sizeof(g_storage.mount), "%s", cfg->mount_point);
     g_storage.reserve_mb = cfg->reserve_mb;
 #ifdef AIRDROP_ASYNC_SD
-    if (!pool) {
+    if (strncmp(g_storage.mount, "/ram", 4) != 0 && !pool) {
         pool_alloc = malloc(SD_BLOCKS * sizeof(*pool) + 63u);
         if (pool_alloc)
             pool = (struct sd_block *)(((uintptr_t)pool_alloc + 63u) &
@@ -175,6 +180,8 @@ int storage_open(const char *name, bool append, storage_writer **out)
         return -1;
     }
     w->append = append;
+    w->ram_mount = strncmp(g_storage.mount, "/ram", 4) == 0;
+    w->fnv1a = 14695981039346656037ULL;
     w->fd = -1;
     if (append) {
         snprintf(w->temp_path, sizeof(w->temp_path), "%s", w->final_path);
@@ -284,13 +291,47 @@ static void submit_block(storage_writer *w)
 
 int storage_write(storage_writer *w, const void *data, size_t len)
 {
-    if (!w || w->fd < 0 || w->failed)
+    if (!w || w->failed)
+        return -1;
+    if (!w->ram_sink && w->fd < 0)
         return -1;
     if (!len)
         return 0;
     if (!data) {
         w->failed = true;
         return -1;
+    }
+    if (w->ram_mount) {
+        const uint8_t *p = (const uint8_t *)data;
+        size_t i, off = 0;
+        for (i = 0; i < len; i++)
+            w->fnv1a = (w->fnv1a ^ p[i]) * 1099511628211ULL;
+        w->rx_bytes += len;
+        if (w->ram_sink)
+            return 0;
+        while (off < len) {
+            ssize_t n = write(w->fd, p + off, len - off);
+            if (n > 0) {
+                off += (size_t)n;
+                continue;
+            }
+            /* RT-DFS ramfs returns 0 (not -1) when a 4 KiB slice cannot
+             * be allocated, so any failed write during the RAM test switches
+             * this file to a streaming sink instead of aborting AirDrop. */
+            w->kept_bytes += off;
+            w->ram_sink = true;
+            if (w->fd >= 0) {
+                close(w->fd);
+                w->fd = -1;
+            }
+            (void)remove(w->temp_path);
+            fprintf(stderr,
+                    "[storage] RAM full: %llu bytes kept, streaming rest of %s (errno=%d)\n",
+                    (unsigned long long)w->kept_bytes, w->final_path, errno);
+            return 0;
+        }
+        w->kept_bytes += len;
+        return 0;
     }
 #ifdef AIRDROP_ASYNC_SD
     if (w->async) {
@@ -364,6 +405,36 @@ int storage_close(storage_writer *w, bool commit)
 #endif
     }
 #endif
+    if (w->ram_sink) {
+        char meta_path[STORAGE_PATH_MAX + 8];
+        char meta[256];
+        int n;
+        if (w->fd >= 0) {
+            close(w->fd);
+            w->fd = -1;
+        }
+        (void)remove(w->temp_path);
+        snprintf(meta_path, sizeof(meta_path), "%s.meta", w->final_path);
+        n = snprintf(meta, sizeof(meta),
+                     "received=%llu\nkept=%llu\nfnv1a=%016llx\n",
+                     (unsigned long long)w->rx_bytes,
+                     (unsigned long long)w->kept_bytes,
+                     (unsigned long long)w->fnv1a);
+        if (commit && n > 0) {
+            int mfd = open(meta_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (mfd >= 0) {
+                (void)write(mfd, meta, (size_t)n);
+                close(mfd);
+            }
+        }
+        fprintf(stderr,
+                "[storage] RAM sink done: file=%s received=%llu kept=%llu fnv1a=%016llx commit=%d\n",
+                w->final_path, (unsigned long long)w->rx_bytes,
+                (unsigned long long)w->kept_bytes,
+                (unsigned long long)w->fnv1a, commit);
+        free(w);
+        return 0;
+    }
     int rc = w->failed ? -1 : 0;
 #ifdef AIRDROP_STORAGE_TIMING
     uint64_t start = ktime_get_ns();
