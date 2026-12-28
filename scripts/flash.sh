@@ -35,10 +35,10 @@ case "${1:-info}" in
     info|"")
         usage
         echo "xfel:          ${XFEL}"
-        echo "Default image: ${MELIS_DIR}/out/${BOARD}/melis_${BOARD}_uart0_16Mnor.fex"
+        echo "Default image: ${MELIS_DIR}/out/${BOARD}/melis_16Mnor.fex"
         ;;
     fel)
-        IMG="${2:-${MELIS_DIR}/out/${BOARD}/melis_${BOARD}_uart0_16Mnor.fex}"
+        IMG="${2:-${MELIS_DIR}/out/${BOARD}/melis_16Mnor.fex}"
         [ -x "${XFEL}" ] || { echo "xfel not found: ${XFEL} (build the FEL tools first; see DEBUG.md)" >&2; exit 2; }
         [ -f "${IMG}" ] || { echo "image not found: ${IMG}; run ./scripts/pack.sh -a nor -n 16 first" >&2; exit 2; }
         echo ">>> FEL device:"
