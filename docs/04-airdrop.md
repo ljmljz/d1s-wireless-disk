@@ -1,8 +1,8 @@
 # 04 · AirDrop / AWDL 协议与实现
 
-> 最后更新：2026-12-26
+> 最后更新：2026-12-28
 >
-> 本文件说明 **AirDrop/AWDL 协议、代码结构和实际数据路径**，以当前默认实现 **RTL8852CU + devourer + Melis lwIP** 为准。
+> 本文件说明 **AirDrop/AWDL 协议、代码结构和实际数据路径**，当前主选无线模块为 **RTL8822CU（`RTL_WIFI_DRIVER=8822cu` 默认）**，RTL8852CU Kestrel 保留兼容/回归（`RTL_WIFI_DRIVER=8852cu`）；协议栈运行于 Melis lwIP。
 > 性能数据与实验过程见 [07-performance.md](07-performance.md)；板卡操作/排障见 [DEBUG.md](../DEBUG.md)；计划见 [TODO.md](../TODO.md)。
 
 ## 1. 协议栈
@@ -16,9 +16,9 @@ AWDL 链路层
   ├── Election / Sync / Channel sequence（TLV4/TLV18/MIF）
   ├── IPv6 link-local (fe80::/64) + NDP/ICMPv6
   └── 802.11 vendor-specific action frames
-Wi-Fi PHY/MAC（RTL8852CU Kestrel）
+Wi-Fi PHY/MAC（RTL8822CU 主选 / RTL8852CU 兼容）
   └── monitor/raw TX + RX、固定信道（6/44/149）、TSF、硬件 ACK/BlockAck、A-MPDU/A-MSDU
-BLE（RTL8852CU BT）
+BLE（RTL8822CU / RTL8852CU BT）
   └── Apple wake advertisement / scan，负责被 iPhone 发现与唤醒
 ```
 
@@ -72,19 +72,19 @@ components/airdrop/src/  （头文件在 include/）
 components/bluetooth/    BT HCI transport 抽象 + BLE advertising/scanning
 components/webui/        Web 页面/API（GET /、/api/peers、POST /api/send）
 components/storage/      SD 卡接收文件落盘 + 异步 SD 环形缓冲
-drivers/rtl8852cu/       RTL8852CU Kestrel 独立驱动（默认）
+drivers/rtl8822cu/       RTL8822CU 主选驱动（默认，devourer / Jaguar3 + USB / BT / RX 环）
+drivers/rtl8852cu/       RTL8852CU Kestrel 兼容/回归驱动
 ├── rtl8852cu_devourer.cpp   Melis 驱动封装、RX poll/TSF/BA/统计
 ├── port/melis_rx_ring.h     128×16 KiB 固定槽 RX 环（无锁 SPSC）
 ├── port/rtl8852cu_usb_melis.c  异步 bulk-IN/bulk-OUT URB、串口升级
 ├── port/rtl8852cu_awdl.c    awdl_radio_ops 适配
 └── bt/                     BT 固件/控制/共存
-drivers/rtl8822cu/       旧 RTL8822CU vendor 驱动（可选，legacy）
 ```
 
 ### 驱动/协议解耦点
 
-- `struct awdl_radio_ops`（`awdl.h`）连接 AWDL 与 Wi-Fi 驱动：`set_channel`、`get_tsf`、`tx_frame`、`set_monitor` 等；RTL8852CU 由 `rtl8852cu_awdl.c` 提供。
-- `struct bt_hci_ops`（`airdrop.h`）连接 BLE 与控制器；RTL8852CU 走 `drivers/rtl8852cu/bt/`。
+- `struct awdl_radio_ops`（`awdl.h`）连接 AWDL 与 Wi-Fi 驱动：`set_channel`、`get_tsf`、`tx_frame`、`set_monitor` 等；RTL8822CU 由 `drivers/rtl8822cu/` 提供（默认），RTL8852CU 由 `rtl8852cu_awdl.c` 提供（兼容）。
+- `struct bt_hci_ops`（`airdrop.h`）连接 BLE 与控制器；随主选驱动使用 RTL8822CU / RTL8852CU BT。
 - 传输层通过 `struct opendrop_transport_ops` 注入；默认 `opendrop_tls.c` 使用 mbedTLS + lwIP TCP。
 
 ## 4. 接收（RX）数据路径：iPhone → D1s → SD

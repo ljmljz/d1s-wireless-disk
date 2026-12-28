@@ -1,8 +1,8 @@
 # 08 · PC 副屏 + AirDrop（USB Display / 仪表盘 / 文件同步）规划与设计
 
-状态：**M0 文档完成；M1–M3 固件与 PC 工具已实现，USB 枚举/PING/镜像帧 ACK 已验证（M2 屏显目视待接屏确认）**
-分支：`pc-secondary-display-airdrop`（基于 `ec20a9d` / `rtl8852cu` 基线）
-最后更新：2026-12-26
+状态：**M0 文档完成；M1–M3 固件与 PC 工具已实现，USB 枚举/PING/镜像帧 ACK 已验证（M2 屏显目视待接屏确认）；2026-12-28 已合并 master（RTL8822CU 统一栈 + 16 MiB SPI NOR 启动/SD 存储）**
+分支：`pc-secondary-display-airdrop`（已合并 `master`；无线主选 **RTL8822CU**，`RTL_WIFI_DRIVER=8822cu` 默认，RTL8852CU 保留兼容；基于原 `ec20a9d` 规划）
+最后更新：2026-12-28
 
 ---
 
@@ -30,13 +30,14 @@
 
 ## 2. 硬件与接线
 
-LCPI-PC-F133（Allwinner F133，同源 D1s，单核 C906，64 MB DDR2，16 MB SPI NOR，Melis 4.0）：
+LCPI-PC-F133（Allwinner F133，同源 D1s，单核 C906，64 MB DDR2，16 MiB SPI NOR，Melis 4.0）：
 
 | 功能 | 接口 | 说明 |
 |------|------|------|
-| 无线（AirDrop） | **USB1 HOST（Type-C）** | RTL8852CU（0bda:c85a），现有驱动/AWDL/BT 不动 |
+| **启动介质** | **板载 16 MiB SPI NOR（`XM25QH128DHIQU`，JEDEC `0x204018`）** | **默认从 SPI NOR 启动**：`pack -a nor -n 16` 生成完整 16 MiB 裸镜像 `melis_16Mnor.fex`，`FEL + xfel spinor write` 写入；`bootA` 4096 扇区（2 MiB）。SD 卡 boot0/启动包已清零，不再作为启动设备 |
+| 无线（AirDrop） | **USB1 HOST（Type-C）** | **RTL8822CU（`0bda:c82c`，主选，默认构建）**；RTL8852CU（`0bda:c85a`）保留兼容/回归（`RTL_WIFI_DRIVER=8852cu`）；现有驱动/AWDL/BT 热路径不动 |
 | PC 连接（USB Display / 文件同步） | **USB0 DRD OTG（Type-C）→ PC** | 设备模式，自定义 Vendor 类（WinUSB），PC 供电；`sys_config.fex [usbc0]` 已配置 OTG（PB06 ID、PB02 VBUS 检测、PB03 VBUS 驱动） |
-| 存储 | SDC0 TF 卡 | AirDrop 目录 `/mnt/E/airdrop`（FAT UDISK） |
+| 存储（AirDrop 文件） | SDC0 TF 卡 | 仅作数据存储：FAT16 `UDISK` 挂载 `/mnt/E`，AirDrop 目录 `/mnt/E/airdrop`（NOR 启动时解析卡上 MBR；不用于启动） |
 | 当前调试屏 | **7 寸 RGB 屏（800×480@60）** | `sys_config.fex [lcd0]` 默认已是 `lcd_if=0` (HV sync+DE)、800×480、dclk 33 MHz、BL=PH06、PWM ch7；板上 40P RGB 座（PD00–PD21 等） |
 | 未来屏 | 9.2 寸 MIPI-DSI 4-lane（462×1920 / 480×1920 等） | D1s 支持 DSI，到时补 panel timing + 竖屏布局 |
 
@@ -50,7 +51,7 @@ LCPI-PC-F133（Allwinner F133，同源 D1s，单核 C906，64 MB DDR2，16 MB SP
 - 新增显示双缓冲：2 × 800×480×2 B（RGB565）≈ **1.5 MB**（`hal_malloc` + `__va_to_pa`，64 B 对齐，供 DE 直接扫描）。
 - USB 接收/控制缓冲：约 0.5–1 MB（按帧分片读入，不整帧额外拷贝，优先直接收进后台缓冲）。
 - 文件同步/UI 资源按需分配（静态背景图放 SD 或专用小缓冲）。
-- 现有 AirDrop 的 16 MiB SD 异步环、RX 环等全部不动。
+- 现有 AirDrop 的 16 MiB SD 异步环、RX 环等全部不动；NOR 启动与 `/mnt/E` SD 数据挂载沿用 master 基线（patch 05）。
 
 ---
 
@@ -75,7 +76,7 @@ LCPI-PC-F133（Allwinner F133，同源 D1s，单核 C906，64 MB DDR2，16 MB SP
 │   ├─ usbdisp_ui    : 主题/仪表盘/空闲页/静态&动态背景 软件渲染                    │
 │   ├─ usbdisp_files : /mnt/E/airdrop 列表与分块读取                               │
 │   └─ usbdisp_cfg   : 主题/模式持久化（/mnt/E/usbdisp/ 或 /mnt/D/）               │
-│  既有 AirDrop / AWDL / RTL8852CU / storage / webui —— 不改热路径                 │
+│  既有 AirDrop / AWDL / RTL8822CU / storage / webui —— 不改热路径                  │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -92,7 +93,7 @@ LCPI-PC-F133（Allwinner F133，同源 D1s，单核 C906，64 MB DDR2，16 MB SP
     - `0x81` IN（EP1，512 B）：D1s → PC（响应、文件数据、状态/事件）
     - 预留 `0x83` IN（EP3，Interrupt，可选，异步事件/ACK）
 - 字符串：Manufacturer=`D1s`，Product=`D1s USB Display & AirDrop`，Serial=芯片 ID。
-- 驱动：首版使用 WinUSB INF（与工作区现有 RTL8852CU WinUSB 流程相同：自签名证书 + `pnputil` 安装）；后续可选加 MS OS 描述符自动绑定 WinUSB，免手工装 INF（需改 UDC 标准请求处理，暂缓）。
+- 驱动：首版使用 WinUSB INF（与工作区现有 WinUSB 流程相同：自签名证书 + `pnputil` 安装）；后续可选加 MS OS 描述符自动绑定 WinUSB，免手工装 INF（需改 UDC 标准请求处理，暂缓）。
 - Gadget 实现：新增 Kconfig 选项 `CONFIG_DRIVERS_USB_GADGET_USBDISP`（SDK 补丁 02），`gadget_hal.c` 的 `hal_gadget_init/exit` 在选中时调用 `usbdisp_usb_main()/exit()`；`defconfig` 将默认 ADB gadget 切换为 usbdisp（ADB 配置保留可选）。
   - `usbdisp_usb_main()` 在项目源码内注册 `struct usb_function_driver`，`standard_req` 处理 `SET_CONFIGURATION` 时使能 EP1/EP2，并通过 gadget 读写接口收发；IRQ 回调只做最小入队，重组/渲染在 `usbdisp` 线程完成。
 
@@ -216,7 +217,7 @@ struct usbdisp_hdr {
 
 ## 9. 约束与风险
 
-- **不回退 AirDrop**：保留 `g_rx_ba_enable=true`、RX A-MSDU/reorder/BA、TX A-MPDU/BA/BAR/scheduler/MIF/MIF 行为、`RT_LWIP_TCP_SND_BUF=1460*1400`、`CHECKSUM_CHECK_TCP=0`、CE/GHASH 热路径、`drop_sd` 优先级 20；不修改已验证的 exp305–315 代码路径；新功能独立线程/组件，默认轻负载。
+- **不回退 AirDrop**：保留 `g_rx_ba_enable=true`、RX A-MSDU/reorder/BA、TX A-MPDU/BA/BAR/scheduler/MIF 行为、`RT_LWIP_TCP_SND_BUF=1460*1400`、`CHECKSUM_CHECK_TCP=0`、CE/GHASH 热路径、`drop_sd` 优先级 20；不修改已验证的 RX/TX 代码路径（主选 RTL8822CU：exp344 RX / exp346 TX；兼容 RTL8852CU：exp315 / exp297）；新功能独立线程/组件，默认轻负载。
 - **单核 CPU**：镜像/动态背景与 AirDrop 共享单核 C906；必须做帧率上限、丢帧、低优先级与按需刷新；性能验收以“空闲 USB 副屏不拖慢 AirDrop + 并发有记录”为准。
 - **USB 带宽/格式**：首版 RGB565 原始帧（768 KB/帧）只适合 7 寸 800×480；9.2 寸 462×1920/480×1920（~1.8 MB/帧）需后续压缩（JPEG/差分/RLE）或降低帧率；SDK 未找到 VE JPEG 硬解驱动，先不依赖硬解。
 - **WinUSB 驱动安装**：需管理员安装自签证书/INF（复用现有流程）；不同 PC 需各自安装一次。
@@ -239,6 +240,8 @@ struct usbdisp_hdr {
 ## 11. 实现进度与已验证结果（2026-12-26）
 
 ### M1 USB Device / 协议（已通过真机验证）
+
+> 注：M1–M3 首次真机验证发生于 2026-12-26 合并 `master` 之前（当时 rtl8852cu 基线）；2026-12-28 本分支已合并 `master` 的 RTL8822CU 统一栈与 NOR 启动/SD 存储改动，默认无线驱动切换为 `RTL_WIFI_DRIVER=8822cu`；USB0 usbdisp gadget 与 USB1 无线驱动相互独立，构建/烧录后需按新基线复测一次。
 
 - SDK 补丁：
   - `ekernel/drivers/hal/source/usb/Kconfig`：choice 新增 `DRIVERS_USB_GADGET_USBDISP`。

@@ -4,7 +4,9 @@
 
 ## PC 副屏 + AirDrop（`pc-secondary-display-airdrop` 分支，规划/实施中）
 
-详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。目标：D1s USB0 OTG 接 PC 做 USB Display（首版 7 寸 RGB 800×480 镜像；9.2 寸 MIPI 预留）；PC 经 USB 下发 CPU/内存/GPU 使用率与温度，副屏本地渲染仪表盘并支持主题/静态与动态背景；同一 USB 链路把 `/mnt/E/airdrop` 文件同步到 PC 指定目录。约束：不回退既有 AirDrop RX/TX 基线与性能（exp315 / exp297）。
+> 2026-12-28：已合并 `master`（RTL8822CU 统一栈 + 16 MiB SPI NOR 默认启动/SD 存储）；后续以 **RTL8822CU** 为主选无线模块（项目 Makefile 默认 `RTL_WIFI_DRIVER=8822cu`；RTL8852CU 保留 `RTL_WIFI_DRIVER=8852cu` 兼容/回归）。USB0 usbdisp gadget 与 USB1 无线驱动相互独立。
+
+详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。目标：D1s USB0 OTG 接 PC 做 USB Display（首版 7 寸 RGB 800×480 镜像；9.2 寸 MIPI 预留）；PC 经 USB 下发 CPU/内存/GPU 使用率与温度，副屏本地渲染仪表盘并支持主题/静态与动态背景；同一 USB 链路把 `/mnt/E/airdrop` 文件同步到 PC 指定目录。约束：不回退既有 AirDrop RX/TX 基线与性能（RTL8822CU 主选 exp344/exp346；RTL8852CU 兼容 exp315/exp297）；默认启动设备为 16 MiB SPI NOR。
 
 - [x] M0 文档与规划（本文件 + README/TODO 索引）
 - [x] M1 D1s `usbdisp` vendor gadget（USB0 device，VID:PID `1209:D15A`，EP2 OUT/EP1 IN）+ 协议骨架（PING/PONG/SET_MODE/SET_THEME/METRICS）+ PC WinUSB 工具/INF（真机 ping/pong、set-mode、metrics 已验证；WinUSB 需 FILE_FLAG_OVERLAPPED；VBUS 掉电重枚举生命周期已修复）

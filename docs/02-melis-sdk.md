@@ -53,8 +53,8 @@ sdk/d1s-melis/
 source env.sh
 cd "$MELIS_DIR"
 lunch d1s-wireless-disk
-make -j$(nproc) RTL_WIFI_DRIVER=8822cu   # 默认 8852CU 可省略 RTL_WIFI_DRIVER
-pack -a nor -n 16                         # 完整 16M NOR 镜像
+make -j$(nproc)                        # 默认 RTL8822CU；RTL8852CU 用 RTL_WIFI_DRIVER=8852cu
+pack -a nor -n 16                         # 完整 16M NOR 镜像（默认启动设备为 SPI NOR）
 ```
 
 - 补丁按类型拆分（针对 SDK `b289fdae`，校验值见 `patches/SHA256SUMS`）：
@@ -63,6 +63,7 @@ pack -a nor -n 16                         # 完整 16M NOR 镜像
   （lwIP/mbedTLS/GCM、GHASH 循环展开、CE 输入对齐、TLS 零拷贝读与跳过入站 TCP 校验和）、`04-board-project.patch`
   （板级配置/libc/链接脚本/Makefile，含 256 KiB SD 缓冲配置）、`05-nor-boot-sd-storage.patch`
   （16 MiB NOR `bootA` 扩到 4096 扇区/2 MiB；NOR UDISK 改名 `NORUDISK` 让出 `E:`；NOR 启动时解析 SD 卡 20 MiB 处 bootcard MBR 并挂载 FAT16 UDISK；修复 SD bootcard 分区卸载）。
+  本分支的 02/04 另含 USB Display `usbdisp` gadget（替换默认 ADB gadget）与项目默认无线驱动 `RTL_WIFI_DRIVER=8822cu` 配置。
   新源码不塞进补丁，由脚本从本仓库顶层目录复制到 `projects/d1s-wireless-disk/src/`
   （并复制 8822CU 固件；8852CU BT 固件已在源码中）。
 - 已在干净的 `b289fdae` worktree 上验证 `apply-sdk-patch.sh` 应用成功（原 01–04 与 SDK 提交 `f79f2b38` 一致，05 为 2026-12-28 新增增量）；主工作树已完成实验 196–206 构建与完整上传，并已用 05 构建出 16M NOR 启动镜像。

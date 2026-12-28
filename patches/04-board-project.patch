@@ -769,3 +769,23 @@ diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-dis
  obj-y += awdl_sched.o
  obj-y += awdl_bridge.o
  obj-y += awdl_tcp_join.o
+diff --git a/projects/d1s-wireless-disk/src/Makefile b/projects/d1s-wireless-disk/src/Makefile
+--- a/projects/d1s-wireless-disk/src/Makefile
++++ b/projects/d1s-wireless-disk/src/Makefile
+@@ -46,11 +46,11 @@
+ ccflags-$(CONFIG_MBEDTLS) += -DAIRDROP_USE_MBEDTLS
+ ccflags-y += -I$(src)/airdrop/zlib
+ 
+-# Wi-Fi driver selection: build either the standalone RTL8852CU (Kestrel)
+-# driver or the legacy RTL8822CU (Jaguar3) driver, never both.
+-#   make RTL_WIFI_DRIVER=8852cu   (default)
+-#   make RTL_WIFI_DRIVER=8822cu
+-RTL_WIFI_DRIVER ?= 8852cu
++# Wi-Fi driver selection: RTL8822CU (Jaguar3) is the primary/default module;
++# RTL8852CU (Kestrel) is kept as the compatible/regression path.
++#   make RTL_WIFI_DRIVER=8822cu   (default)
++#   make RTL_WIFI_DRIVER=8852cu
++RTL_WIFI_DRIVER ?= 8822cu
+ 
+ ifeq ($(RTL_WIFI_DRIVER),8852cu)
+ ccflags-y += -DRTL8852CU_DRIVER=1

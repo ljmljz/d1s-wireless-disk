@@ -1,6 +1,6 @@
 # D1s Wireless Disk — AirDrop 接收/分享设备
 
-基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）** + **USB RTL8852CU（Wi-Fi 6/BT 5，默认；保留 RTL8822CU 兼容路径）** + **16 MiB SPI NOR（启动/系统）+ SD 卡（AirDrop 存储）**，运行 **Melis 4.0**。默认从 SPI NOR 启动，目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
+基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）** + **USB RTL8822CU（主选无线模块，`0bda:c82c`；保留 RTL8852CU 兼容路径）** + **16 MiB SPI NOR（启动/系统）+ SD 卡（AirDrop 存储）**，运行 **Melis 4.0**。默认从 SPI NOR 启动，目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
 
 - iPhone 隔空投送文件 → 设备接收并保存到 SD 卡（`/mnt/E/airdrop`）
 - 设备通过 Web/API 把文件反向隔空投送给 iPhone
@@ -25,14 +25,14 @@
 >
 > 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md) 是 PC 副屏（USB Display / 仪表盘 / AirDrop 文件同步）规划与设计；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
 >
-> **新分支规划（`pc-secondary-display-airdrop`，基于 `ec20a9d`）**：D1s 通过 USB0 OTG 连接 PC，实现 USB 副屏（7 寸 RGB 800×480 先行、9.2 寸 MIPI 预留）、PC 指标仪表盘（主题/静态与动态背景）以及 AirDrop 文件经 USB 同步到 PC 指定目录；详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。既有 AirDrop RX/TX 基线代码与性能约束保持不变。当前已实现并验证 M1/M3（USB Vendor 设备枚举、PING/PONG、RGB565 帧流与 FRAME_ACK；`host/pc/usbdisp_tool.py` / `usbdisp_mirror.py`），M2 disp2 800×480 双缓冲图层已烧录待接屏目视。
+> **新分支规划（`pc-secondary-display-airdrop`，已合并 `master`，无线主选 RTL8822CU）**：D1s 通过 USB0 OTG 连接 PC，实现 USB 副屏（7 寸 RGB 800×480 先行、9.2 寸 MIPI 预留）、PC 指标仪表盘（主题/静态与动态背景）以及 AirDrop 文件经 USB 同步到 PC 指定目录；详见 [docs/08-pc-secondary-display.md](docs/08-pc-secondary-display.md)。既有 AirDrop RX/TX 基线代码与性能约束保持不变。当前已实现并验证 M1/M3（USB Vendor 设备枚举、PING/PONG、RGB565 帧流与 FRAME_ACK；`host/pc/usbdisp_tool.py` / `usbdisp_mirror.py`），M2 disp2 800×480 双缓冲图层已烧录待接屏目视。分支已合并 `master` 的 RTL8822CU 统一栈与 16 MiB SPI NOR 启动/SD 存储改动，默认构建无线驱动为 **RTL8822CU（`RTL_WIFI_DRIVER=8822cu`）**。
 
 ## 硬件与接法
 
 | 项 | 选型 | 说明 |
 |----|------|------|
 | 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，**16 MiB SPI NOR：XM25QH128DHIQU**） | SoC 与 D1s 同源（sun20iw1p1） |
-| Wi-Fi/BT | **RTL8852CU（默认，`0bda:c85a`）/ RTL8822CU（可选，`0bda:c82c`）** | USB1 Type-C HOST，USB 2.0 High-Speed |
+| Wi-Fi/BT | **RTL8822CU（主选，`0bda:c82c`）/ RTL8852CU（兼容，`0bda:c85a`）** | USB1 Type-C HOST，USB 2.0 High-Speed |
 | 存储 | **SPI NOR 16 MiB（启动/系统）+ SD 卡，TF 卡座 → SDC0（4-bit，可移除）** | 默认从 SPI NOR 启动；插 SD 卡时卡上 FAT16 UDISK 自动挂载 `/mnt/E`（AirDrop 保存到 `/mnt/E/airdrop`） |
 | 板载 Wi-Fi | TL8189FQB2 → SDC1 | **禁用** |
 | 调试串口 | UART0 `PE2/PE3`，115200 8N1 | CH343 `1a86:55d3`，Linux 下为 `/dev/ttyACM*` |
@@ -44,15 +44,15 @@
 
 | 层 | 当前方案 | 说明 |
 |----|------|------|
-| Wi-Fi 驱动 | **RTL8852CU Kestrel 独立驱动**（`drivers/rtl8852cu/`，默认）；RTL8822CU devourer 驱动（`drivers/rtl8822cu/`，`RTL_WIFI_DRIVER=8822cu`，统一栈已实测 RX，见 07 §1.6） | Kestrel C++ + Realtek halbb/halrf vendor C + Melis USB 适配；不使用 Linux `rtw88`/mac80211 |
-| 注入/monitor | Kestrel raw mgmt/data TX + monitor RX；硬件 station identity/ACK/BlockAck/TSF | AWDL 所需 per-frame TX/ACK、信道切换与 TSF 同步 |
-| BLE | RTL8852CU BT USB-HCI + 内嵌 `0xfc20` 固件 + LE advertising/scanning | 8852C coex scoreboard/BT_PLT/BTG 配置；iPhone 可发现 `RTL8852CU-Drop` |
+| Wi-Fi 驱动 | **RTL8822CU devourer 驱动**（`drivers/rtl8822cu/`，默认，`RTL_WIFI_DRIVER=8822cu`）；RTL8852CU Kestrel 独立驱动（`drivers/rtl8852cu/`，兼容/回归，`RTL_WIFI_DRIVER=8852cu`） | RTL8822CU Jaguar3 / RTL8852CU Kestrel；USB1 HOST + Melis USB 适配；不使用 Linux `rtw88`/mac80211 |
+| 注入/monitor | raw mgmt/data TX + monitor RX；硬件 station identity/ACK/BlockAck/TSF | AWDL 所需 per-frame TX/ACK、信道切换与 TSF 同步 |
+| BLE | RTL8822CU / RTL8852CU BT USB-HCI + LE advertising/scanning（随主选驱动） | 芯片对应 coex 配置；iPhone 可发现设备 AirDrop 面板 |
 | 无线链路 | AWDL（Apple Wireless Direct Link） | 5 GHz ch149 / 80 MHz，TLV4/TLV18/MIF、FCM363 wire-phase |
 | 应用协议 | AirDrop（mDNS + HTTPS + `/Discover` / `/Ask` / `/Upload`） | 参考 OpenDrop / ESP32Drop；TLS 1.2 自签身份，仅“所有人”模式 |
 | 数据加密 | D1s CE 硬件 AES-128-CTR + CPU GHASH | RX 解密 CE/GHASH 重叠；TX 加密 4 KiB 流水 + CE 直接写目标缓冲 |
 | 吞吐优化 | Block Ack / A-MPDU / A-MSDU、80 MHz、MTU 1500、异步 URB/零拷贝/大缓冲 | 见 [docs/07-performance.md](docs/07-performance.md) |
 
-> RTL8852CU 是当前默认硬件与最佳性能路径；RTL8822CU（`0bda:c82c`）在 `RTL_WIFI_DRIVER=8822cu` 下已用统一栈复测 80 MB RX（exp317–328，含 16 槽自回收异步 bulk-OUT 环、8×32 KiB 异步 bulk-IN 环 + `rxagg_size=0x05`/timeout `0x20` 与硬件 BlockAck responder 校验；exp328 达到 10.200 s / 8.610 MB/s）并完成 TX 80 MB 真机发送（exp325 旧 16 帧 batch 上限丢帧失败 → exp326 修复为 32 后成功），见 [docs/07-performance.md](docs/07-performance.md) §1.6；默认构建与最新性能结论仍以 RTL8852CU 为准。`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
+> **当前主选无线模块为 RTL8822CU（`0bda:c82c`，默认构建 `RTL_WIFI_DRIVER=8822cu`）**：统一栈 80 MB 真机 RX 最佳 exp344 **8.820 s / 9.957 MB/s**（perf `total=11.00`、`open=11.64`，RX FIFO 扩展 + 异步 URB 环 + 无锁 RX 环），TX 最佳 exp346 **13.731 s / 6.338 MB/s**（原始帧 TX 快速路径），exp347 RX 回归 8.560 s / 10.260 MB/s 无退化，见 [docs/07-performance.md](docs/07-performance.md) §1.6。RTL8852CU（Kestrel 独立驱动）保留为兼容/回归路径（exp315 RX 7.970 s / 11.020 MB/s、exp297 TX 12.557 s / 6.931 MB/s），可用 `RTL_WIFI_DRIVER=8852cu` 构建；`scripts/patch-rtl8822cu-vendor.py` 及部分历史文档保留用于旧板兼容与参考。
 
 ### 必须满足的硬件前提（已达成）
 
@@ -76,8 +76,8 @@ d1s-wireless-disk/
 ├── apps/airdropd/              # 守护进程入口、AWDL 调度/桥接、TCP join、mDNS/WebUI
 ├── components/                 # airdrop / storage / bluetooth / webui / ui / wifi
 ├── drivers/
-│   ├── rtl8852cu/              # RTL8852CU Kestrel 独立驱动（默认）
-│   ├── rtl8822cu/              # RTL8822CU USB devourer 驱动（可选，RTL_WIFI_DRIVER=8822cu）
+│   ├── rtl8822cu/              # RTL8822CU USB devourer 驱动（默认，RTL_WIFI_DRIVER=8822cu）
+│   ├── rtl8852cu/              # RTL8852CU Kestrel 独立驱动（兼容/回归，RTL_WIFI_DRIVER=8852cu）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── third_party/                # devourer / owl / opendrop / esp32drop / nekodrop（下载，不入库）
 ├── patches/                    # SDK 差异补丁（01–05）+ SHA256SUMS
@@ -109,7 +109,7 @@ d1s-wireless-disk/
 
 # 4) 编译、打包（进入 env.sh 后）
 source env.sh
-make build                              # RTL8822CU 板子：make -j8 RTL_WIFI_DRIVER=8822cu
+make build                              # 默认 RTL8822CU；RTL8852CU 板子：make -j8 RTL_WIFI_DRIVER=8852cu
 make pack                               # 默认 pack -a nor -n 16（16 MiB NOR 裸镜像）
 # 等价手工命令：./scripts/pack.sh -a nor -n 16
 
