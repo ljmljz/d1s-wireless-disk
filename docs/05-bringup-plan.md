@@ -21,9 +21,9 @@ P0 环境/骨架 ──> P1 LCPI 基线 ──> P2 SD卡+USB ──> P3 8822CU �
 
 ## P1 · LCPI-PC-F133 基线
 
-- [x] SD 启动镜像（FEL 在线写卡），串口 UART0 出现完整启动日志
-- [x] 进入 shell / 基础命令可用
-- [~] 64MB DRAM 正常；SD rootfs `D:` minfs 挂载；SPI NOR U8 无响应未使用
+- [x] 串口 UART0 出现完整启动日志、进入 shell / 基础命令可用
+- [x] 64MB DRAM 正常；SPI NOR（`XM25QH128DHIQU`，16 MiB，`0x204018`）写入 16M 镜像并作为默认启动介质
+- [x] 历史 SD 启动信息清除；SD 卡数据分区（FAT16 UDISK）在 NOR 启动时挂载 `/mnt/E`
 
 ## P2 · 存储与 USB
 

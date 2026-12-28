@@ -2,10 +2,10 @@
 
 ## 目标
 
-把 **LCPI-PC-F133（F133/D1s）+ RTL8822CU(USB) + SD 卡** 做成一个「AirDrop 分享盘」：
+把 **LCPI-PC-F133（F133/D1s）+ RTL8822CU(USB) + 16 MiB SPI NOR + SD 卡** 做成一个「AirDrop 分享盘」：
 
-1. iPhone/Mac 通过隔空投送把文件发到设备；
-2. 设备把文件写入 TF 卡座上的 SD 卡（SDC0）；
+1. 设备默认从板载 16 MiB SPI NOR 启动（Melis 系统/应用）；
+2. iPhone/Mac 通过隔空投送把文件发到设备，设备把文件写入 TF 卡座上的 SD 卡（SDC0，FAT16 UDISK 挂载 `/mnt/E`）；
 3. （可选）设备把本地文件反向投送给附近的 Apple 设备。
 
 ## 系统分层
@@ -36,6 +36,7 @@
 - **RTL8822CU 用 vendor driver（不是 rtw88/mac80211）**：Melis 没有 cfg80211。
   vendor 驱动需移植到 Melis USB Host；普通 monitor 不够，还要 per-frame TX injection。
 - **板载 TL8189（SDC1）禁用**：TF 座留给 SD 卡，USB1 给 8822CU。
+- **启动介质为 16 MiB SPI NOR**：SD 卡不再承担启动（boot0 等启动信息已清除），仅保存数据分区；NOR 启动时内核解析卡上 20 MiB 处 MBR 并挂载 FAT16 UDISK 到 `/mnt/E`。
 
 ## 参考实现
 

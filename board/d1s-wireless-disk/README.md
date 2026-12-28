@@ -1,15 +1,15 @@
 # Board: LCPI-PC-F133 + RTL8822CU (USB) + SD card
 
-目标板卡：**LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MB SPI NOR）。
+目标板卡：**LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MiB SPI NOR `XM25QH128DHIQU`）。
 
 最终接法：
 
 | 功能 | 接口 | 说明 |
 |------|------|------|
 | Wi-Fi/BT | **RTL8822CU 在 USB1 Type-C HOST** | USB 3.0/2.0 模块，用 Realtek vendor driver |
-| 存储 | **SD 卡在 TF 卡座 → SDC0** | 4-bit，可移除，`DET=PF6` |
+| 存储 | **SD 卡在 TF 卡座 → SDC0** | 4-bit，可移除，`DET=PF6`；仅作 AirDrop 存储（FAT16 UDISK 挂载 `/mnt/E`），启动信息已清除 |
 | 板载 Wi-Fi | TL8189FQB2 → SDC1 | **禁用**（控制器关闭、引脚不复用） |
-| 系统 | SPI0 W25Q128（16 MB NOR） | 启动 + 系统镜像 |
+| 系统 | SPI0 `XM25QH128DHIQU`（16 MiB NOR，`0x204018`） | **默认启动** + 系统镜像（`bootA` 4096 扇区 = 2 MiB） |
 
 > 原理图：`reference/hardware/lctechpi-pc-f133-v1.3-schematic.pdf`
 > SDC0 = PF0..PF5，DET=PF6；SDC1 = PG0..PG5；USB0 = OTG，USB1 = HOST。
@@ -31,14 +31,14 @@ make -j$(nproc) && pack
 4. `[sdc1]` 控制器关闭，`PG0..PG5` 不再 mux 到 SDC1；
 5. `[usbc1] usb_used=1, usb_port_type=1`（Host）。
 
-已验证：该配置可编译并打包出 ~7.6 MB 的 NOR 镜像。
+已验证：该配置可编译；当前 16 MiB NOR 完整镜像由 `pack -a nor -n 16` 生成 `melis_16Mnor.fex`（16 MiB，`bootA` 2 MiB）。
 
 ## 存储
 
-- TF 座就是 SD 卡槽，FAT/exFAT 卡可直接作为 AirDrop 落盘目标；
+- TF 座就是 SD 卡槽，仅作 AirDrop 落盘目标（`/mnt/E/airdrop`）；
+- 当前固件解析卡上 20 MiB 处 Allwinner bootcard MBR，将 FAT16 UDISK 挂载为 `/mnt/E`（FAT16 上限 512 MiB）；SD 卡 boot0/启动包已清零，上电默认从 SPI NOR 启动；
 - 建议 ≥ 16 GB、Class 10 / UHS-I；
-- SDC0 使用 GPIO 检测（PF6），支持热插拔；
-- 若使用 exFAT，需确认 Melis 文件系统组件已启用。
+- SDC0 使用 GPIO 检测（PF6），支持热插拔。
 
 ## 无线
 

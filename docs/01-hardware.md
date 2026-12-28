@@ -9,7 +9,7 @@
 | SoC | Allwinner F133（F133-A/B，与 D1s 同源，sun20iw1p1） |
 | CPU | 单核 T-Head C906，RV64GC |
 | 内存 | SIP 64 MB DDR2 |
-| 启动/系统存储 | SPI0 W25Q128，**16 MB SPI NOR** |
+| 启动/系统存储 | SPI0 **XM25QH128DHIQU**（XMC，128 Mbit = **16 MiB SPI NOR**，JEDEC ID `0x204018`，SFDP `16,777,216 B`） |
 | TF 卡座 | **SDC0**，4-bit，PF0..PF5，DET=PF6 |
 | 板载 Wi-Fi | TL8189FQB2，**SDC1**，PG0..PG5，含 `WL_REG_ON` |
 | USB | USB0 DRD（Type-C OTG）、**USB1 HOST（Type-C）** |
@@ -21,9 +21,9 @@
 
 ```
 RTL8822CU ── USB1 Type-C HOST   （Wi-Fi/BT，vendor driver）
-SD card  ── TF 卡座 ── SDC0     （AirDrop 文件存储）
+SD card  ── TF 卡座 ── SDC0     （AirDrop 文件存储，FAT16 UDISK -> /mnt/E）
 TL8189   ── SDC1                （板载 Wi-Fi，禁用）
-W25Q128  ── SPI0                （启动/系统）
+XM25QH128DHIQU ── SPI0          （默认启动/系统，16 MiB NOR）
 ```
 
 ### 为什么这么接
@@ -61,13 +61,15 @@ W25Q128  ── SPI0                （启动/系统）
 ## SD 卡
 
 - SDC0，4-bit，可热插拔（PF6 检测）；
-- 建议 FAT32（兼容性最好）；exFAT 需确认 Melis 文件系统支持；
-- AirDrop 大文件建议 ≥ 16 GB、UHS-I。
+- 不再作为启动介质：卡上 boot0（LBA16 起）和启动包头部已清零，避免 SD 启动优先级高于 NOR；保留 20 MiB 处的 Allwinner MBR/分区表、MINFS ROOTFS 与 FAT16 UDISK 数据分区；
+- 当前固件在 NOR 启动时解析该 MBR，将 SD 卡 FAT16 UDISK（起始 LBA 106368，FAT16 上限 512 MiB）注册为固定 `E:` 并挂载 `/mnt/E`，AirDrop 保存到 `/mnt/E/airdrop`；
+- 建议 Class 10 / UHS-I、≥ 16 GB；Melis 侧数据分区使用 FAT16（兼容性优先），exFAT 需确认组件支持。
 
 ## 待确认清单
 
 - [x] RTL8822CU 具体 USB ID：`0bda:c82c`（Wi-Fi iface2 / BT iface0），当前 USB2 highspeed 枚举
 - [~] Melis USB Host 当前为 EHCI highspeed（USB2.0）；SuperSpeed 未支持/未验证
 - [ ] USB1 VBUS 供电能力
-- [x] SD 卡：MBR 分区，rootfs `D:` minfs，UDISK `E:` FAT（视卡内容）；当前用 SD 卡直接启动
+- [x] SPI NOR：`XM25QH128DHIQU` 识别（`0x204018`，16 MiB），16M NOR 镜像默认启动
+- [x] SD 卡：保留 20 MiB 处 MBR 分区（ROOTFS minfs / FAT16 UDISK）；SD 启动信息已清除，NOR 启动时 UDISK 挂载 `/mnt/E` 作为 AirDrop 存储
 - [ ] 板载 TL8189 `WL_REG_ON` 是否可拉低

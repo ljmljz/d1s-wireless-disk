@@ -1,12 +1,12 @@
 # D1s Wireless Disk — AirDrop 接收/分享设备
 
-基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）** + **USB RTL8852CU（Wi-Fi 6/BT 5，默认；保留 RTL8822CU 兼容路径）** + **SD 卡存储**，运行 **Melis 4.0**。目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
+基于 **LCPI-PC-F133（全志 F133 / D1s 同源，RV64 C906）** + **USB RTL8852CU（Wi-Fi 6/BT 5，默认；保留 RTL8822CU 兼容路径）** + **16 MiB SPI NOR（启动/系统）+ SD 卡（AirDrop 存储）**，运行 **Melis 4.0**。默认从 SPI NOR 启动，目标是把设备做成可被 iPhone / Mac 发现的 AirDrop 分享盘：
 
 - iPhone 隔空投送文件 → 设备接收并保存到 SD 卡（`/mnt/E/airdrop`）
 - 设备通过 Web/API 把文件反向隔空投送给 iPhone
 - BLE 广播负责被 Apple 设备发现/唤醒，AWDL 负责实际传输
 
-> **最新状态（2026-12-27，详细数据见 [docs/07-performance.md](docs/07-performance.md) §0）**
+> **最新状态（2026-12-28，详细数据见 [docs/07-performance.md](docs/07-performance.md) §0）**
 >
 > | 方向 | 当前最佳 | 实验 | 口径与备注 |
 > |---|---|---|---|
@@ -21,6 +21,7 @@
 > - **尚待完成**：9/5 槽场景复测、RTL8852CU 在 `-O2` 与 RX 改动后的 TX 回归（RTL8822CU TX 已由 exp346 优化并补测）、100 MB × 5 次稳定性/校验；11.02 MB/s 是 80 MB 单次 15 槽结果，尚不能当作稳定指标（需 100 MB×5 中位数与多场景验证）。
 > - **RX 开口吞吐后续对比（exp348–357，全部未保留/已回退）**：验证 TCP join 大包/少 flush、立即 ACK、RX FIFO mode3 128 KiB + agg timeout 0x10、vendor FW 0x00120009、MIF VHT Max MPDU 11454/HT Max A-MSDU 7935、EFUSE crystal cap→0x1040、闭环 CFO tracking、RXPSF 初始化；均无明确吞吐收益（`open_MBps` 仍 10.96–11.95），其中 CFO tracking/RXPSF 在 80 MB 上传中导致板端串口/USB 挂死需断电复位。源码已回到基线 `0af2ee4`（基线镜像已重编，板端需冷复位后刷回），详见 [docs/07-performance.md](docs/07-performance.md) §1.6。
 > - RX 优化链：16 MiB 异步 SD 环 + `drop_sd` 优先级 20 → 热路径 `-O2` → 4 MiB TCP 接收窗口/`TCP_RCV_SCALE=6` → 无锁 RX 环 + TSF seqlock → TCP join 直写 lwIP `PBUF_POOL` 链并跳过合并校验和重算 → join 头尾缓存、错位快速拷贝 `airdrop_fast_copy`（RX 环/TCP join/storage SD 块）、poll 统计批量更新、关闭未使用 RX 质量统计、enqueue 去锁与 reorder/sched 缓存 → **TLS 独立解密缓冲 `in_dec` + CE direct-out 与 GHASH 完全重叠、CE 任务复用/缓存维护精简（exp315）**。TX 仍主要受 iPhone AWDL 时隙占空比、重传与 TCP 节奏限制。
+> - **启动与存储（2026-12-28）**：板载 16 MiB SPI NOR（`XM25QH128DHIQU`，JEDEC `0x204018`）已正常识别并作为默认启动介质；NOR `bootA` 扩为 4096 扇区（2 MiB），`pack -a nor -n 16` 生成完整 16 MiB 裸镜像 `melis_16Mnor.fex`。SD 卡启动信息已清除（boot0/启动包头部清零），但保留卡上 20 MiB 处的 Allwinner MBR/分区表与数据；NOR 启动时内核解析该 MBR，将卡上 FAT16 `UDISK` 分区挂载为 `/mnt/E`，AirDrop 仍落盘 `/mnt/E/airdrop`。NOR 上的小 UDISK 注册为 `NORUDISK`（F: 备用，避免占用 E:）。
 >
 > 文档导航：[README](README.md) 负责概览与快速开始；[TODO.md](TODO.md) 是计划/待办；[docs/04-airdrop.md](docs/04-airdrop.md) 是协议与实现说明；[docs/07-performance.md](docs/07-performance.md) 是唯一性能实验记录；[DEBUG.md](DEBUG.md) 是板卡操作、日志与故障排查手册。
 
@@ -28,9 +29,9 @@
 
 | 项 | 选型 | 说明 |
 |----|------|------|
-| 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，16 MB SPI NOR） | SoC 与 D1s 同源（sun20iw1p1） |
+| 板卡 | **LCPI-PC-F133**（LC / LctechPi，F133，64 MB DDR2，**16 MiB SPI NOR：XM25QH128DHIQU**） | SoC 与 D1s 同源（sun20iw1p1） |
 | Wi-Fi/BT | **RTL8852CU（默认，`0bda:c85a`）/ RTL8822CU（可选，`0bda:c82c`）** | USB1 Type-C HOST，USB 2.0 High-Speed |
-| 存储 | **SD 卡，TF 卡座 → SDC0（4-bit，可移除）** | 系统从 SD 卡启动（板载 SPI NOR 无响应） |
+| 存储 | **SPI NOR 16 MiB（启动/系统）+ SD 卡，TF 卡座 → SDC0（4-bit，可移除）** | 默认从 SPI NOR 启动；插 SD 卡时卡上 FAT16 UDISK 自动挂载 `/mnt/E`（AirDrop 保存到 `/mnt/E/airdrop`） |
 | 板载 Wi-Fi | TL8189FQB2 → SDC1 | **禁用** |
 | 调试串口 | UART0 `PE2/PE3`，115200 8N1 | CH343 `1a86:55d3`，Linux 下为 `/dev/ttyACM*` |
 | 运行环境 | Melis 4.0（RT-Thread 内核 + 全志中间件 + lwIP + mbedTLS） | 单核 RISC-V C906，无 MMU |
@@ -77,7 +78,7 @@ d1s-wireless-disk/
 │   ├── rtl8822cu/              # RTL8822CU USB devourer 驱动（可选，RTL_WIFI_DRIVER=8822cu）
 │   └── rtl8822cs/              # RTL8822CS SDIO（legacy 参考）
 ├── third_party/                # devourer / owl / opendrop / esp32drop / nekodrop（下载，不入库）
-├── patches/                    # SDK 差异补丁（01–04）+ SHA256SUMS（配置至 exp302）
+├── patches/                    # SDK 差异补丁（01–05）+ SHA256SUMS
 ├── scripts/                    # 获取 SDK/驱动/资料、应用补丁、编译、打包、烧录
 ├── tests/                      # 宿主机协议/重排/TCP join/RX 环单测
 ├── sdk/                        # Melis 4.0 SDK（脚本下载，不入库）
@@ -95,8 +96,9 @@ d1s-wireless-disk/
 ./scripts/fetch-sdk.sh
 
 # 2) 应用 SDK 补丁并同步本仓库源码到工程
-#    补丁包含至 exp302 的内核/lwIP/mbedTLS/CE/USB/SD 配置修改，
-#    AirDrop/驱动/devourer 源码由脚本从本仓库（当前 exp304）复制。
+#    01–04 包含至 exp302 的内核/lwIP/mbedTLS/CE/USB/SD 配置修改，
+#    05 补齐 16 MiB NOR bootA 与 NOR 启动/SD 数据分区挂载；
+#    AirDrop/驱动/devourer 源码由脚本从本仓库复制。
 #    注意：应用补丁后不要再运行 new-board.sh（会覆盖已打补丁的工程）。
 ./scripts/apply-sdk-patch.sh
 
@@ -105,28 +107,30 @@ d1s-wireless-disk/
 
 # 4) 编译、打包（进入 env.sh 后）
 source env.sh
-make build
-make pack
-# SD 启动/串口升级镜像可用：./scripts/pack.sh -a sdcard
+make build                              # RTL8822CU 板子：make -j8 RTL_WIFI_DRIVER=8822cu
+make pack                               # 默认 pack -a nor -n 16（16 MiB NOR 裸镜像）
+# 等价手工命令：./scripts/pack.sh -a nor -n 16
 
 # 5) 宿主机协议与单元测试（无需硬件）
 make -C tests && ./tests/test_airdrop
 
 # 6) 烧录/升级（详见 DEBUG.md）
-./scripts/flash.sh info                 # FEL 信息
-./scripts/fel_flash_sd.py --pkg-only    # 写 SD 内核包三处
-./scripts/serial_flash.py               # 串口在线升级
+./scripts/flash.sh info                 # 查看 16M NOR 镜像与 FEL/xfel 信息
+./scripts/flash.sh fel                  # FEL + xfel 写 16M SPI NOR（默认固件更新路径）
+# 历史/备用：SD bootcard 布局与 sfw 只写 SD，不更新 NOR 固件
+# ./scripts/fel_flash_sd.py / ./scripts/serial_flash.py
 ```
 
 说明：
-- 8 MB SPI NOR 的 `bootA` 已装不下 RTL8852CU 固件包，当前板卡从 SD 卡启动；不要用默认 NOR 打包做恢复。产物位于 `sdk/d1s-melis/out/d1s-wireless-disk/image/`。
-- `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、`03-lwip-mbedtls.patch`、`04-board-project.patch` 与 `patches/SHA256SUMS` 构成可复现补丁集；完整源码以本仓库当前分支为准。
+- 默认启动介质为板载 **16 MiB SPI NOR**（`XM25QH128DHIQU`，JEDEC `0x204018`）；`bootA` 已扩为 4096 扇区（2 MiB），`pack -a nor -n 16` 产出完整 16 MiB 裸镜像 `sdk/d1s-melis/out/d1s-wireless-disk/melis_16Mnor.fex`（用于 `xfel spinor write 0`）。同目录 `*_16Mnor.img` 是 PhoenixCard 格式（`IMAGEWTY` 头），**不要**直接当 NOR 裸镜像写入。
+- SD 卡启动信息已清除（boot0/启动包头部为 0），插卡上电仍从 NOR 启动；卡上 20 MiB 处 MBR/分区表及 FAT16 `UDISK` 保留，NOR 启动时自动挂载为 `/mnt/E`，AirDrop 保存到 `/mnt/E/airdrop`。不要恢复 SD 卡 boot0（SD 启动优先级高于 NOR）。
+- `patches/01-melis-kernel.patch`、`02-melis-drivers.patch`、`03-lwip-mbedtls.patch`、`04-board-project.patch`、`05-nor-boot-sd-storage.patch` 与 `patches/SHA256SUMS` 构成可复现补丁集；完整源码以本仓库当前分支为准。
 - 可选参考代码/旧驱动按需运行 `./scripts/fetch-driver.sh`、`./scripts/fetch-airdrop-refs.sh`、`./scripts/fetch-bt-firmware.sh`。`airdrop_key.pem` 私钥不入库。
 
 ## 当前状态
 
 **已验证**
-- [x] F133 基线、SD 卡启动、UART0 调试串口、D2 LED 心跳、FEL 全量写卡、串口 `sfw` 在线升级
+- [x] F133 基线、**16 MiB SPI NOR 默认启动**、SD 卡 FAT16 UDISK 挂载 `/mnt/E` 落盘、UART0 调试串口、D2 LED 心跳、FEL + xfel 写 NOR（历史 SD 启动/`sfw` 保留备用）
 - [x] RTL8852CU 独立驱动：Wi-Fi raw TX/RX、AWDL、TSF、station identity/硬件 ACK 与 BlockAck
 - [x] RTL8852CU BT/BLE：固件下载、BD_ADDR、LE 广播/扫描、共存配置；iPhone AirDrop 面板可见 `RTL8852CU-Drop`
 - [x] 入站 AirDrop：`/Discover`、`/Ask`、`/Upload`、TLS 1.2、DVZip/CPIO、AppleDouble；80 MB 文件完整落盘

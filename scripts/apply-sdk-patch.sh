@@ -7,6 +7,8 @@
 #   02-melis-drivers.patch     SD/CE/USB host driver fixes
 #   03-lwip-mbedtls.patch      lwIP/mbedTLS/CE-GCM/GHASH unroll + TLS zero-copy read
 #   04-board-project.patch     board configs/kernel.lds/src Makefile/cert
+#   05-nor-boot-sd-storage.patch 16 MiB NOR bootA, NOR UDISK -> NORUDISK,
+#                               SD bootcard MBR parsing for /mnt/E on NOR boot
 # All new AirDrop/driver/vendor source files are copied directly from this
 # repository instead of being embedded in one huge patch.
 #
@@ -24,12 +26,13 @@ PATCHES=(
     "${PATCH_DIR}/03-lwip-mbedtls.patch"
 )
 PROJECT_PATCH="${PATCH_DIR}/04-board-project.patch"
+NOR_PATCH="${PATCH_DIR}/05-nor-boot-sd-storage.patch"
 EXPECTED_BASE="b289fdae3e6245c3f185259903c91e7db204cfb5"
-MARKER_NAME="rtl8852cu-sdk-exp302.applied"
+MARKER_NAME="rtl8852cu-sdk-nor-boot.applied"
 PROJECT_DIR="projects/d1s-wireless-disk"
 BASE_PROJECT="projects/d1s-nezha"
 
-for f in "${PATCHES[@]}" "${PROJECT_PATCH}"; do
+for f in "${PATCHES[@]}" "${PROJECT_PATCH}" "${NOR_PATCH}"; do
     [ -f "${f}" ] || { echo "patch not found: ${f}" >&2; exit 2; }
 done
 if ! git -C "${MELIS_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -106,6 +109,7 @@ for path in (project / "configs").glob("sys_config*.fex"):
 PY
 
 apply_patch_if_needed "${PROJECT_PATCH}"
+apply_patch_if_needed "${NOR_PATCH}"
 
 # Copy project sources from the top-level repository tree.  The SDK project
 # flattens several top-level directories into src/ and src/airdrop/.

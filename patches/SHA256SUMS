@@ -2,3 +2,4 @@
 9e423638ff0bbd628c4eb8ba47ba210d82f45d0eeafb35ef5e2a624925117dcd  patches/02-melis-drivers.patch
 4b3aecad4c35d88b077b8cf70c0a0c79811ca4160531c534e782417b332e001e  patches/03-lwip-mbedtls.patch
 4b6aebf79c740139d7dd25ebd82545e822763c0874d2a4efc85d4a1a01e10181  patches/04-board-project.patch
+c4c58050447208bb31d7bcd655f9a848732324299b58277759112d286446fa82  patches/05-nor-boot-sd-storage.patch

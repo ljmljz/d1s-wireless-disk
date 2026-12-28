@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Legacy serial upload of melis_pkg_nor.fex to SD boot slots (LBAs 32800/73728/79872).
+
+Current boards boot from SPI NOR and SD boot0 is cleared; this script does NOT
+update the NOR firmware. Use FEL + xfel (`./scripts/flash.sh fel`) for firmware
+updates. Keep this only for maintaining/restoring an SD bootcard layout.
+"""
 import os, sys, time, termios, fcntl, struct, zlib, select, argparse
 
 def die(msg):
