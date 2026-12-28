@@ -1,0 +1,160 @@
+diff --git a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
+index b84663bd..7f2fdc6f 100755
+--- a/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
++++ b/ekernel/drivers/drv/source/sdmmc/sdmmc_drv.c
+@@ -780,6 +780,7 @@ typedef struct tag_CRC32_DATA
+ } CRC32_DATA_t;
+ 
+ __dev_sdmmc_t   *pDevSys[SDC_COUNT][MAX_PART_COUNT] = {NULL};
++static int      pDevSysPartCount[SDC_COUNT] = {0};
+ __u32 calc_crc32(const unsigned char *buffer, __u32 length)
+ {
+     __u32 i, j;
+@@ -1005,6 +1006,12 @@ void melis_part_init_bootcard(int card_id)
+         rt_memcpy(pMBR,temp_buf,16384);
+     }
+ 
++    if (pMBR->PartCount <= 0 || pMBR->PartCount > MAX_PART_COUNT)
++    {
++        __err("invalid sdcard mbr part count %d", pMBR->PartCount);
++        ret = -EINVAL;
++        goto err;
++    }
+     /*step 04: realloc part structure depending on the mbr part count*/
+     pDevSys[card_id][0] = (__dev_sdmmc_t *)rt_realloc(pDevSys[card_id][0], (pMBR->PartCount) * sizeof(__dev_sdmmc_t));
+     if (NULL == pDevSys[card_id][0])
+@@ -1013,6 +1020,7 @@ void melis_part_init_bootcard(int card_id)
+         ret = -ENOMEM;
+         goto err;
+     }
++    pDevSysPartCount[card_id] = pMBR->PartCount;
+     rt_memset((void*)pDevSys[card_id][0], 0, (pMBR->PartCount) * sizeof(__dev_sdmmc_t));	
+     /*step 05: start to process mbr information and esDEV_DEVReg partition to the DMS*/
+     for (i = 0; i < pMBR->PartCount; i++)
+@@ -1057,6 +1065,7 @@ void melis_part_init_bootcard(int card_id)
+     /* not release the pDev memory*/
+ 
+ err:
++    pDevSysPartCount[card_id] = 0;
+     if(pDevSys[card_id][0])
+     {
+         rt_free(pDevSys[card_id][0]);
+@@ -1080,19 +1089,24 @@ out:
+ void melis_part_deinit_bootcard(int card_id)
+ {
+     int i = 0;
++    __dev_sdmmc_t *base;
+ 
+-    if (!pDevSys[card_id][0])
++    if (card_id < 0 || card_id >= SDC_COUNT || !pDevSys[card_id][0])
+     {
+         return;
+     }
+-    for (i = 0; i < MAX_PART_COUNT; i++)
++    base = pDevSys[card_id][0];
++    for (i = 0; i < pDevSysPartCount[card_id] && i < MAX_PART_COUNT; i++)
+     {
+-        if(pDevSys[card_id][0]->hReg)
++        if (pDevSys[card_id][i] && pDevSys[card_id][i]->hReg)
+         {
+-            esDEV_DevUnreg(pDevSys[card_id][0]->hReg);
++            esDEV_DevUnreg(pDevSys[card_id][i]->hReg);
++            pDevSys[card_id][i]->hReg = NULL;
+         }
++        pDevSys[card_id][i] = NULL;
+     }
+-    free(pDevSys[card_id][0]);
++    pDevSysPartCount[card_id] = 0;
++    free(base);
+     pDevSys[card_id][0] = NULL;
+ #ifdef CONFIG_SUPPORT_SDMMC_CACHE
+     discard_block_cache();
+diff --git a/ekernel/drivers/drv/source/sdmmc/sdmmc_part.c b/ekernel/drivers/drv/source/sdmmc/sdmmc_part.c
+index 824cbcb8..70402bbc 100755
+--- a/ekernel/drivers/drv/source/sdmmc/sdmmc_part.c
++++ b/ekernel/drivers/drv/source/sdmmc/sdmmc_part.c
+@@ -349,10 +349,22 @@ void mount_sdmmc_filesystem(int card_id)
+         register_blk_bootcard_device(dev);
+ #elif defined CONFIG_ROOTFS_MINFS
+         melis_part_init_bootcard(card_id);
++#endif
++    }
++    else
++    {
++        /* Non-SD boot (e.g. SPI NOR): the card still carries the Allwinner
++         * bootcard MBR at 20 MiB. Parse it so its FAT16 UDISK partition is
++         * exposed as /mnt/E instead of treating the whole card as one disk. */
++#if defined CONFIG_ROOTFS_LITTLEFS
++        rt_device_t dev = rt_device_find("sdmmc");
++        register_blk_bootcard_device(dev);
++#elif defined CONFIG_ROOTFS_MINFS
++        melis_part_init_bootcard(card_id);
+ #endif
+     }
+ 	ret = esCFG_GetKeyValue("card_product", "card_product_used", (int32_t *)&card_product_used, 1);
+-	if (need_check == 0 || (card_product_used && ret == 0))
++	if (need_check && card_product_used && ret == 0)
+ 	{
+     	melis_part_init(card_id);
+ 	}
+@@ -394,10 +406,7 @@ void unmount_sdmmc_filesystem(int card_id)
+ 		need_check = 0;
+ 	}
+     melis_part_deinit(card_id);
+-	if (need_check)
+-    {
+-    	melis_part_deinit_bootcard(card_id);
+-	}
++    melis_part_deinit_bootcard(card_id);
+ #else
+ #warning "Not filesystem support!"
+ #endif
+diff --git a/ekernel/drivers/drv/source/spinor/blkpart_drv.c b/ekernel/drivers/drv/source/spinor/blkpart_drv.c
+index 1aa3a0ed..06e9c998 100755
+--- a/ekernel/drivers/drv/source/spinor/blkpart_drv.c
++++ b/ekernel/drivers/drv/source/spinor/blkpart_drv.c
+@@ -188,6 +188,7 @@ typedef struct __SPINOR_DEV
+     __u32           offset;
+     char            major_name[24];
+     char            minor_name[24];
++    char            rt_name[24];
+     __hdle          h_reg;
+     __dev_blkinfo_t info;
+     void           *device;
+@@ -243,7 +244,7 @@ static __hdle spinor_dev_open(void *arg, __u32 mode)
+         return 0;
+     }
+ 
+-    pdev->device = rt_device_find(pdev->minor_name);
++    pdev->device = rt_device_find(pdev->rt_name[0] ? pdev->rt_name : pdev->minor_name);
+     if (rt_device_open(pdev->device, RT_DEVICE_FLAG_RDWR))
+     {
+         return NULL;
+@@ -753,7 +754,13 @@ int melis_spinor_part_init(struct part *part)
+     memset(pDev, 0, sizeof(__spinor_dev_t));
+     pDev->offset = part->off;
+     snprintf(pDev->major_name, sizeof(pDev->major_name), "%s", "DISK");
+-    snprintf(pDev->minor_name, sizeof(pDev->minor_name), "%s", part->name);
++    snprintf(pDev->rt_name, sizeof(pDev->rt_name), "%s", part->name);
++    /* Keep fixed letter E: free for the SD card's FAT16 UDISK partition when
++     * booting from SPI NOR. The small on-NOR UDISK becomes a fallback at F:. */
++    if (strcmp(part->name, "UDISK") == 0)
++        snprintf(pDev->minor_name, sizeof(pDev->minor_name), "%s", "NORUDISK");
++    else
++        snprintf(pDev->minor_name, sizeof(pDev->minor_name), "%s", part->name);
+     pDev->info.hiddennum = 0;
+     pDev->info.secnum = 4;
+     pDev->info.partsize = part->bytes / 512;
+diff --git a/projects/d1s-wireless-disk/configs/sys_partition_nor.fex b/projects/d1s-wireless-disk/configs/sys_partition_nor.fex
+index 351aadbc..becd078e 100755
+--- a/projects/d1s-wireless-disk/configs/sys_partition_nor.fex
++++ b/projects/d1s-wireless-disk/configs/sys_partition_nor.fex
+@@ -41,7 +41,7 @@ size = 16
+ 
+ [partition]
+     name         = bootA
+-    size         = 2048
++    size         = 4096
+     downloadfile = "melis_pkg_nor.fex"
+     user_type    = 0x8000
+ 

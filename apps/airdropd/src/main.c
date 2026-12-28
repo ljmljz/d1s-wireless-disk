@@ -152,6 +152,7 @@ static uint64_t g_rx_rate_hist[512];
 static uint64_t g_rx_rate_retry_hist[512];
 static uint64_t g_rx_bw_hist[4], g_rx_bw_retry_hist[4];
 static uint64_t g_rx_retry_frames;
+static uint64_t g_rx_retry_agg, g_rx_retry_single, g_rx_retry_amsdu;
 static uint64_t g_rx_mgmt_other, g_rx_ctrl_frames;
 static uint16_t g_rx_last_rate;
 static uint8_t g_rx_last_bw;
@@ -286,17 +287,30 @@ extern void lwip_tcp_diag_reset(void);
 extern void lwip_tcp_tx_diag(uint32_t out[12]);
 extern void lwip_tcp_tx_counters(uint32_t out[8]);
 extern void lwip_tcp_tx_rtt(uint32_t out[6]);
+#if defined(RTL8852CU_DRIVER)
 extern uint64_t g_kestrel_tx_agg_calls, g_kestrel_tx_agg_frames,
                 g_kestrel_tx_agg_urbs, g_kestrel_tx_single;
+#else
+/* Jaguar3 has no Kestrel RX/TX descriptor diagnostic counters. */
+static const uint64_t g_kestrel_tx_agg_calls = 0, g_kestrel_tx_agg_frames = 0,
+                        g_kestrel_tx_agg_urbs = 0, g_kestrel_tx_single = 0;
+#endif
 extern uint64_t g_tx_tcp_data_frames, g_tx_tcp_rexmit_frames;
 extern uint64_t g_tx_tcp_ck_ok, g_tx_tcp_ck_bad;
 extern uint32_t g_tx_tcp_ck_lastbad_seq;
 extern uint64_t g_tx_seq_gap_events, g_tx_seq_gap_bytes,
                 g_tx_seq_dup_events;
+#if defined(RTL8852CU_DRIVER)
 extern uint64_t g_kestrel_tcpck_ok, g_kestrel_tcpck_bad;
 extern uint32_t g_kestrel_tcpck_lastseq;
 extern uint64_t g_kestrel_seq_gap_events, g_kestrel_seq_dup_events;
 extern uint32_t g_kestrel_seq_next, g_kestrel_seq_lastgap;
+#else
+static const uint64_t g_kestrel_tcpck_ok = 0, g_kestrel_tcpck_bad = 0;
+static const uint32_t g_kestrel_tcpck_lastseq = 0;
+static const uint64_t g_kestrel_seq_gap_events = 0,
+                        g_kestrel_seq_dup_events = 0;
+#endif
 extern volatile uint32_t lwip_tx_fr_seq, lwip_tx_fr_ack, lwip_tx_fr_len,
                         lwip_tx_fr_mismatch;
 extern volatile uint32_t lwip_tx_retx_out, lwip_tx_retx_busy;
@@ -543,6 +557,15 @@ static void perf_begin(unsigned long long now_ms, unsigned wakes)
     memset(g_rx_bw_hist, 0, sizeof(g_rx_bw_hist));
     memset(g_rx_bw_retry_hist, 0, sizeof(g_rx_bw_retry_hist));
     g_rx_retry_frames = 0;
+    g_rx_retry_agg = 0;
+    g_rx_retry_single = 0;
+    g_rx_retry_amsdu = 0;
+#if !defined(RTL8852CU_DRIVER)
+    if (g_radio) {
+        struct rtl8822cu_dev_rx_err_stats st;
+        (void)rtl8822cu_dev_rx_err_stats(g_radio, &st, true);
+    }
+#endif
     {
         rt_thread_t idle = rt_thread_idle_gethandler();
         g_perf.idle_tick_ok = idle != RT_NULL;
@@ -761,6 +784,23 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
             (unsigned long long)(cur.crc_long - g_perf.start.crc_long),
             (unsigned long long)(cur.tsf_regress - g_perf.start.tsf_regress),
             (unsigned long long)(cur.foreign - g_perf.start.foreign));
+#if !defined(RTL8852CU_DRIVER)
+    {
+        struct rtl8822cu_dev_rx_err_stats es;
+        if (g_radio && rtl8822cu_dev_rx_err_stats(g_radio, &es, false) == 0) {
+            fprintf(stderr,
+                    "[perf] rxerr cck_ok=%u ofdm_ok=%u ht_ok=%u vht_ok=%u "
+                    "cck_err=%u ofdm_err=%u ht_err=%u vht_err=%u "
+                    "cck_fa=%u ofdm_fa=%u ht_fa=%u drop=%u\n",
+                    (unsigned)es.cck_ok, (unsigned)es.ofdm_ok,
+                    (unsigned)es.ht_ok, (unsigned)es.vht_ok,
+                    (unsigned)es.cck_err, (unsigned)es.ofdm_err,
+                    (unsigned)es.ht_err, (unsigned)es.vht_err,
+                    (unsigned)es.cck_fa, (unsigned)es.ofdm_fa,
+                    (unsigned)es.ht_fa, (unsigned)es.drop);
+        }
+    }
+#endif
     {
         uint64_t pbad = 0, pzero = 0, pbytes = 0;
         uint32_t ploff = 0, pln = 0, plrem = 0, pldw0 = 0;
@@ -834,7 +874,7 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
         fprintf(stderr,
                 "[perf] rxretry frames=%llu data=%llu rate=0x%x/0x%x "
                 "bw=%llu,%llu,%llu,%llu bwr=%llu,%llu,%llu,%llu "
-                "mgmt_other=%llu ctrl=%llu\n",
+                "mgmt_other=%llu ctrl=%llu agg=%llu single=%llu amsdu=%llu\n",
                 (unsigned long long)g_rx_retry_frames,
                 (unsigned long long)rx_frames,
                 rr1, rr2,
@@ -847,7 +887,10 @@ static void perf_finish(unsigned long long now_ms, unsigned wakes,
                 (unsigned long long)g_rx_bw_retry_hist[2],
                 (unsigned long long)g_rx_bw_retry_hist[3],
                 (unsigned long long)g_rx_mgmt_other,
-                (unsigned long long)g_rx_ctrl_frames);
+                (unsigned long long)g_rx_ctrl_frames,
+                (unsigned long long)g_rx_retry_agg,
+                (unsigned long long)g_rx_retry_single,
+                (unsigned long long)g_rx_retry_amsdu);
     }
     perf_report_tasks();
 }
@@ -986,7 +1029,9 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
         g_rx_data_frames++;
         g_rx_data_bytes += len;
         g_busy_until_us = now_rx + 250000;
-        if (len >= 26 && (f[0] & 0x8cu) == 0x88u && (f[24] & 0x80u))
+        const bool amsdu = len >= 26 && (f[0] & 0x8cu) == 0x88u &&
+                           (f[24] & 0x80u);
+        if (amsdu)
             g_rx_amsdu_frames++;
         if (ampdu)
             g_rx_agg_frames++;
@@ -995,6 +1040,12 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
             g_rx_bw_hist[bw]++;
         if (f[1] & 0x08u) {
             g_rx_retry_frames++;
+            if (ampdu)
+                g_rx_retry_agg++;
+            else
+                g_rx_retry_single++;
+            if (amsdu)
+                g_rx_retry_amsdu++;
             g_rx_rate_retry_hist[rate & 0x1ff]++;
             if (bw < 4)
                 g_rx_bw_retry_hist[bw]++;
@@ -1043,8 +1094,10 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
     } else {
         /* Declining ADDBA explicitly (status 37) keeps the iPhone on the
          * unaggregated single-frame path instead of retrying ADDBA forever.
-         * Kestrel can arm the hardware BlockAck CAM via AcceptBlockAck; older
-         * Jaguar3 parts accept ADDBA without a host BA CAM setup. */
+         * Kestrel arms a hardware BA CAM entry via AcceptBlockAck; Jaguar3's
+         * hardware ACK responder is already its hardware BlockAck responder
+         * (MACID + net_type gate, no per-peer BA CAM entry; devourer
+         * docs/aggregation.md), so verify that gate before accepting. */
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
             f[25] == 0) {
             struct awdl_ba_request req;
@@ -1052,14 +1105,14 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 bool accept = g_rx_ba_enable && req.immediate &&
                               req.tid < AWDL_RX_REORDER_TIDS;
                 uint16_t win = req.window ? req.window : AWDL_BA_WINDOW;
+                int hw_ba = -1;
+                bool repeat = false;
 #if defined(RTL8852CU_DRIVER)
                 /* The Kestrel RX BA CAM has a single macid-0 entry: taking a
                  * second TID would overwrite the TID0 agreement the iPhone's
                  * TCP ACK stream rides on. Leave other TIDs on single frames. */
                 if (req.tid != 0)
                     accept = false;
-                int hw_ba = -1;
-                bool repeat = false;
                 if (accept) {
                     struct rx_ba_req_state *st = &g_rx_ba_req[req.tid];
                     repeat = st->valid && st->token == req.token &&
@@ -1093,6 +1146,22 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                         }
                     }
                 }
+#else
+                /* Jaguar3: verify the existing hardware responder gate
+                 * (MACID=own, net_type=AP), then register the host reorder
+                 * window before sending the ADDBA response. */
+                if (accept && g_radio) {
+                    hw_ba = rtl8822cu_dev_accept_block_ack(
+                                 g_radio, k_awdl_self_mac, req.peer, req.tid,
+                                 req.ssn, win) == 0 ? 1 : 0;
+                    if (hw_ba != 1)
+                        accept = false;
+                }
+                if (accept) {
+                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
+                                              host_mono_us()) != 0)
+                        accept = false;
+                }
 #endif
                 uint16_t status = accept ? 0 : 37;
                 bool allow_amsdu = accept && g_rx_amsdu_enable;
@@ -1103,30 +1172,15 @@ static void radio_rx_trampoline(const void *frame, uint32_t len, int8_t rssi,
                 int trc = -1;
                 if (rn && g_radio)
                     trc = rtl8822cu_dev_tx_frame(g_radio, resp, (uint32_t)rn);
-#if !defined(RTL8852CU_DRIVER)
-                if (accept) {
-                    if (awdl_rx_reorder_addba(req.peer, req.tid, req.ssn, win,
-                                              host_mono_us()) != 0)
-                        accept = false;
-                }
-#endif
                 fprintf(stderr,
                         "[airdropd] ADDBA from %02x:%02x:%02x:%02x:%02x:%02x "
                         "tid=%u token=%u ssn=%u window=%u imm=%d amsdu=%d -> "
-                        "%s(%u) resp_amsdu=%d tx=%d"
-#if defined(RTL8852CU_DRIVER)
-                        " hw_ba=%d repeat=%d"
-#endif
-                        "\n",
+                        "%s(%u) resp_amsdu=%d tx=%d hw_ba=%d repeat=%d\n",
                         req.peer[0], req.peer[1], req.peer[2], req.peer[3],
                         req.peer[4], req.peer[5], req.tid, req.token, req.ssn,
                         req.window, req.immediate ? 1 : 0, req.amsdu ? 1 : 0,
                         accept ? "accepted" : "declined", status,
-                        allow_amsdu ? 1 : 0, trc
-#if defined(RTL8852CU_DRIVER)
-                        , hw_ba, repeat ? 1 : 0
-#endif
-                        );
+                        allow_amsdu ? 1 : 0, trc, hw_ba, repeat ? 1 : 0);
             }
         }
         if (f[0] == 0xd0 && len >= AWDL_BA_FRAME_LEN && f[24] == 3 &&
@@ -2148,12 +2202,14 @@ int main(int argc, char **argv)
         printf("[airdropd] usb wifi present=%d bt present=%d\n",
                rtl8822cu_usb_melis_wifi_present(),
                rtl8822cu_usb_melis_bt_present());
+#if defined(RTL8852CU_DRIVER)
         /* RTL8852CU combo: the BT HCI function can sit unresponsive to HCI
          * until the composite USB device is port-reset (Linux rtw89/btusb
          * does the same before bring-up). */
         int rrc = rtl8822cu_usb_melis_reset();
         printf("[airdropd] USB composite reset rc=%d\n", rrc);
         rt_thread_mdelay(300);
+#endif
         /* Bring BT up before the Kestrel WiFi init: the combo BT ROM stops
          * answering HCI control requests once WiFi powers/resets the chip. */
         if (!no_bt) {

@@ -121,6 +121,11 @@ struct DeviceConfig {
      * RX filter). Jaguar1, Jaguar2, Jaguar3, the RTL8733B and the MT7612U;
      * not ported on Kestrel, where it is silently inert. */
     bool keep_corrupted = false;
+    /* Drop 802.11 ACK (0xd4) / compressed BlockAck (0x94) control frames in
+     * the driver parse loop before building a Packet or waking the consumer.
+     * They are MAC/BA diagnostics only on this stack (hardware ACK/BA is
+     * autonomous); keeping them floods the host with ~35% tiny frames. */
+    bool skip_ack_ba = false;
     /* env: DEVOURER_TX_WITH_RX — Jaguar3 only: keep the RX filters open and
      * enable the RX path during a TX (InitWrite) bring-up so StartRxLoop can
      * run on the same handle. Must be decided before InitWrite (retrofitting

@@ -128,7 +128,6 @@ int storage_init(const struct storage_config *cfg)
         return -1;
     snprintf(g_storage.mount, sizeof(g_storage.mount), "%s", cfg->mount_point);
     g_storage.reserve_mb = cfg->reserve_mb;
-    make_dirs(g_storage.mount);
 #ifdef AIRDROP_ASYNC_SD
     if (!pool) {
         pool_alloc = malloc(SD_BLOCKS * sizeof(*pool) + 63u);
@@ -165,6 +164,9 @@ int storage_open(const char *name, bool append, storage_writer **out)
     if (!out || !g_storage.inited)
         return -1;
     *out = NULL;
+    /* The SD card is mounted after airdropd starts on NOR boot, so create
+     * the destination directory when the first file actually arrives. */
+    make_dirs(g_storage.mount);
     struct storage_writer *w = calloc(1, sizeof(*w));
     if (!w)
         return -1;

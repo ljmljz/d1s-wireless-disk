@@ -394,6 +394,18 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
                                       f.drvinfo_size, f.shift, parse_aborts);
         break;
       }
+      /* RX desc word2 BIT(28) = FW C2H report, not an 802.11 frame. During
+       * concurrent TX+RX the FW emits one small C2H per TX, so tag them for
+       * the packetProcessor (which skips C2H) instead of surfacing a flood
+       * of short "frames". Same check the coex drain uses. */
+      const bool is_c2h = (data[off + 11] & 0x10) != 0;
+      if (_cfg.rx.skip_ack_ba && !is_c2h && f.frame_len >= 2 &&
+          (f.frame[0] == 0x94u || f.frame[0] == 0xd4u)) {
+        if (f.next_offset == 0)
+          break;
+        off += f.next_offset;
+        continue;
+      }
       if (_packetProcessor) {
         Packet p{};
         p.RxAtrib.pkt_len = static_cast<uint16_t>(f.frame_len);
@@ -405,11 +417,6 @@ void RtlJaguar3Device::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
         p.RxAtrib.ppdu_cnt = f.ppdu_cnt;
         p.RxAtrib.drvinfo_sz = static_cast<uint8_t>(f.drvinfo_size);
         p.RxAtrib.shift_sz = f.shift;
-        /* RX desc word2 BIT(28) = FW C2H report, not an 802.11 frame. During
-         * concurrent TX+RX the FW emits one small C2H per TX, so tag them for
-         * the packetProcessor (which skips C2H) instead of surfacing a flood
-         * of short "frames". Same check the coex drain uses. */
-        bool is_c2h = (data[off + 11] & 0x10) != 0;
         p.RxAtrib.pkt_rpt_type = is_c2h ? RX_PACKET_TYPE::C2H_PACKET
                                         : RX_PACKET_TYPE::NORMAL_RX;
         /* CCX TX report (DEVOURER_TX_REPORT / SPE_RPT feedback): the halmac
@@ -1970,6 +1977,7 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   /* Hardware ARQ (truth table at the AdapterCaps declarations): both dies
    * measured — responder matrix + retry-knob A/B + the arq_e2e ledgers. */
   c.ack_responder_ok = true;
+  c.blockack_rx_ok = true;
   c.tx_retry_limit_ok = true;
   /* station_mode_ok: the 8822C die only - both halves measured on one
    * RTL8812CU by tests/realtek_station_onair.sh (numbers and limits at the
@@ -2408,6 +2416,9 @@ bool RtlJaguar3Device::send_packet(const uint8_t *packet, size_t length) {
 }
 
 bool RtlJaguar3Device::send_built_block(uint8_t *block, size_t len) {
+  if (_device.tx_async_self_reaping())
+    return _device.bulk_send_data_async_ep(tx_ep_for_descriptor(block),
+                                           block, len, /*timeout_ms=*/20);
   if (airdrop_async_tx() && _cfg.tx.ep)
     return _device.send_packet(block, len);
   const int rc = _device.bulk_send_data_sync_ep(tx_ep_for_descriptor(block),
@@ -2442,7 +2453,12 @@ bool RtlJaguar3Device::send_one(const uint8_t *packet, size_t length,
   if (build_tx_block(packet, length, usb_frame.data(), 0, am) == 0)
     return false;
   /* The endpoint IS the queue on this bus (TxQueueMap.h), unless the caller
-   * forced one (tx_ep_for_qsel). */
+   * forced one (tx_ep_for_qsel). Melis' self-reaping async ring avoids the
+   * synchronous bulk-OUT timeout/unlink path on the hot TX path. */
+  if (_device.tx_async_self_reaping())
+    return _device.bulk_send_data_async_ep(
+        tx_ep_for_descriptor(usb_frame.data()), usb_frame.data(),
+        usb_frame.size(), /*timeout_ms=*/20);
   if (airdrop_async_tx() && _cfg.tx.ep)
     return _device.send_packet(usb_frame.data(), usb_frame.size());
   int rc = _device.bulk_send_data_sync_ep(tx_ep_for_descriptor(usb_frame.data()),
@@ -2604,7 +2620,11 @@ size_t RtlJaguar3Device::send_packets(const TxPacketView *pkts, size_t count) {
     jaguar3::cal_txdesc_chksum_8822c(first);
 
     int rc;
-    if (airdrop_async_tx() && _cfg.tx.ep) {
+    if (_device.tx_async_self_reaping()) {
+      rc = _device.bulk_send_data_async_ep(agg_ep, urb.data(), urb.size(), 50)
+               ? static_cast<int>(urb.size())
+               : -1;
+    } else if (airdrop_async_tx() && _cfg.tx.ep) {
       rc = _device.send_packet(urb.data(), urb.size())
                ? static_cast<int>(urb.size())
                : -1;
@@ -2631,6 +2651,164 @@ size_t RtlJaguar3Device::send_packets(const TxPacketView *pkts, size_t count) {
     if (sent_all)
       ok += plan.frames();
     done += plan.frames();
+  }
+  return ok;
+}
+
+size_t RtlJaguar3Device::send_raw_frames(const RawTxFrame *frames,
+                                         size_t count) {
+  if (!frames || count == 0)
+    return 0;
+  const devourer::AmpduMode am = ampdu_snapshot();
+  const unsigned agg = _cfg.tx.usb_agg_max;
+  devourer::TxAggLimits lim;
+  lim.desc_size = jaguar3::TXDESC_SIZE_8822C;
+  lim.bulk_size = _device.speed() >= devourer::kUsbSpeedSuper  ? 1024
+                  : _device.speed() >= devourer::kUsbSpeedHigh ? 512
+                                                               : 64;
+  lim.max_frames = std::min<unsigned>(agg, 3u);
+  lim.descs_per_bulk = 0;
+  lim.first_reserve = false;
+  const uint8_t default_pwr = _txpkt_dflt_type.load(std::memory_order_relaxed);
+  auto resolve = [&](const devourer::TxMode *mode, devourer::TxParams &tp,
+                     bool &no_agg) {
+    if (mode) {
+      tp = devourer::tx_mode_to_params(*mode);
+      no_agg = mode->no_agg;
+    } else if (_tx_mode_default.has_value()) {
+      tp = devourer::tx_mode_to_params(*_tx_mode_default);
+      no_agg = _tx_mode_default->no_agg;
+    } else {
+      tp = {};
+      tp.fixed_rate = MGN_1M;
+      tp.vht = false;
+      tp.sgi = tp.ldpc = tp.stbc = 0;
+      tp.bwidth = CHANNEL_WIDTH_20;
+      no_agg = false;
+    }
+  };
+  auto send_single = [&](size_t idx) -> bool {
+    const RawTxFrame &f = frames[idx];
+    if (!f.data || !f.len)
+      return false;
+    devourer::TxParams tp;
+    bool no_agg = false;
+    resolve(f.mode, tp, no_agg);
+    std::vector<uint8_t> blk(
+        jaguar3::TXDESC_SIZE_8822C + 8 + static_cast<size_t>(f.len), 0);
+    const size_t bn = build_tx_block_fields(
+        f.data, f.len, tp.fixed_rate, tp.sgi, tp.ldpc, tp.stbc, tp.bwidth,
+        no_agg, default_pwr, blk.data(), 0, am);
+    return bn != 0 && send_built_block(blk.data(), bn);
+  };
+
+  std::vector<uint8_t> urb;
+  size_t done = 0, ok = 0;
+  while (done < count) {
+    if (!frames[done].data || !frames[done].len) {
+      ++done;
+      continue;
+    }
+    if (agg <= 1 || !_device.is_usb()) {
+      if (send_single(done))
+        ++ok;
+      ++done;
+      continue;
+    }
+    size_t run_n = 0;
+    size_t lens[3];
+    uint8_t run_ep = 0;
+    for (size_t i = done; i < count && run_n < lim.max_frames; ++i) {
+      if (!frames[i].data || !frames[i].len)
+        break;
+      const bool is_data =
+          frames[i].len >= 1 && jaguar3::dot11_is_data(frames[i].data[0]);
+      const uint8_t qsel = jaguar3::tx_qsel(
+          is_data, _device.bulk_out_ep_count(), am.enabled, am.tid,
+          _cfg.debug.tx_qsel ? int(*_cfg.debug.tx_qsel) : -1);
+      const uint8_t ep = tx_ep_for_qsel(qsel);
+      if (run_n == 0)
+        run_ep = ep;
+      else if (ep != run_ep)
+        break;
+      lens[run_n++] = frames[i].len;
+    }
+    if (!run_n)
+      break;
+    const devourer::TxAggPlan plan = devourer::plan_tx_agg(lens, run_n, lim);
+    if (plan.frames() <= 1) {
+      if (send_single(done))
+        ++ok;
+      ++done;
+      continue;
+    }
+    const size_t nf = plan.frames();
+    if (urb.size() < plan.total)
+      urb.resize(plan.total);
+    size_t built = 0;
+    for (size_t k = 0; k < nf; ++k) {
+      uint8_t *dst = urb.data() + plan.blocks[k].offset;
+      /* Clear the descriptor + optional shim; fill_data_tx_desc leaves some
+       * reserved bits untouched, so stale bytes must not survive reuse. */
+      std::memset(dst, 0, jaguar3::TXDESC_SIZE_8822C + 8);
+      devourer::TxParams tp;
+      bool no_agg = false;
+      resolve(frames[done + k].mode, tp, no_agg);
+      const uint8_t poff = (k == 0 && plan.shim) ? 1 : 0;
+      const size_t bn = build_tx_block_fields(
+          frames[done + k].data, frames[done + k].len, tp.fixed_rate, tp.sgi,
+          tp.ldpc, tp.stbc, tp.bwidth, no_agg, default_pwr, dst, poff, am);
+      if (bn == 0 || bn != plan.blocks[k].length)
+        break;
+      ++built;
+    }
+    if (built != nf) {
+      for (size_t k = 0; k < built; ++k)
+        if (send_built_block(urb.data() + plan.blocks[k].offset,
+                             plan.blocks[k].length))
+          ++ok;
+      for (size_t k = built + 1; k < nf; ++k)
+        if (send_single(done + k))
+          ++ok;
+      done += nf;
+      continue;
+    }
+    uint8_t *first = urb.data() + plan.blocks[0].offset;
+    const uint8_t agg_ep = tx_ep_for_descriptor(first);
+    bool one_ep = true;
+    for (size_t k = 1; k < nf && one_ep; ++k)
+      one_ep = tx_ep_for_descriptor(urb.data() + plan.blocks[k].offset) ==
+               agg_ep;
+    if (!one_ep) {
+      for (size_t k = 0; k < nf; ++k)
+        if (send_built_block(urb.data() + plan.blocks[k].offset,
+                             plan.blocks[k].length))
+          ++ok;
+      done += nf;
+      continue;
+    }
+    SET_TX_DESC_DMA_TXAGG_NUM_8822C(first, plan.frames());
+    jaguar3::cal_txdesc_chksum_8822c(first);
+    int rc;
+    if (_device.tx_async_self_reaping()) {
+      rc = _device.bulk_send_data_async_ep(agg_ep, urb.data(), plan.total, 50)
+               ? static_cast<int>(plan.total)
+               : -1;
+    } else if (airdrop_async_tx() && _cfg.tx.ep) {
+      rc = _device.send_packet(urb.data(), plan.total)
+               ? static_cast<int>(plan.total)
+               : -1;
+    } else {
+      rc = _device.bulk_send_data_sync_ep(agg_ep, urb.data(), plan.total, 50);
+    }
+    const bool sent_all = rc == static_cast<int>(plan.total);
+    if (rc >= 0 && !sent_all)
+      _logger->error("8822C raw aggregated TX short on EP 0x{:02x}: {}/{} "
+                     "({} frames dropped)",
+                     agg_ep, rc, plan.total, nf);
+    if (sent_all)
+      ok += nf;
+    done += nf;
   }
   return ok;
 }
@@ -2765,6 +2943,19 @@ size_t RtlJaguar3Device::build_tx_block(const uint8_t *packet, size_t length,
     no_agg = no_agg || _tx_mode_default->no_agg;
   }
 
+  const uint8_t *dot11 = packet + radiotap_length;
+  uint8_t pwr_type = _txpkt_dflt_type.load(std::memory_order_relaxed);
+  if (radiotap_pkt_pwr_db != INT_MIN)
+    pwr_type = txpkt_type_for_idx(txpkt_idx_for_qdb(radiotap_pkt_pwr_db * 4));
+  return build_tx_block_fields(dot11, frame_len, fixed_rate, sgi, ldpc, stbc,
+                               bwidth, no_agg, pwr_type, out, pkt_offset, am);
+}
+
+size_t RtlJaguar3Device::build_tx_block_fields(
+    const uint8_t *dot11, size_t frame_len, uint8_t fixed_rate, uint8_t sgi,
+    uint8_t ldpc, uint8_t stbc, ChannelWidth_t bwidth, bool no_agg,
+    uint8_t pwr_type, uint8_t *out, uint8_t pkt_offset,
+    const devourer::AmpduMode &am) {
   /* DEVOURER_TX_NDPA=N — beamforming-sounding probe: mark injected frames as
    * NDPA so the armed sounding engine (DEVOURER_BF_ARM_SOUNDER, InitWrite)
    * follows each with a hardware NDP. N is the PERIOD: 1 (or non-numeric) =
@@ -2783,7 +2974,6 @@ size_t RtlJaguar3Device::build_tx_block(const uint8_t *packet, size_t length,
    * (every-frame self-sounding capture) keeps the caller's rate unchanged. */
   if (ndpa && ndpa_period > 1) {
     fixed_rate = MGN_VHT2SS_MCS0;
-    vht = true;
   }
 
   uint8_t bw_desc = (bwidth == CHANNEL_WIDTH_40)   ? 1
@@ -2811,19 +3001,14 @@ size_t RtlJaguar3Device::build_tx_block(const uint8_t *packet, size_t length,
    * address in the 802.11 header (after the 2-byte FC + 2-byte duration). Its
    * I/G bit (bit0 of the first octet) marks a group address; set BMC to match
    * the kernel's descriptor for group-addressed frames. */
-  const uint8_t *dot11 = packet + radiotap_length;
   bool bmc = frame_len >= 6 && (dot11[4] & 0x01);
   /* STBC guard (IRadio contract) — 8822C/8822E are 2T2R so this never
    * fires today, but keeps the invariant uniform across families: never air an
    * STBC frame the chip can't do. */
   if (stbc && !GetTxCaps().stbc_ok)
     stbc = 0;
-  /* Per-packet TX-power bank selector: radiotap DBM_TX_POWER wins per frame
-   * (resolved to a bank, programming 0x1e70 on a first-seen value), else the
-   * SetTxPacketPowerOffsetQdb session default (pre-resolved, lock-free). */
-  uint8_t pwr_type = _txpkt_dflt_type.load(std::memory_order_relaxed);
-  if (radiotap_pkt_pwr_db != INT_MIN)
-    pwr_type = txpkt_type_for_idx(txpkt_idx_for_qdb(radiotap_pkt_pwr_db * 4));
+  /* pwr_type was resolved by the caller (radiotap DBM_TX_POWER override or
+   * the SetTxPacketPowerOffsetQdb session default). */
   jaguar3::fill_data_tx_desc_8822c(
       out, static_cast<uint16_t>(frame_len), MRateToHwRate(fixed_rate), rate_id,
       bw_desc, sgi != 0, ldpc != 0, stbc, bmc, ndpa, data_sc, pwr_type,
@@ -2915,7 +3100,7 @@ size_t RtlJaguar3Device::build_tx_block(const uint8_t *packet, size_t length,
   }
   const size_t frame_off =
       jaguar3::TXDESC_SIZE_8822C + static_cast<size_t>(pkt_offset) * 8;
-  std::memcpy(out + frame_off, packet + radiotap_length, frame_len);
+  std::memcpy(out + frame_off, dot11, frame_len);
   return frame_off + frame_len;
 }
 
@@ -2965,6 +3150,52 @@ uint32_t RtlJaguar3Device::ReadMacReg32(uint16_t reg) {
     return _device.rtw_read<uint32_t>(reg);
   } catch (...) {
     return 0xffffffffu;
+  }
+}
+
+bool RtlJaguar3Device::ReadRxErrStats(RxErrStats &out, bool reset) {
+  try {
+    std::lock_guard<std::mutex> lk(_reg_mu);
+    constexpr uint16_t kRegRxErrRpt = 0x0664;
+    const uint32_t orig = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+    if (reset) {
+      /* Vendor rtw_reset_mac_rx_counters (8822C): keep the MAC RX clock
+       * ungated (RCR DISGCLK bit19) then pulse RXERR_RPT_RST bit27. */
+      const uint32_t rcr = _device.rtw_read<uint32_t>(0x0608);
+      _device.rtw_write<uint32_t>(0x0608, rcr | (1u << 19));
+      const uint32_t v = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, v | (1u << 27));
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, v & ~(1u << 27));
+    }
+    auto read_sel = [&](uint32_t type, bool vht) -> uint16_t {
+      uint32_t cur = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+      cur &= ~(0xFu << 28);
+      cur &= ~(1u << 26);
+      cur |= (type & 0xFu) << 28;
+      if (vht)
+        cur |= (1u << 26);
+      _device.rtw_write<uint32_t>(kRegRxErrRpt, cur);
+      return static_cast<uint16_t>(
+          _device.rtw_read<uint32_t>(kRegRxErrRpt) & 0xffffu);
+    };
+    out.cck_ok = read_sel(3, false);   /* CCK MPDU OK */
+    out.ofdm_ok = read_sel(0, false);  /* OFDM MPDU OK */
+    out.ht_ok = read_sel(6, false);    /* HT MPDU OK */
+    out.vht_ok = read_sel(0, true);    /* VHT MPDU OK (BIT26) */
+    out.cck_err = read_sel(4, false);  /* CCK MPDU FAIL */
+    out.ofdm_err = read_sel(1, false); /* OFDM MPDU FAIL */
+    out.ht_err = read_sel(7, false);   /* HT MPDU FAIL */
+    out.vht_err = read_sel(1, true);   /* VHT MPDU FAIL (BIT26) */
+    out.cck_fa = read_sel(5, false);   /* CCK false alarm */
+    out.ofdm_fa = read_sel(2, false);  /* OFDM false alarm */
+    out.ht_fa = read_sel(9, false);    /* HT false alarm */
+    out.drop = read_sel(0xA, false);   /* Mac_DropPacket / RX full drop */
+    const uint32_t fin = _device.rtw_read<uint32_t>(kRegRxErrRpt);
+    _device.rtw_write<uint32_t>(kRegRxErrRpt,
+                                (fin & 0x03FFFFFFu) | (orig & 0xFC000000u));
+    return true;
+  } catch (...) {
+    return false;
   }
 }
 

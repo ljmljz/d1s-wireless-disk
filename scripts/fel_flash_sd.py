@@ -17,6 +17,10 @@ Use --pkg-only to rewrite just melis_pkg_nor.fex to 32800/73728/79872.
 
 After writing, the SD card is left in SPI mode: power-cycle the board
 (cold reset) before booting from it.
+
+NOTE: current boards boot from SPI NOR (16 MiB, full image written with
+`scripts/flash.sh fel` / `xfel spinor write`). SD boot0 has been cleared so
+this SD bootcard layout is legacy/maintenance only; it does not update NOR.
 """
 import argparse
 import os

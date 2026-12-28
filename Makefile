@@ -13,8 +13,8 @@ help:
 	@echo "  make driver    fetch RTL8822CU USB vendor drivers"
 	@echo "  make refs      fetch owl/opendrop/ESP32Drop/nekodrop references"
 	@echo "  make build     build Melis for BOARD=$(BOARD)"
-	@echo "  make pack      pack flashable image"
-	@echo "  make flash     flash via FEL (see scripts/flash.sh)"
+	@echo "  make pack      pack 16 MiB SPI NOR image (pack -a nor -n 16)"
+	@echo "  make flash     show FEL NOR flashing instructions (scripts/flash.sh)"
 	@echo "  make status    show toolchain/SDK/output status"
 
 env:
